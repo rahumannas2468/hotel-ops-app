@@ -1,0 +1,1441 @@
+'use strict';
+
+/* =========================================================
+   API LAYER
+========================================================= */
+let AUTH_TOKEN = localStorage.getItem('hotelops_token') || null;
+
+async function api(method, path, body){
+  const headers = {'Content-Type':'application/json'};
+  if(AUTH_TOKEN) headers['Authorization'] = 'Bearer ' + AUTH_TOKEN;
+  let res;
+  try{
+    res = await fetch(path, {method, headers, body: body!==undefined ? JSON.stringify(body) : undefined});
+  }catch(netErr){
+    const err = new Error('Cannot reach the server. Check your connection.');
+    err.status = 0;
+    throw err;
+  }
+  let data = null;
+  try{ data = await res.json(); }catch(e){ data = null; }
+  if(!res.ok){
+    const err = new Error((data && data.error) || ('Request failed (' + res.status + ')'));
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+/* =========================================================
+   REFERENCE DATA (fetched from /api/constants once)
+========================================================= */
+let FLOORS = [], DEPARTMENTS = [], TASK_TYPES = [], DELIVERY_TYPES = [];
+let DAY_NAMES = [], DAY_NAMES_FULL = [], ROLES = [], SLA_MIN = { Urgent:15, Normal:30 };
+
+async function loadConstants(){
+  const c = await api('GET', '/api/constants');
+  FLOORS = c.floors; DEPARTMENTS = c.departments; TASK_TYPES = c.taskTypes; DELIVERY_TYPES = c.deliveryTypes;
+  DAY_NAMES = c.dayNames; DAY_NAMES_FULL = c.dayNamesFull; ROLES = c.roles; SLA_MIN = c.slaMin;
+}
+
+/* =========================================================
+   APP STATE
+========================================================= */
+const State = {
+  me: null,
+  tasks: [],
+  staff: [],
+  activeTab: 'home',
+  taskFilter: 'ALL', taskFloorFilter: 'ALL', taskDeptFilter: 'ALL', taskEmpFilter: 'ALL',
+  shiftDeptFilter: 'ALL',
+  now: Date.now(),
+  loginState: 'login', // 'login' | 'forgot' | 'forceChange'
+  loginError: '', loginInfo: '',
+};
+
+function isAdmin(){ return !!(State.me && State.me.role === 'Owner / Admin'); }
+function isReception(){ return !!(State.me && State.me.dept === 'Reception'); }
+function isOpsStaff(){ return !!(State.me && (State.me.dept === 'Housekeeping' || State.me.dept === 'Maintenance')); }
+function canCreateTasks(){ return isAdmin() || isReception(); }
+function staffById(id){ return State.staff.find(e => e.id === id); }
+function displayName(id){ if(!id) return null; const e = staffById(id); return escapeHtml(e ? e.name : id); }
+function canViewEmployeeDetail(targetId){ return isAdmin() || (State.me && State.me.id === targetId); }
+
+/* =========================================================
+   TIME / FORMAT HELPERS
+========================================================= */
+/* Escape any value before it's concatenated into an innerHTML string.
+   Applied to every field a user can type (task descriptions, completion
+   notes, employee names) so a malicious task/note/name can't inject HTML
+   or script into another logged-in user's session (stored XSS). */
+function escapeHtml(s){
+  if(s===null || s===undefined) return '';
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function pad(n){ return n<10 ? '0'+n : ''+n; }
+function fmtClock(d){
+  let h=d.getHours(), m=d.getMinutes();
+  const ap = h>=12?'PM':'AM';
+  h = h%12; if(h===0) h=12;
+  return h+':'+pad(m)+' '+ap;
+}
+function shiftLabel(shift){ return shift ? shift.start+'–'+shift.end : 'OFF'; }
+function minutesOfDay(d){ return d.getHours()*60+d.getMinutes(); }
+function toMinutes(t){ const [h,m]=t.split(':').map(Number); return h*60+m; }
+function shiftDurationHours(start,end){
+  let s = toMinutes(start), e = toMinutes(end);
+  if(e<=s) e += 24*60;
+  return (e-s)/60;
+}
+function getFloor(room){
+  const f = FLOORS.find(fl => fl.rooms.includes(Number(room)));
+  return f ? f.name : 'Unknown';
+}
+function elapsedMin(from, to){ return Math.max(0, Math.round(((to||State.now) - from)/60000)); }
+function fmtDuration(mins){
+  if(mins < 60) return mins+' min';
+  const h = Math.floor(mins/60), m = mins%60;
+  return h+'h '+(m? m+'m':'').trim();
+}
+function isTodayMs(ms){
+  const d = new Date(ms), n = new Date(State.now);
+  return d.getFullYear()===n.getFullYear() && d.getMonth()===n.getMonth() && d.getDate()===n.getDate();
+}
+function taskTypeDept(typeName){
+  const t = TASK_TYPES.find(t=>t.name===typeName);
+  return t ? t.dept : 'Reception';
+}
+
+/* =========================================================
+   SHIFT / DUTY HELPERS
+========================================================= */
+function isShiftActiveToday(shift, nowMin){
+  if(!shift) return false;
+  const s = toMinutes(shift.start), e = toMinutes(shift.end);
+  if(e<=s){ return nowMin>=s; }
+  return nowMin>=s && nowMin<e;
+}
+function isShiftCarryFromYesterday(shift, nowMin){
+  if(!shift) return false;
+  const s = toMinutes(shift.start), e = toMinutes(shift.end);
+  if(e<=s){ return nowMin<e; }
+  return false;
+}
+function dutyStatus(employee, now){
+  now = now || new Date(State.now);
+  const day = now.getDay();
+  const yday = (day+6)%7;
+  const nowMin = minutesOfDay(now);
+  const todayShift = employee.schedule[day];
+  const ydayShift = employee.schedule[yday];
+  const onDuty = isShiftActiveToday(todayShift, nowMin) || isShiftCarryFromYesterday(ydayShift, nowMin);
+  if(onDuty) return {status:'ON DUTY', shift: isShiftActiveToday(todayShift,nowMin)?todayShift:ydayShift};
+  if(employee.onCallEligible && employee.onCall) return {status:'ON CALL', shift:null};
+  return {status:'OFF DUTY', shift:null};
+}
+function activeShiftTodayLabel(employee, now){
+  now = now || new Date(State.now);
+  return shiftLabel(employee.schedule[now.getDay()]);
+}
+function activeTaskFor(empId){
+  return State.tasks.find(t => t.assignedId===empId && t.status==='IN_PROGRESS') || null;
+}
+function employeeAvailability(e){
+  const activeTask = activeTaskFor(e.id);
+  if(activeTask) return {state:'BUSY', room:activeTask.room, task:activeTask};
+  if(e.status === 'DISABLED') return {state:'DISABLED'};
+  const duty = dutyStatus(e);
+  if(duty.status==='ON DUTY') return {state:'AVAILABLE'};
+  if(duty.status==='ON CALL') return {state:'ON CALL'};
+  return {state:'OFF DUTY'};
+}
+function availabilityBadge(av){
+  if(av.state==='BUSY') return '<span class="badge badge-busy">BUSY — Room '+av.room+'</span>';
+  if(av.state==='AVAILABLE') return '<span class="badge badge-available">AVAILABLE</span>';
+  if(av.state==='ON CALL') return '<span class="badge badge-oncall">ON CALL</span>';
+  if(av.state==='DISABLED') return '<span class="badge badge-disabled">DISABLED</span>';
+  return '<span class="badge badge-offduty">OFF DUTY</span>';
+}
+function activeNowList(){
+  return State.tasks.filter(t => t.status==='IN_PROGRESS' && t.assignedId).slice().sort((a,b)=>a.startedAt-b.startedAt);
+}
+
+/* =========================================================
+   TASK HELPERS
+========================================================= */
+function isTaskOverdue(t){
+  if(t.status==='COMPLETED') return false;
+  const sla = SLA_MIN[t.priority] || SLA_MIN.Normal;
+  return elapsedMin(t.createdAt) > sla;
+}
+function taskWaitingMin(t){
+  if(t.status==='COMPLETED') return elapsedMin(t.createdAt, t.completedAt);
+  return elapsedMin(t.createdAt);
+}
+function responseTimeMin(t){ return t.acceptedAt ? elapsedMin(t.createdAt, t.acceptedAt) : null; }
+function resolutionTimeMin(t){ return t.completedAt ? elapsedMin(t.createdAt, t.completedAt) : null; }
+function friendlyActionLabels(t){
+  if(DELIVERY_TYPES.includes(t.type)) return {accept:'ACCEPT', start:'PICKED UP', complete:'DELIVERED'};
+  return {accept:'ACCEPT TASK', start:'START WORK', complete:'COMPLETE TASK'};
+}
+function todayTasks(){ return State.tasks.filter(t => isTodayMs(t.createdAt)); }
+function computeDashStats(){
+  const list = todayTasks();
+  return {
+    total:list.length,
+    completed:list.filter(t=>t.status==='COMPLETED').length,
+    pending:list.filter(t=>t.status==='NEW').length,
+    inprogress:list.filter(t=>t.status==='IN_PROGRESS'||t.status==='ACCEPTED').length,
+    overdue:list.filter(t=>isTaskOverdue(t)).length,
+    urgent:list.filter(t=>t.priority==='Urgent' && t.status!=='COMPLETED').length,
+  };
+}
+function empTasksInRange(empId, range){
+  return State.tasks.filter(t=>{
+    if(t.assignedId!==empId) return false;
+    if(range==='today') return isTodayMs(t.createdAt);
+    if(range==='week') return (State.now - t.createdAt) <= 7*24*60*60*1000;
+    if(range==='month') return (State.now - t.createdAt) <= 31*24*60*60*1000;
+    return true;
+  });
+}
+function empActiveTaskCount(empId){ return State.tasks.filter(t=>t.assignedId===empId && t.status!=='COMPLETED').length; }
+function computeEmpStats(empId, range){
+  const list = empTasksInRange(empId, range||'today');
+  const completed = list.filter(t=>t.status==='COMPLETED');
+  const pending = list.filter(t=>t.status==='NEW');
+  const inprog = list.filter(t=>t.status==='IN_PROGRESS' || t.status==='ACCEPTED');
+  const overdue = list.filter(t=>isTaskOverdue(t));
+  const respTimes = list.filter(t=>t.acceptedAt).map(t=>responseTimeMin(t));
+  const resTimes = completed.map(t=>resolutionTimeMin(t));
+  const avgResp = respTimes.length? Math.round(respTimes.reduce((a,b)=>a+b,0)/respTimes.length) : null;
+  const avgRes = resTimes.length? Math.round(resTimes.reduce((a,b)=>a+b,0)/resTimes.length) : null;
+  const rate = list.length ? Math.round((completed.length/list.length)*100) : 0;
+  return { assigned:list.length, completed:completed.length, pending:pending.length, inprogress:inprog.length, overdue:overdue.length, rate, avgResp, avgRes, list };
+}
+function statusBadge(t){
+  if(t.status!=='COMPLETED' && isTaskOverdue(t)) return '<span class="badge badge-overdue">OVERDUE</span>';
+  const map = {NEW:'badge-new', ACCEPTED:'badge-accepted', IN_PROGRESS:'badge-inprogress', COMPLETED:'badge-completed'};
+  const txt = {NEW:'PENDING', ACCEPTED:'ACCEPTED', IN_PROGRESS:'IN PROGRESS', COMPLETED:'COMPLETED'};
+  return '<span class="badge '+map[t.status]+'">'+txt[t.status]+'</span>';
+}
+
+/* =========================================================
+   SHARED CARD / ROW RENDERERS
+========================================================= */
+function taskCardHtml(t){
+  const overdue = isTaskOverdue(t);
+  const wait = taskWaitingMin(t);
+  const aName = t.assignedId ? displayName(t.assignedId) : null;
+  const cls = ['task-card'];
+  if(t.priority==='Urgent') cls.push('urgent');
+  if(overdue) cls.push('overdue');
+  return '<div class="'+cls.join(' ')+'" onclick="App.openTaskDetail('+t.id+')">'
+    +'<div class="task-card-top">'
+      +'<div><div class="task-room-lbl">ROOM</div><div class="task-room">'+t.room+'</div></div>'
+      +'<div class="badge-row">'
+        +(t.priority==='Urgent' && t.status!=='COMPLETED' ? '<span class="badge badge-urgent">URGENT</span>' : '')
+        +statusBadge(t)
+      +'</div>'
+    +'</div>'
+    +'<div class="task-type">'+t.type+'</div>'
+    +'<div class="task-meta-row"><span class="task-dept">'+t.dept+'</span><span class="task-dept">'+getFloor(t.room)+'</span></div>'
+    +'<div class="task-bottom">'
+      +'<div class="task-assigned">'+(aName? 'Assigned: <b>'+aName+'</b>' : '<i>Unassigned</i>')+'</div>'
+      +'<div class="task-wait'+(overdue?' overdue-txt':'')+'">'+(t.status==='COMPLETED'?'Took':'Waiting')+'<br><span class="mins">'+fmtDuration(wait)+'</span></div>'
+    +'</div>'
+  +'</div>';
+}
+function sortTasksForList(list){
+  return list.slice().sort((a,b)=>{
+    const ao = isTaskOverdue(a)?1:0, bo = isTaskOverdue(b)?1:0;
+    if(ao!==bo) return bo-ao;
+    const au = a.priority==='Urgent'?1:0, bu = b.priority==='Urgent'?1:0;
+    if(au!==bu) return bu-au;
+    return b.createdAt - a.createdAt;
+  });
+}
+function empRowHtml(e){
+  const av = employeeAvailability(e);
+  const stats = computeEmpStats(e.id,'today');
+  const clickable = canViewEmployeeDetail(e.id);
+  return '<div class="emp-row"'+(clickable?' onclick="App.openEmployeeDetail(\''+e.id+'\')"':' style="cursor:default;"')+'>'
+    +'<div class="emp-left">'
+      +'<div class="emp-name">'+escapeHtml(e.name)+(e.title?(' <span style="color:var(--text-faint);font-weight:500;font-size:11px;">— '+escapeHtml(e.title)+'</span>'):'')+'</div>'
+      +'<div class="emp-work">Completed: <b>'+stats.completed+'</b> &nbsp; Pending: <b>'+stats.pending+'</b> &nbsp; In Progress: <b>'+stats.inprogress+'</b></div>'
+    +'</div>'
+    +'<div class="emp-right">'+availabilityBadge(av)+(e.onCallEligible?'<span style="font-size:10px;color:var(--text-faint);">'+(e.onCall?'On-call: ON':'')+'</span>':'')+'</div>'
+  +'</div>';
+}
+function activeNowCardHtml(t){
+  const aName = displayName(t.assignedId);
+  const aDept = (staffById(t.assignedId)||{}).dept || t.dept;
+  const mins = elapsedMin(t.startedAt);
+  return '<div class="active-card" onclick="App.openTaskDetail('+t.id+')">'
+    +'<div class="active-card-top">'
+      +'<div><div class="active-card-name"><span class="live-dot"></span>'+aName+'</div><div class="active-card-dept">'+aDept+'</div></div>'
+      +'<span class="badge badge-inprogress">IN PROGRESS</span>'
+    +'</div>'
+    +'<div class="active-card-job"><span class="room-tag">Room '+t.room+'</span> — '+t.type+'</div>'
+    +'<div class="active-card-bottom">'
+      +'<div class="active-card-started">Started: '+fmtClock(new Date(t.startedAt))+'</div>'
+      +'<div class="active-card-duration"><div class="lbl">Working For</div><div class="val">'+fmtDuration(mins)+'</div></div>'
+    +'</div>'
+  +'</div>';
+}
+function renderActiveNowSection(){
+  const list = activeNowList();
+  let html = '<div class="section-title active-now-title">🟢 Active Now <span class="count-pill">'+list.length+'</span></div>';
+  if(!list.length){
+    html += '<div class="empty-state" style="padding:20px 10px;">No one is currently working on a task.</div>';
+  } else {
+    list.forEach(t=> html += activeNowCardHtml(t));
+  }
+  return html;
+}
+
+/* =========================================================
+   MODAL PLUMBING
+========================================================= */
+function showModal(titleHtml, bodyHtml, opts){
+  opts = opts || {};
+  const sheet = document.getElementById('modalSheet');
+  sheet.innerHTML = '<div class="modal-head"><div class="modal-title">'+titleHtml+'</div><button class="modal-close" onclick="App.closeModal()">✕</button></div>'
+    + '<div class="modal-body'+(opts.pad0?' pad0':'')+'" id="modalBodyInner">'+bodyHtml+'</div>';
+  document.getElementById('modalBackdrop').classList.remove('hidden');
+}
+function refreshModalBody(bodyHtml){
+  const el = document.getElementById('modalBodyInner');
+  if(el) el.innerHTML = bodyHtml;
+}
+function hideModal(){
+  document.getElementById('modalBackdrop').classList.add('hidden');
+  document.getElementById('modalSheet').innerHTML='';
+}
+let toastTimer=null;
+function showToast(msg){
+  const t = document.getElementById('toast');
+  if(!t) return;
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>t.classList.remove('show'), 2400);
+}
+
+/* =========================================================
+   NEW TASK MODAL
+========================================================= */
+let NewTaskDraft = null;
+function freshDraft(){ return {floorTab:(FLOORS[0]||{}).id, room:null, type:null, dept:null, priority:'Normal', description:'', assignedId:null}; }
+
+function renderNewTaskBody(){
+  const d = NewTaskDraft;
+  let html = '';
+  html += '<div class="field-label">1. Select Room</div>';
+  html += '<div class="floor-tabs">';
+  FLOORS.forEach(f=>{
+    html += '<button class="floor-tab'+(d.floorTab===f.id?' active':'')+'" onclick="App.setDraftFloorTab(\''+f.id+'\')">'+f.name+' <span style="opacity:.6">('+f.rooms[0]+'–'+f.rooms[f.rooms.length-1]+')</span></button>';
+  });
+  html += '</div>';
+  const floor = FLOORS.find(f=>f.id===d.floorTab) || FLOORS[0];
+  html += '<div class="room-grid">';
+  floor.rooms.forEach(r=>{
+    html += '<button class="room-btn'+(d.room===r?' selected':'')+'" onclick="App.selectDraftRoom('+r+')">'+r+'</button>';
+  });
+  html += '</div>';
+  if(d.room){ html += '<div class="chosen-room">Room '+d.room+' <span class="fl">— '+getFloor(d.room)+'</span></div>'; }
+
+  html += '<div class="field-label">2. Task Type</div>';
+  html += '<div class="type-grid">';
+  TASK_TYPES.forEach(tt=>{
+    html += '<button class="type-btn'+(d.type===tt.name?' selected':'')+'" onclick="App.selectDraftType(\''+tt.name.replace(/'/g,"\\'")+'\')">'+tt.name+'</button>';
+  });
+  html += '</div>';
+
+  html += '<div class="field-label">3. Department</div>';
+  html += '<div class="chip-row">';
+  DEPARTMENTS.filter(dp=>dp!=='Accounts'&&dp!=='Management').forEach(dp=>{
+    html += '<button class="chip'+(d.dept===dp?' selected':'')+'" onclick="App.selectDraftDept(\''+dp+'\')">'+dp+'</button>';
+  });
+  html += '</div>';
+
+  html += '<div class="field-label">4. Priority</div>';
+  html += '<div class="chip-row">';
+  html += '<button class="chip'+(d.priority==='Normal'?' selected':'')+'" onclick="App.selectDraftPriority(\'Normal\')">NORMAL</button>';
+  html += '<button class="chip urgent-chip'+(d.priority==='Urgent'?' selected':'')+'" onclick="App.selectDraftPriority(\'Urgent\')">URGENT</button>';
+  html += '</div>';
+
+  html += '<div class="field-label">5. Short Description <span style="opacity:.6;font-weight:600;">(optional)</span></div>';
+  html += '<textarea placeholder="e.g. Guest says AC is not cooling" oninput="App.setDraftDesc(this.value)">'+escapeHtml(d.description||'')+'</textarea>';
+
+  html += '<div class="field-label">6. Assign Employee <span style="opacity:.6;font-weight:600;">(optional)</span></div>';
+  if(!d.dept){
+    html += '<div style="font-size:12px;color:var(--text-faint);">Select a department to see available staff.</div>';
+  } else {
+    const list = State.staff.filter(e=>e.dept===d.dept && e.status==='ACTIVE').slice().sort((a,b)=>{
+      const ao = dutyStatus(a).status==='ON DUTY'?0:1, bo = dutyStatus(b).status==='ON DUTY'?0:1;
+      return ao-bo;
+    });
+    list.forEach(e=>{
+      const wc = empActiveTaskCount(e.id);
+      html += '<div class="emp-pick-row'+(d.assignedId===e.id?' selected':'')+'" onclick="App.selectDraftEmployee(\''+e.id+'\')">'
+        +'<div class="emp-pick-left"><div class="emp-pick-name">'+escapeHtml(e.name)+'</div><div class="emp-pick-meta">'+wc+' active task'+(wc===1?'':'s')+'</div></div>'
+        +availabilityBadge(employeeAvailability(e))
+      +'</div>';
+    });
+    if(d.assignedId){
+      html += '<button class="btn-outline btn btn-sm" style="width:100%;margin-top:2px;" onclick="App.selectDraftEmployee(null)">Clear assignment (leave unassigned)</button>';
+    }
+  }
+
+  const canCreate = d.room && d.type && d.dept;
+  html += '<button class="btn btn-primary" '+(canCreate?'':'disabled')+' onclick="App.submitNewTask()">CREATE TASK</button>';
+  return html;
+}
+
+/* =========================================================
+   TASK DETAIL MODAL
+========================================================= */
+let CompleteDraft = null;
+let ChecklistDraft = null;
+
+function auditItem(label, value, empty){
+  return '<div class="audit-item"><div class="k">'+label+'</div><div class="v'+(empty?' empty':'')+'">'+value+'</div></div>';
+}
+
+function renderTaskDetailBody(id){
+  const t = State.tasks.find(x=>x.id===id);
+  if(!t) return '<div class="empty-state">Task not found, or you no longer have access to it.</div>';
+  const aName = t.assignedId ? displayName(t.assignedId) : null;
+  const aEmp = t.assignedId ? staffById(t.assignedId) : null;
+  const creatorName = displayName(t.createdBy);
+  const labels = friendlyActionLabels(t);
+  const overdue = isTaskOverdue(t);
+  let html = '';
+
+  html += '<div style="display:flex;align-items:center;justify-content:space-between;">';
+  html += '<div><div style="font-size:11px;color:var(--text-faint);font-weight:700;">TASK #'+t.id+'</div>'
+    +'<div style="font-size:20px;font-weight:800;color:var(--accent);cursor:pointer;" onclick="App.openRoomActivity('+t.room+')">ROOM '+t.room+' <span style="font-size:11px;color:var(--text-faint);font-weight:600;">('+getFloor(t.room)+')</span></div></div>';
+  html += '<div class="badge-row" style="flex-direction:column;align-items:flex-end;gap:5px;">'
+    +(t.priority==='Urgent'?'<span class="badge badge-urgent">URGENT</span>':'')
+    +(overdue && t.status!=='COMPLETED' ? '<span class="badge badge-overdue">OVERDUE</span>' : statusBadge(t))
+  +'</div></div>';
+
+  html += '<div style="font-size:16px;font-weight:800;margin-top:12px;">'+t.type+'</div>';
+  html += '<div class="task-meta-row"><span class="task-dept">'+t.dept+'</span></div>';
+
+  if(t.description){ html += '<div class="note-box"><div class="k">Description</div>'+escapeHtml(t.description)+'</div>'; }
+
+  html += '<div class="field-label">Assigned Employee</div>';
+  if(aName){
+    html += '<div class="emp-pick-row"><div class="emp-pick-left"><div class="emp-pick-name">'+aName+'</div><div class="emp-pick-meta">'+(aEmp?aEmp.dept:t.dept)+'</div></div>'+(aEmp?availabilityBadge(employeeAvailability(aEmp)):'')+'</div>';
+  } else {
+    html += '<div style="font-size:12.5px;color:var(--text-faint);">Not yet assigned — will be assigned when accepted.</div>';
+  }
+
+  html += '<div class="field-label">Audit Trail</div>';
+  html += '<div class="audit-grid">';
+  html += auditItem('Created', fmtClock(new Date(t.createdAt)));
+  html += auditItem('Created By', creatorName || t.createdBy);
+  html += auditItem('Accepted', t.acceptedAt? fmtClock(new Date(t.acceptedAt)) : 'Pending', !t.acceptedAt);
+  html += auditItem('Accepted By', t.acceptedBy? displayName(t.acceptedBy) : '—', !t.acceptedBy);
+  html += auditItem('Work Started', t.startedAt? fmtClock(new Date(t.startedAt)) : 'Pending', !t.startedAt);
+  html += auditItem('Completed', t.completedAt? fmtClock(new Date(t.completedAt)) : 'Pending', !t.completedAt);
+  html += auditItem('Completed By', t.completedBy? displayName(t.completedBy) : '—', !t.completedBy);
+  html += auditItem('Waiting / Took', fmtDuration(taskWaitingMin(t)));
+  html += '</div>';
+
+  const rt = responseTimeMin(t), rs = resolutionTimeMin(t);
+  html += '<div class="audit-grid" style="margin-top:10px;">';
+  html += auditItem('Response Time', rt!==null? rt+' min':'—', rt===null);
+  html += auditItem('Resolution Time', rs!==null? rs+' min':'—', rs===null);
+  html += '</div>';
+
+  if(t.status==='COMPLETED'){
+    if(t.checklistResult){
+      html += '<div class="note-box" style="border-color:'+(t.checklistResult==='CLEAR'?'var(--completed)':'var(--overdue)')+';"><div class="k">Checkout Result</div>'
+        + (t.checklistResult==='CLEAR' ? '✅ CLEAR FOR CHECKOUT' : '⚠ ISSUE REPORTED') + '</div>';
+    }
+    if(t.completionNote){ html += '<div class="note-box"><div class="k">Completion Note</div>'+escapeHtml(t.completionNote)+'</div>'; }
+    if(t.photo){ html += '<img class="photo-preview" src="'+t.photo+'">'; }
+  }
+
+  const canAct = isAdmin() || (State.me && State.me.dept === t.dept);
+  if(canAct && t.status==='NEW'){
+    html += '<button class="btn btn-accept" onclick="App.acceptTask('+t.id+')">'+labels.accept+'</button>';
+  } else if(canAct && t.status==='ACCEPTED' && (t.assignedId===State.me.id || isAdmin())){
+    html += '<button class="btn btn-start" onclick="App.startTask('+t.id+')">'+labels.start+'</button>';
+  } else if(canAct && t.status==='IN_PROGRESS' && (t.assignedId===State.me.id || isAdmin())){
+    if(t.type==='Checkout Check'){
+      html += '<button class="btn btn-complete" onclick="App.openChecklist('+t.id+')">RUN CHECKOUT CHECKLIST</button>';
+    } else {
+      html += '<button class="btn btn-complete" onclick="App.openCompleteForm('+t.id+')">'+labels.complete+'</button>';
+    }
+  }
+  html += '<div id="taskActionError"></div>';
+  return html;
+}
+
+function renderCompleteFormBody(id){
+  const t = State.tasks.find(x=>x.id===id);
+  const labels = friendlyActionLabels(t);
+  let html = '';
+  html += '<div style="font-size:13px;color:var(--text-dim);margin-bottom:4px;">ROOM '+t.room+' &middot; '+t.type+'</div>';
+  html += '<div class="field-label">Action Taken / Completion Note</div>';
+  html += '<textarea id="completeNoteInput" placeholder="e.g. AC filter cleaned and tested. AC working normally." oninput="App.setCompleteNote(this.value)">'+escapeHtml(CompleteDraft.note||'')+'</textarea>';
+  html += '<div class="field-label">Photo <span style="opacity:.6;font-weight:600;">(optional)</span></div>';
+  html += '<input type="file" accept="image/*" onchange="App.setCompletePhoto(this)">';
+  if(CompleteDraft.photo){ html += '<img class="photo-preview" src="'+CompleteDraft.photo+'">'; }
+  const ready = CompleteDraft.note && CompleteDraft.note.trim().length>0;
+  html += '<button class="btn btn-complete" '+(ready?'':'disabled')+' onclick="App.submitComplete('+t.id+')">'+labels.complete+'</button>';
+  html += '<button class="btn btn-outline" onclick="App.openTaskDetail('+t.id+')">Back</button>';
+  return html;
+}
+
+const CHECKLIST_ITEMS = [
+  {key:'roomCondition', label:'Room Condition'}, {key:'minibar', label:'Minibar Checked'},
+  {key:'towels', label:'Towels Checked'}, {key:'linen', label:'Linen Checked'},
+  {key:'damage', label:'Damage Checked'}, {key:'lostFound', label:'Lost & Found Checked'},
+  {key:'bathroom', label:'Bathroom Checked'},
+];
+function renderChecklistBody(id){
+  const t = State.tasks.find(x=>x.id===id);
+  let html = '';
+  html += '<div style="font-size:13px;color:var(--text-dim);margin-bottom:6px;">ROOM '+t.room+' &middot; Checkout Check</div>';
+  CHECKLIST_ITEMS.forEach(ci=>{
+    const on = !!ChecklistDraft.items[ci.key];
+    html += '<div class="checklist-item"><span>'+ci.label+'</span><div class="toggle'+(on?' on':'')+'" onclick="App.toggleChecklistItem(\''+ci.key+'\')"><div class="knob"></div></div></div>';
+  });
+  html += '<button class="btn btn-complete" onclick="App.submitChecklist('+t.id+',\'CLEAR\')">ROOM CLEAR</button>';
+  html += '<button class="btn btn-danger" onclick="App.submitChecklist('+t.id+',\'ISSUE\')">REPORT ISSUE</button>';
+  html += '<button class="btn btn-outline" onclick="App.openTaskDetail('+t.id+')">Back</button>';
+  return html;
+}
+
+/* =========================================================
+   EMPLOYEE DETAIL MODAL
+========================================================= */
+let EmpDetailRange = 'today';
+function renderEmployeeDetailBody(empId){
+  const e = staffById(empId);
+  if(!e) return '<div class="empty-state">Employee not found.</div>';
+  const av = employeeAvailability(e);
+  const stats = computeEmpStats(empId, EmpDetailRange);
+  let html = '';
+  html += '<div style="display:flex;align-items:center;justify-content:space-between;">'
+    +'<div><div style="font-size:18px;font-weight:800;">'+escapeHtml(e.name)+'</div><div style="font-size:12px;color:var(--text-faint);">'+e.dept.toUpperCase()+(e.title?' — '+escapeHtml(e.title):'')+'</div></div>'
+    +availabilityBadge(av)
+  +'</div>';
+  html += '<div style="font-size:12px;color:var(--text-dim);margin-top:4px;">Today\'s Shift: '+activeShiftTodayLabel(e)+'</div>';
+
+  html += '<div class="filter-scroll" style="margin-top:14px;">';
+  ['today','week','month'].forEach(r=>{
+    html += '<button class="filter-chip'+(EmpDetailRange===r?' active':'')+'" onclick="App.setEmpRange(\''+r+'\')">'+(r==='today'?'TODAY':r==='week'?'THIS WEEK':'THIS MONTH')+'</button>';
+  });
+  html += '</div>';
+
+  html += '<div class="perf-grid">';
+  html += '<div class="perf-tile"><div class="n">'+stats.assigned+'</div><div class="l">Assigned</div></div>';
+  html += '<div class="perf-tile"><div class="n" style="color:var(--completed)">'+stats.completed+'</div><div class="l">Completed</div></div>';
+  html += '<div class="perf-tile"><div class="n" style="color:var(--new)">'+stats.pending+'</div><div class="l">Pending</div></div>';
+  html += '<div class="perf-tile"><div class="n" style="color:var(--inprogress)">'+stats.inprogress+'</div><div class="l">In Progress</div></div>';
+  html += '<div class="perf-tile"><div class="n" style="color:var(--overdue)">'+stats.overdue+'</div><div class="l">Overdue</div></div>';
+  html += '<div class="perf-tile"><div class="n">'+stats.rate+'%</div><div class="l">Completion Rate</div></div>';
+  html += '<div class="perf-tile"><div class="n">'+(stats.avgResp!==null?stats.avgResp+'m':'—')+'</div><div class="l">Avg Response</div></div>';
+  html += '<div class="perf-tile"><div class="n">'+(stats.avgRes!==null?stats.avgRes+'m':'—')+'</div><div class="l">Avg Resolution</div></div>';
+  html += '</div>';
+  html += '<div class="assumption-note" style="margin-top:10px;">Note: completion count alone isn\'t a fair performance measure — use response/resolution time and task mix together.</div>';
+
+  html += '<div class="field-label">Task History</div>';
+  const list = stats.list.slice().sort((a,b)=>b.createdAt-a.createdAt);
+  if(!list.length){
+    html += '<div class="empty-state">No tasks in this period.</div>';
+  } else {
+    list.forEach(t=>{
+      const overdue = isTaskOverdue(t);
+      html += '<div class="task-card" style="margin-bottom:8px;" onclick="App.openTaskDetail('+t.id+')">'
+        +'<div class="task-card-top"><div class="task-room">ROOM '+t.room+'</div>'+(overdue&&t.status!=='COMPLETED'?'<span class="badge badge-overdue">OVERDUE</span>':statusBadge(t))+'</div>'
+        +'<div class="task-type">'+t.type+'</div>'
+        +'<div class="task-wait" style="text-align:left;margin-top:6px;">'+(t.status==='COMPLETED'?'Completed in <span class="mins">'+fmtDuration(resolutionTimeMin(t))+'</span>':'Waiting <span class="mins">'+fmtDuration(taskWaitingMin(t))+'</span>')+'</div>'
+      +'</div>';
+    });
+  }
+  return html;
+}
+
+/* =========================================================
+   ROOM ACTIVITY MODAL
+========================================================= */
+function renderRoomActivityBody(room){
+  const list = State.tasks.filter(t=>Number(t.room)===Number(room)).sort((a,b)=>b.createdAt-a.createdAt);
+  let html = '';
+  html += '<div style="font-size:12px;color:var(--text-faint);font-weight:700;">'+getFloor(room).toUpperCase()+'</div>';
+
+  const todays = list.filter(t=>isTodayMs(t.createdAt));
+  let events = [];
+  todays.forEach(t=>{
+    events.push({time:t.createdAt, text:t.type+' created'});
+    if(t.acceptedAt) events.push({time:t.acceptedAt, text:(t.acceptedBy?displayName(t.acceptedBy):'Staff')+' accepted'});
+    if(t.startedAt) events.push({time:t.startedAt, text:'Work started'});
+    if(t.completedAt) events.push({time:t.completedAt, text:'Completed'+(t.completedBy?' by '+displayName(t.completedBy):'')});
+  });
+  events.sort((a,b)=>a.time-b.time);
+
+  html += '<div class="field-label">Today</div>';
+  if(!events.length){
+    html += '<div class="empty-state">No activity today for this room'+(list.length?' visible to you':'')+'.</div>';
+  } else {
+    html += '<div class="timeline">';
+    events.forEach(ev=>{
+      html += '<div class="timeline-item"><div class="timeline-dot"></div><div class="timeline-time">'+fmtClock(new Date(ev.time))+'</div><div class="timeline-text">'+ev.text+'</div></div>';
+    });
+    html += '</div>';
+  }
+
+  html += '<div class="field-label">Recent Tasks — Room '+room+'</div>';
+  if(!list.length){
+    html += '<div class="empty-state">No tasks visible to you for this room.</div>';
+  } else {
+    list.slice(0,10).forEach(t=> html += taskCardHtml(t));
+  }
+  return html;
+}
+
+/* =========================================================
+   STAFF / TASKS / SHIFTS SCREENS
+========================================================= */
+function renderStaffScreen(){
+  let html = '<div class="section-title" style="margin-top:4px;">Staff Directory</div>';
+  const order = ['Reception','Housekeeping','Maintenance','Accounts','Management'];
+  order.forEach(dept=>{
+    const list = State.staff.filter(e=>e.dept===dept);
+    if(!list.length) return;
+    html += '<div class="dept-header"><div class="duty-dept-name" style="margin:0;">'+dept.toUpperCase()+'</div></div>';
+    list.forEach(e=> html += empRowHtml(e));
+  });
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+function renderTasksScreen(){
+  let html = '';
+  html += '<div class="section-title" style="margin-top:4px;">Tasks</div>';
+  html += '<div class="filter-scroll">';
+  ['ALL','PENDING','IN PROGRESS','COMPLETED','OVERDUE','URGENT'].forEach(f=>{
+    html += '<button class="filter-chip'+(State.taskFilter===f?' active':'')+'" onclick="App.setTaskFilter(\''+f+'\')">'+f+'</button>';
+  });
+  html += '</div>';
+
+  html += '<div class="filter-scroll">';
+  html += '<button class="filter-chip'+(State.taskFloorFilter==='ALL'?' active':'')+'" onclick="App.setTaskFloorFilter(\'ALL\')">All Floors</button>';
+  FLOORS.forEach(f=>{
+    html += '<button class="filter-chip'+(State.taskFloorFilter===f.id?' active':'')+'" onclick="App.setTaskFloorFilter(\''+f.id+'\')">'+f.name+'</button>';
+  });
+  html += '</div>';
+
+  if(isAdmin() || isReception()){
+    html += '<div class="filter-scroll">';
+    html += '<button class="filter-chip'+(State.taskDeptFilter==='ALL'?' active':'')+'" onclick="App.setTaskDeptFilter(\'ALL\')">All Depts</button>';
+    DEPARTMENTS.forEach(d=>{
+      html += '<button class="filter-chip'+(State.taskDeptFilter===d?' active':'')+'" onclick="App.setTaskDeptFilter(\''+d+'\')">'+d+'</button>';
+    });
+    html += '</div>';
+
+    html += '<div class="filter-scroll">';
+    html += '<button class="filter-chip'+(State.taskEmpFilter==='ALL'?' active':'')+'" onclick="App.setTaskEmpFilter(\'ALL\')">All Staff</button>';
+    State.staff.filter(e=>e.dept!=='Management'&&e.dept!=='Accounts').forEach(e=>{
+      html += '<button class="filter-chip'+(State.taskEmpFilter===e.id?' active':'')+'" onclick="App.setTaskEmpFilter(\''+e.id+'\')">'+escapeHtml(e.name)+'</button>';
+    });
+    html += '</div>';
+  }
+
+  let list = State.tasks.slice();
+  if(State.taskFilter==='PENDING') list = list.filter(t=>t.status==='NEW');
+  else if(State.taskFilter==='IN PROGRESS') list = list.filter(t=>t.status==='IN_PROGRESS'||t.status==='ACCEPTED');
+  else if(State.taskFilter==='COMPLETED') list = list.filter(t=>t.status==='COMPLETED');
+  else if(State.taskFilter==='OVERDUE') list = list.filter(isTaskOverdue);
+  else if(State.taskFilter==='URGENT') list = list.filter(t=>t.priority==='Urgent');
+
+  if(State.taskFloorFilter!=='ALL'){
+    const f = FLOORS.find(f=>f.id===State.taskFloorFilter);
+    list = list.filter(t=> f.rooms.includes(Number(t.room)));
+  }
+  if(State.taskDeptFilter!=='ALL') list = list.filter(t=>t.dept===State.taskDeptFilter);
+  if(State.taskEmpFilter!=='ALL') list = list.filter(t=>t.assignedId===State.taskEmpFilter);
+
+  list = sortTasksForList(list);
+
+  html += '<div class="section-title">Results <span class="count-pill">'+list.length+'</span></div>';
+  if(!list.length){
+    html += '<div class="empty-state"><div class="big">🔍</div>No tasks match this filter.</div>';
+  } else {
+    list.forEach(t=> html += taskCardHtml(t));
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+function renderShiftsScreen(){
+  let html = '<div class="section-title" style="margin-top:4px;">Shifts</div>';
+  html += '<div class="filter-scroll">';
+  ['ALL','Reception','Housekeeping','Maintenance'].forEach(d=>{
+    html += '<button class="filter-chip'+(State.shiftDeptFilter===d?' active':'')+'" onclick="App.setShiftDeptFilter(\''+d+'\')">'+(d==='ALL'?'All':d)+'</button>';
+  });
+  html += '</div>';
+
+  const now = new Date(State.now);
+  html += '<div class="section-title">Today — '+DAY_NAMES_FULL[now.getDay()]+', '+fmtClock(now)+'</div>';
+  let depts = State.shiftDeptFilter==='ALL' ? ['Reception','Housekeeping','Maintenance'] : [State.shiftDeptFilter];
+  depts.forEach(dept=>{
+    const list = State.staff.filter(e=>e.dept===dept);
+    if(!list.length) return;
+    html += '<div class="duty-dept-name" style="margin-top:14px;">'+dept.toUpperCase()+'</div>';
+    list.forEach(e=>{
+      const todayShift = e.schedule[now.getDay()];
+      const canEditThis = isAdmin();
+      const canToggleOnCall = isAdmin() || (State.me && State.me.id===e.id);
+      html += '<div class="duty-row">'
+        +'<div><div class="name">'+escapeHtml(e.name)+'</div><div class="time">'+shiftLabel(todayShift)+(todayShift?' &middot; '+shiftDurationHours(todayShift.start,todayShift.end)+'h':'')+'</div></div>'
+        +'<div class="duty-row-right">'+availabilityBadge(employeeAvailability(e))
+          +(e.onCallEligible && canToggleOnCall ? '<button class="small-btn" onclick="event.stopPropagation();App.toggleOnCall(\''+e.id+'\')">'+(e.onCall?'On-Call: ON':'Set On-Call')+'</button>' : '')
+          +(canEditThis ? '<button class="small-btn" onclick="event.stopPropagation();App.openEditShift(\''+e.id+'\')">Edit</button>' : '')
+        +'</div>'
+      +'</div>';
+    });
+  });
+
+  html += '<div class="section-title">Weekly Schedule</div>';
+  depts.forEach(dept=>{
+    const list = State.staff.filter(e=>e.dept===dept);
+    if(!list.length) return;
+    html += '<div class="duty-dept-name" style="margin-top:14px;">'+dept.toUpperCase()+'</div>';
+    html += '<table class="week-table"><thead><tr><th style="text-align:left;">Staff</th>';
+    DAY_NAMES.forEach((d,i)=> html += '<th'+(i===now.getDay()?' style="color:var(--accent)"':'')+'>'+d+'</th>');
+    html += '</tr></thead><tbody>';
+    list.forEach(e=>{
+      html += '<tr><td class="emp-col">'+escapeHtml(e.name)+'</td>';
+      e.schedule.forEach((sft,i)=>{
+        const cls = 'shift-cell'+(!sft?' off':'')+(i===now.getDay()?' today':'');
+        html += '<td><span class="'+cls+'">'+(sft? sft.start+'-'+sft.end : 'OFF')+'</span></td>';
+      });
+      html += '</tr>';
+    });
+    html += '</tbody></table>';
+  });
+
+  if(!isAdmin()){
+    html += '<div class="assumption-note">Only Admin can edit shifts. Contact Nasser Ahmad for schedule changes.</div>';
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* =========================================================
+   EDIT SHIFT MODAL (admin only)
+========================================================= */
+let EditShiftDraft = null;
+function renderEditShiftBody(empId){
+  const e = staffById(empId);
+  const d = EditShiftDraft;
+  const restricted = (e.dept==='Housekeeping' || e.dept==='Maintenance');
+  let html = '<div style="font-size:13px;color:var(--text-dim);margin-bottom:8px;">'+escapeHtml(e.name)+' — '+e.dept+'</div>';
+  html += '<div id="shiftSaveError"></div>';
+  DAY_NAMES_FULL.forEach((dn,i)=>{
+    const sft = d.schedule[i];
+    const off = !sft;
+    const dur = sft ? shiftDurationHours(sft.start, sft.end) : 0;
+    const over = restricted && dur>9;
+    html += '<div style="background:var(--surface2);border:1px solid '+(over?'var(--overdue)':'var(--border)')+';border-radius:10px;padding:10px 12px;margin-bottom:8px;">';
+    html += '<div style="display:flex;align-items:center;justify-content:space-between;"><b style="font-size:12.5px;">'+dn+'</b>'
+      +'<div class="toggle'+(!off?' on':'')+'" onclick="App.toggleShiftDayOff('+i+')"><div class="knob"></div></div></div>';
+    if(!off){
+      html += '<div style="display:flex;gap:8px;margin-top:8px;">'
+        +'<input type="time" class="text-input" style="margin-top:0;" value="'+sft.start+'" onchange="App.updateShiftDraftTime('+i+',\'start\',this.value)">'
+        +'<input type="time" class="text-input" style="margin-top:0;" value="'+sft.end+'" onchange="App.updateShiftDraftTime('+i+',\'end\',this.value)">'
+      +'</div>';
+      html += '<div style="font-size:11px;color:'+(over?'var(--overdue)':'var(--text-faint)')+';margin-top:6px;font-weight:700;">'+dur.toFixed(1)+' hours'+(over?' — exceeds maximum':'')+'</div>';
+      if(over){ html += '<div style="font-size:11px;color:var(--overdue);margin-top:2px;">Maximum scheduled working time is 9 hours per day.</div>'; }
+    }
+    html += '</div>';
+  });
+  const anyOver = restricted && d.schedule.some(s=> s && shiftDurationHours(s.start,s.end)>9);
+  html += '<button class="btn btn-primary" '+(anyOver?'disabled':'')+' onclick="App.saveShift(\''+empId+'\')">SAVE SHIFT</button>';
+  return html;
+}
+
+/* =========================================================
+   ACCOUNT MODAL
+========================================================= */
+let AccountView = 'main'; // 'main' | 'changePassword'
+function renderAccountBody(){
+  const me = State.me;
+  let html = '';
+  html += '<div class="account-header">'
+    +'<div class="account-avatar">'+escapeHtml(me.name.charAt(0).toUpperCase())+'</div>'
+    +'<div class="account-name">'+escapeHtml(me.name)+'</div>'
+    +'<div class="account-role">'+me.role+(me.dept && me.dept!==me.role.replace(' / Admin','')? ' — '+me.dept:'')+'</div>'
+  +'</div>';
+
+  if(AccountView==='changePassword'){
+    html += '<div class="field-label">New Password</div>';
+    html += '<input class="text-input" type="password" id="accNewPass" placeholder="At least 6 characters">';
+    html += '<div class="field-label">Confirm New Password</div>';
+    html += '<input class="text-input" type="password" id="accNewPass2" placeholder="Re-enter new password">';
+    html += '<div id="accPassError"></div>';
+    html += '<button class="btn btn-primary" onclick="App.submitAccountPasswordChange()">SAVE NEW PASSWORD</button>';
+    html += '<button class="btn btn-outline" onclick="App.setAccountView(\'main\')">Cancel</button>';
+    return html;
+  }
+
+  html += '<button class="btn btn-secondary" onclick="App.setAccountView(\'changePassword\')">Change Password</button>';
+  if(isAdmin()){
+    html += '<button class="btn btn-secondary" onclick="App.openUserManagement()">User Management</button>';
+  }
+  html += '<button class="btn btn-danger" onclick="App.logout()">LOG OUT</button>';
+  return html;
+}
+
+/* =========================================================
+   USER MANAGEMENT MODAL (admin only)
+========================================================= */
+let UM = { view:'list', users:[], form:{name:'',username:'',role:'',department:''}, resultTemp:null, resultUser:null };
+
+function renderUMBody(){
+  if(UM.view==='add') return renderUMAddBody();
+  if(UM.view==='result') return renderUMResultBody();
+
+  let html = '<button class="btn btn-primary" onclick="App.umStartAdd()">+ ADD EMPLOYEE LOGIN</button>';
+  const order = ['Management','Reception','Housekeeping','Maintenance','Accounts'];
+  order.forEach(dept=>{
+    const list = UM.users.filter(u=>u.dept===dept);
+    if(!list.length) return;
+    html += '<div class="duty-dept-name" style="margin-top:16px;">'+dept.toUpperCase()+'</div>';
+    list.forEach(u=>{
+      html += '<div class="um-row">'
+        +'<div class="um-left">'
+          +'<div class="um-name">'+escapeHtml(u.name)+' <span style="color:var(--text-faint);font-weight:600;">@'+escapeHtml(u.username)+'</span></div>'
+          +'<div class="um-meta">'+u.role+(u.resetRequested?' &middot; <span class="um-badge-reset">RESET REQUESTED</span>':'')+'</div>'
+        +'</div>'
+        +'<div class="um-actions">'
+          +(u.status==='ACTIVE' ? '<span class="badge badge-available" style="margin-bottom:4px;">ACTIVE</span>' : '<span class="badge badge-disabled" style="margin-bottom:4px;">DISABLED</span>')
+          +'<button class="small-btn" onclick="App.umResetPassword(\''+u.id+'\')">Reset Password</button>'
+          +(u.status==='ACTIVE'
+            ? (u.id!==State.me.id ? '<button class="small-btn" onclick="App.umDisable(\''+u.id+'\')">Disable</button>' : '')
+            : '<button class="small-btn" onclick="App.umEnable(\''+u.id+'\')">Enable</button>')
+          +'<button class="small-btn" onclick="App.umStartRoleChange(\''+u.id+'\')">Change Role</button>'
+        +'</div>'
+      +'</div>';
+      if(UM.roleEditId===u.id){
+        html += '<div style="background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:10px;margin:-4px 0 10px;">'
+          +'<div class="chip-row">'+ROLES.map(r=>'<button class="chip'+(UM.roleDraft===r?' selected':'')+'" onclick="App.umPickRole(\''+r+'\')">'+r+'</button>').join('')+'</div>'
+          +'<button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="App.umSaveRole(\''+u.id+'\')">Save Role</button> '
+          +'<button class="btn btn-outline btn-sm" style="margin-top:8px;" onclick="App.umCancelRoleChange()">Cancel</button>'
+        +'</div>';
+      }
+    });
+  });
+  return html;
+}
+
+function roleToDept(role){
+  if(role==='Owner / Admin') return 'Management';
+  return role; // Reception/Housekeeping/Maintenance/Accounts map 1:1
+}
+
+function renderUMAddBody(){
+  const f = UM.form;
+  let html = '<div id="umAddError"></div>';
+  html += '<div class="field-label">Full Name</div>';
+  html += '<input class="text-input" id="umFormName" value="'+(f.name||'')+'" placeholder="e.g. Fatima Noor" oninput="App.umSetForm(\'name\',this.value)">';
+  html += '<div class="field-label">Username</div>';
+  html += '<input class="text-input" id="umFormUsername" value="'+(f.username||'')+'" placeholder="lowercase, no spaces" oninput="App.umSetForm(\'username\',this.value)">';
+  html += '<div class="field-label">Role</div>';
+  html += '<div class="chip-row">'+ROLES.map(r=>'<button class="chip'+(f.role===r?' selected':'')+'" onclick="App.umSetForm(\'role\',\''+r+'\')">'+r+'</button>').join('')+'</div>';
+  const ready = f.name && f.name.trim() && f.username && f.username.trim() && f.role;
+  html += '<button class="btn btn-primary" '+(ready?'':'disabled')+' onclick="App.umSubmitAdd()">CREATE LOGIN</button>';
+  html += '<button class="btn btn-outline" onclick="App.umCancelAdd()">Cancel</button>';
+  return html;
+}
+
+function renderUMResultBody(){
+  let html = '<div style="font-size:13.5px;color:var(--text-dim);">Share this temporary password with <b>'+escapeHtml(UM.resultUser.name)+'</b> (@'+escapeHtml(UM.resultUser.username)+') directly — it will not be shown again. They must set a new password on first login.</div>';
+  html += '<div class="temp-pass-box"><div class="k">Temporary Password</div><div class="v">'+UM.resultTemp+'</div><div class="hint">Valid for first login only</div></div>';
+  html += '<button class="btn btn-primary" onclick="App.umBackToList()">DONE</button>';
+  return html;
+}
+
+/* =========================================================
+   ROLE-BASED HOME SCREENS
+========================================================= */
+function renderHome(){
+  if(isAdmin()) renderHomeAdmin();
+  else if(isReception()) renderHomeReception();
+  else if(isOpsStaff()) renderHomeStaff();
+  else renderHomeAccounts();
+}
+
+function renderHomeAdmin(){
+  const s = computeDashStats();
+  const list = todayTasks();
+  const pending = sortTasksForList(list.filter(t=>t.status!=='COMPLETED'));
+  const overdueList = pending.filter(isTaskOverdue);
+
+  let html = '<div class="role-tag">OWNER / ADMIN</div>';
+  html += '<div class="stat-grid">'
+    +'<div class="stat-card total"><div class="num">'+s.total+'</div><div class="lbl">Total</div></div>'
+    +'<div class="stat-card completed"><div class="num">'+s.completed+'</div><div class="lbl">Completed</div></div>'
+    +'<div class="stat-card pending"><div class="num">'+s.pending+'</div><div class="lbl">Pending</div></div>'
+    +'<div class="stat-card inprogress"><div class="num">'+s.inprogress+'</div><div class="lbl">In Progress</div></div>'
+    +'<div class="stat-card overdue"><div class="num">'+s.overdue+'</div><div class="lbl">Overdue</div></div>'
+    +'<div class="stat-card urgent"><div class="num">'+s.urgent+'</div><div class="lbl">Urgent</div></div>'
+  +'</div>';
+
+  html += renderActiveNowSection();
+
+  if(overdueList.length){
+    html += '<div class="section-title">⚠ Overdue Tasks <span class="count-pill">'+overdueList.length+'</span></div>';
+    overdueList.forEach(t=> html += taskCardHtml(t));
+  }
+
+  html += '<div class="section-title">On Duty Now</div>';
+  DEPARTMENTS.filter(d=>d!=='Accounts').forEach(dept=>{
+    const list2 = State.staff.filter(e=>e.dept===dept);
+    if(!list2.length) return;
+    const onList = list2.filter(e=>dutyStatus(e).status!=='OFF DUTY');
+    html += '<div class="duty-dept"><div class="duty-dept-name">'+dept.toUpperCase()+'</div>';
+    if(!onList.length){
+      html += '<div class="duty-row"><span style="color:var(--text-faint);font-size:12.5px;">No one currently on duty</span></div>';
+    } else {
+      onList.forEach(e=>{
+        html += '<div class="duty-row"'+(canViewEmployeeDetail(e.id)?' onclick="App.openEmployeeDetail(\''+e.id+'\')"':'')+'>'
+          +'<div><div class="name">'+escapeHtml(e.name)+'</div><div class="time">'+activeShiftTodayLabel(e)+'</div></div>'
+          +'<div class="duty-row-right">'+availabilityBadge(employeeAvailability(e))+'</div>'
+        +'</div>';
+      });
+    }
+    html += '</div>';
+  });
+
+  html += '<div class="section-title">Current Pending Tasks <span class="count-pill">'+pending.length+'</span></div>';
+  if(!pending.length){
+    html += '<div class="empty-state"><div class="big">✅</div>All caught up — no pending tasks.</div>';
+  } else {
+    pending.forEach(t=> html += taskCardHtml(t));
+  }
+
+  html += '<div class="section-title">Staff Workload Today</div>';
+  ['Housekeeping','Maintenance','Reception'].forEach(dept=>{
+    html += '<div class="duty-dept-name" style="margin-top:10px;">'+dept.toUpperCase()+'</div>';
+    State.staff.filter(e=>e.dept===dept).forEach(e=>{
+      const st = computeEmpStats(e.id,'today');
+      html += '<div class="duty-row"'+(canViewEmployeeDetail(e.id)?' onclick="App.openEmployeeDetail(\''+e.id+'\')"':'')+'>'
+        +'<div><div class="name">'+escapeHtml(e.name)+'</div><div class="time">'+st.completed+' Completed &middot; '+st.pending+' Pending &middot; '+st.inprogress+' In Progress</div></div>'
+        +'<div class="duty-row-right">'+availabilityBadge(employeeAvailability(e))+'</div>'
+      +'</div>';
+    });
+  });
+
+  html += '<div class="assumption-note">SLA: Urgent tasks flagged OVERDUE after '+SLA_MIN.Urgent+' min unresolved, Normal tasks after '+SLA_MIN.Normal+' min.</div>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+function renderHomeReception(){
+  const s = computeDashStats();
+  const list = todayTasks();
+  const pendingReq = sortTasksForList(list.filter(t=>t.status==='NEW'));
+  const completedReq = list.filter(t=>t.status==='COMPLETED').sort((a,b)=>b.completedAt-a.completedAt);
+
+  let html = '<div class="role-tag">RECEPTION</div>';
+  html += '<div class="stat-grid">'
+    +'<div class="stat-card total"><div class="num">'+s.total+'</div><div class="lbl">Total</div></div>'
+    +'<div class="stat-card pending"><div class="num">'+s.pending+'</div><div class="lbl">Pending</div></div>'
+    +'<div class="stat-card overdue"><div class="num">'+s.overdue+'</div><div class="lbl">Overdue</div></div>'
+    +'<div class="stat-card urgent"><div class="num">'+s.urgent+'</div><div class="lbl">Urgent</div></div>'
+    +'<div class="stat-card inprogress"><div class="num">'+s.inprogress+'</div><div class="lbl">In Progress</div></div>'
+    +'<div class="stat-card completed"><div class="num">'+s.completed+'</div><div class="lbl">Completed</div></div>'
+  +'</div>';
+
+  html += '<div class="section-title">Pending Requests <span class="count-pill">'+pendingReq.length+'</span></div>';
+  if(!pendingReq.length) html += '<div class="empty-state">No pending requests.</div>';
+  else pendingReq.forEach(t=> html += taskCardHtml(t));
+
+  html += renderActiveNowSection();
+
+  html += '<div class="section-title">Room Status</div>';
+  const openByRoom = {};
+  list.filter(t=>t.status!=='COMPLETED').forEach(t=>{ if(!openByRoom[t.room] || t.createdAt>openByRoom[t.room].createdAt) openByRoom[t.room]=t; });
+  const rooms = Object.keys(openByRoom).map(Number).sort((a,b)=>a-b);
+  if(!rooms.length){
+    html += '<div class="empty-state">No rooms with open activity right now.</div>';
+  } else {
+    rooms.forEach(r=>{
+      const t = openByRoom[r];
+      html += '<div class="room-status-row" onclick="App.openRoomActivity('+r+')">'
+        +'<div><b>Room '+r+'</b> <span style="color:var(--text-faint);font-size:11.5px;">— '+t.type+'</span></div>'
+        + statusBadge(t)
+      +'</div>';
+    });
+  }
+
+  html += '<div class="section-title">Completed Requests Today <span class="count-pill">'+completedReq.length+'</span></div>';
+  if(!completedReq.length) html += '<div class="empty-state">Nothing completed yet today.</div>';
+  else completedReq.slice(0,8).forEach(t=> html += taskCardHtml(t));
+
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+function renderHomeStaff(){
+  const me = State.me;
+  const myActive = activeTaskFor(me.id);
+  const stats = computeEmpStats(me.id, 'today');
+  const myVisible = State.tasks; // already scoped server-side to assigned-to-me + dept queue
+  const myPending = sortTasksForList(myVisible.filter(t=>t.status!=='COMPLETED' && t.id !== (myActive?myActive.id:null)));
+  const myCompletedToday = myVisible.filter(t=>t.status==='COMPLETED' && t.completedBy===me.id && isTodayMs(t.completedAt)).sort((a,b)=>b.completedAt-a.completedAt);
+
+  const meStaffRow = staffById(me.id) || {};
+  const av = employeeAvailability(meStaffRow);
+
+  let html = '<div class="role-tag">'+me.role.toUpperCase()+'</div>';
+  html += '<div class="section-title" style="margin-top:10px;">My Tasks</div>';
+  html += '<div class="mytasks-grid">'
+    +'<div class="stat-card pending"><div class="num">'+myPending.length+'</div><div class="lbl">Pending</div></div>'
+    +'<div class="stat-card inprogress"><div class="num">'+(myActive?1:0)+'</div><div class="lbl">Active</div></div>'
+    +'<div class="stat-card completed"><div class="num">'+myCompletedToday.length+'</div><div class="lbl">Completed Today</div></div>'
+  +'</div>';
+
+  if(myActive){
+    const mins = elapsedMin(myActive.startedAt);
+    const labels = friendlyActionLabels(myActive);
+    html += '<div class="active-hero" onclick="App.openTaskDetail('+myActive.id+')">'
+      +'<div class="lbl"><span class="live-dot"></span>ACTIVE NOW</div>'
+      +'<div class="room">Room '+myActive.room+'</div>'
+      +'<div class="job">'+myActive.type+'</div>'
+      +'<div class="meta-row"><div class="started">Started: '+fmtClock(new Date(myActive.startedAt))+'</div>'
+      +'<div class="working"><div class="lbl2">Working For</div><div class="val">'+fmtDuration(mins)+'</div></div></div>'
+    +'</div>';
+    if(myActive.type==='Checkout Check'){
+      html += '<button class="btn btn-complete" onclick="event.stopPropagation();App.openChecklist('+myActive.id+')">RUN CHECKOUT CHECKLIST</button>';
+    } else {
+      html += '<button class="btn btn-complete" onclick="event.stopPropagation();App.openCompleteForm('+myActive.id+')">'+labels.complete+'</button>';
+    }
+  }
+
+  html += '<div class="section-title">'+(me.dept==='Maintenance'?'On Duty / On Call Status':'Shift Status')+'</div>';
+  html += '<div class="duty-row">'
+    +'<div><div class="name">'+escapeHtml(me.name)+'</div><div class="time">'+activeShiftTodayLabel(meStaffRow)+'</div></div>'
+    +'<div class="duty-row-right">'+availabilityBadge(av)
+      +(meStaffRow.onCallEligible ? '<button class="small-btn" onclick="App.toggleOnCall(\''+me.id+'\')">'+(meStaffRow.onCall?'On-Call: ON':'Set On-Call')+'</button>' : '')
+    +'</div>'
+  +'</div>';
+
+  html += '<div class="section-title">Pending Tasks <span class="count-pill">'+myPending.length+'</span></div>';
+  if(!myPending.length) html += '<div class="empty-state"><div class="big">✅</div>Nothing waiting for you right now.</div>';
+  else myPending.forEach(t=> html += taskCardHtml(t));
+
+  html += '<div class="section-title">Completed Today <span class="count-pill">'+myCompletedToday.length+'</span></div>';
+  if(!myCompletedToday.length) html += '<div class="empty-state">Nothing completed yet today.</div>';
+  else myCompletedToday.forEach(t=> html += taskCardHtml(t));
+
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+function renderHomeAccounts(){
+  let html = '<div class="role-tag">ACCOUNTS</div>';
+  html += '<div class="empty-state" style="padding:40px 16px;">'
+    + '<div class="big">🔒</div>Accounts access is limited to your profile.<br>Contact your Admin if you need reporting access.</div>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* =========================================================
+   LOGIN SCREEN
+========================================================= */
+function renderLogin(){
+  const el = document.getElementById('loginCard');
+  let html = '';
+  if(State.loginState === 'forgot'){
+    html += '<div class="field-label" style="margin-top:0;">Employee ID / Username</div>';
+    html += '<div class="login-field"><input id="forgotUsername" type="text" placeholder="e.g. rahuman" autocomplete="username"></div>';
+    if(State.loginInfo) html += '<div class="login-info">'+State.loginInfo+'</div>';
+    if(State.loginError) html += '<div class="login-error">'+State.loginError+'</div>';
+    html += '<button class="btn btn-primary" onclick="App.submitForgotPassword()">SEND REQUEST</button>';
+    html += '<div class="login-back"><a onclick="App.setLoginState(\'login\')">Back to Login</a></div>';
+  } else if(State.loginState === 'forceChange'){
+    html += '<div style="font-size:13px;color:var(--text-dim);margin-bottom:14px;">Welcome, <b style="color:var(--text);">'+(State.me?escapeHtml(State.me.name):'')+'</b>. For security, set a new password before continuing.</div>';
+    html += '<div class="login-field"><label>New Password</label><input id="fcPass1" type="password" placeholder="At least 6 characters"></div>';
+    html += '<div class="login-field"><label>Confirm New Password</label><input id="fcPass2" type="password" placeholder="Re-enter new password"></div>';
+    if(State.loginError) html += '<div class="login-error">'+State.loginError+'</div>';
+    html += '<button class="btn btn-primary" onclick="App.submitForceChange()">SET PASSWORD &amp; CONTINUE</button>';
+  } else {
+    html += '<div class="login-field"><label>Employee ID / Username</label><input id="loginUsername" type="text" placeholder="e.g. rahuman" autocomplete="username"></div>';
+    html += '<div class="login-field"><label>Password</label><input id="loginPassword" type="password" placeholder="Password" autocomplete="current-password"></div>';
+    if(State.loginError) html += '<div class="login-error">'+State.loginError+'</div>';
+    html += '<button class="btn btn-primary" onclick="App.submitLogin()">LOGIN</button>';
+    html += '<div class="login-forgot"><a onclick="App.setLoginState(\'forgot\')">Forgot Password</a></div>';
+  }
+  el.innerHTML = html;
+
+  // Enter-to-submit
+  el.querySelectorAll('input').forEach(inp=>{
+    inp.addEventListener('keydown', e=>{
+      if(e.key==='Enter'){
+        if(State.loginState==='forgot') App.submitForgotPassword();
+        else if(State.loginState==='forceChange') App.submitForceChange();
+        else App.submitLogin();
+      }
+    });
+  });
+  const first = el.querySelector('input');
+  if(first) first.focus();
+}
+
+/* =========================================================
+   MAIN RENDER DISPATCH
+========================================================= */
+function renderMain(){
+  document.getElementById('dateHeader').textContent = DAY_NAMES_FULL[new Date(State.now).getDay()]+', '+fmtClock(new Date(State.now));
+  document.getElementById('userChipText').textContent = State.me ? State.me.name : '—';
+  document.querySelectorAll('.nav-btn').forEach(b=> b.classList.toggle('active', b.dataset.tab===State.activeTab));
+  document.getElementById('fabNewTask').style.display = canCreateTasks() ? 'flex' : 'none';
+  if(State.activeTab==='home') renderHome();
+  else if(State.activeTab==='tasks') renderTasksScreen();
+  else if(State.activeTab==='staff') renderStaffScreen();
+  else if(State.activeTab==='shifts') renderShiftsScreen();
+}
+
+/* =========================================================
+   DATA REFRESH (polling for cross-device sync)
+========================================================= */
+let pollTimer = null;
+async function refreshData(){
+  if(!AUTH_TOKEN) return;
+  try{
+    const [tasksRes, staffRes] = await Promise.all([api('GET','/api/tasks'), api('GET','/api/staff')]);
+    State.tasks = tasksRes.tasks;
+    State.staff = staffRes.staff;
+  }catch(e){
+    if(e.status===401 || e.status===403){ App.logout(true); return; }
+  }
+  State.now = Date.now();
+  if(!document.getElementById('appShell').classList.contains('hidden')) renderMain();
+}
+function startPolling(){
+  if(pollTimer) return;
+  pollTimer = setInterval(refreshData, 8000);
+}
+function stopPolling(){
+  if(pollTimer){ clearInterval(pollTimer); pollTimer = null; }
+}
+
+/* =========================================================
+   APP CONTROLLER
+========================================================= */
+const App = {
+  // ---- Navigation ----
+  switchTab(tab){ State.activeTab = tab; renderMain(); document.getElementById('mainArea').scrollTop = 0; },
+  closeModal(){ hideModal(); },
+
+  // ---- LOGIN ----
+  setLoginState(s){ State.loginState = s; State.loginError=''; State.loginInfo=''; renderLogin(); },
+  async submitLogin(){
+    const username = document.getElementById('loginUsername').value.trim();
+    const password = document.getElementById('loginPassword').value;
+    State.loginError = '';
+    if(!username || !password){ State.loginError = 'Enter your username and password.'; renderLogin(); return; }
+    try{
+      const res = await api('POST','/api/login', {username, password});
+      AUTH_TOKEN = res.token;
+      localStorage.setItem('hotelops_token', AUTH_TOKEN);
+      State.me = res.user;
+      if(res.user.mustChangePassword){ State.loginState='forceChange'; renderLogin(); return; }
+      await bootAppAfterAuth();
+    }catch(e){ State.loginError = e.message; renderLogin(); }
+  },
+  async submitForgotPassword(){
+    const username = document.getElementById('forgotUsername').value.trim();
+    State.loginError=''; State.loginInfo='';
+    if(!username){ State.loginError='Enter your username.'; renderLogin(); return; }
+    try{
+      const res = await api('POST','/api/forgot-password', {username});
+      State.loginInfo = res.message;
+      renderLogin();
+    }catch(e){ State.loginError = e.message; renderLogin(); }
+  },
+  async submitForceChange(){
+    const p1 = document.getElementById('fcPass1').value;
+    const p2 = document.getElementById('fcPass2').value;
+    State.loginError='';
+    if(p1.length<6){ State.loginError='Password must be at least 6 characters.'; renderLogin(); return; }
+    if(p1!==p2){ State.loginError='Passwords do not match.'; renderLogin(); return; }
+    try{
+      await api('POST','/api/change-password', {newPassword:p1});
+      await bootAppAfterAuth();
+    }catch(e){ State.loginError = e.message; renderLogin(); }
+  },
+  async logout(silent){
+    stopPolling();
+    try{ if(AUTH_TOKEN) await api('POST','/api/logout'); }catch(e){}
+    AUTH_TOKEN = null;
+    localStorage.removeItem('hotelops_token');
+    State.me = null; State.tasks = []; State.staff = [];
+    State.loginState = 'login'; State.loginError=''; State.loginInfo='';
+    hideModal();
+    document.getElementById('appShell').classList.add('hidden');
+    document.getElementById('loginScreen').classList.remove('hidden');
+    renderLogin();
+    if(!silent) showToast('Logged out');
+  },
+
+  // ---- ACCOUNT ----
+  openAccount(){ AccountView = 'main'; showModal('Account', renderAccountBody()); },
+  setAccountView(v){ AccountView = v; refreshModalBody(renderAccountBody()); },
+  async submitAccountPasswordChange(){
+    const p1 = document.getElementById('accNewPass').value;
+    const p2 = document.getElementById('accNewPass2').value;
+    const errEl = document.getElementById('accPassError');
+    if(p1.length<6){ errEl.innerHTML='<div class="banner-error">Password must be at least 6 characters.</div>'; return; }
+    if(p1!==p2){ errEl.innerHTML='<div class="banner-error">Passwords do not match.</div>'; return; }
+    try{
+      await api('POST','/api/change-password', {newPassword:p1});
+      showToast('Password updated');
+      AccountView='main';
+      refreshModalBody(renderAccountBody());
+    }catch(e){ errEl.innerHTML='<div class="banner-error">'+e.message+'</div>'; }
+  },
+
+  // ---- NEW TASK ----
+  openNewTask(){
+    if(!canCreateTasks()){ showToast('Only Reception or Admin can create tasks'); return; }
+    NewTaskDraft = freshDraft();
+    showModal('New Task', renderNewTaskBody());
+  },
+  setDraftFloorTab(id){ NewTaskDraft.floorTab = id; refreshModalBody(renderNewTaskBody()); },
+  selectDraftRoom(r){ NewTaskDraft.room = r; refreshModalBody(renderNewTaskBody()); },
+  selectDraftType(name){ NewTaskDraft.type = name; NewTaskDraft.dept = taskTypeDept(name); refreshModalBody(renderNewTaskBody()); },
+  selectDraftDept(d){ NewTaskDraft.dept = d; NewTaskDraft.assignedId=null; refreshModalBody(renderNewTaskBody()); },
+  selectDraftPriority(p){ NewTaskDraft.priority = p; refreshModalBody(renderNewTaskBody()); },
+  setDraftDesc(v){ NewTaskDraft.description = v; },
+  selectDraftEmployee(id){ NewTaskDraft.assignedId = (NewTaskDraft.assignedId===id? null : id); refreshModalBody(renderNewTaskBody()); },
+  async submitNewTask(){
+    const d = NewTaskDraft;
+    if(!d.room || !d.type || !d.dept) return;
+    try{
+      const res = await api('POST','/api/tasks', {
+        room:d.room, type:d.type, dept:d.dept, priority:d.priority,
+        description:d.description||'', assignedId:d.assignedId||null,
+      });
+      hideModal();
+      showToast('Task #'+res.task.id+' created');
+      State.activeTab = 'tasks';
+      State.taskFilter='ALL'; State.taskFloorFilter='ALL'; State.taskDeptFilter='ALL'; State.taskEmpFilter='ALL';
+      await refreshData();
+      App.openTaskDetail(res.task.id);
+    }catch(e){ showToast('Could not create task: '+e.message); }
+  },
+
+  // ---- TASK DETAIL / WORKFLOW ----
+  openTaskDetail(id){ showModal('Task Details', renderTaskDetailBody(id)); },
+  async acceptTask(id){
+    try{
+      await api('POST','/api/tasks/'+id+'/accept');
+      showToast('Task accepted');
+      await refreshData();
+      refreshModalBody(renderTaskDetailBody(id));
+    }catch(e){ showToast(e.message); }
+  },
+  async startTask(id){
+    try{
+      await api('POST','/api/tasks/'+id+'/start');
+      showToast('Work started');
+      await refreshData();
+      refreshModalBody(renderTaskDetailBody(id));
+    }catch(e){ showToast(e.message); }
+  },
+  openCompleteForm(id){ CompleteDraft = {taskId:id, note:'', photo:null}; refreshModalBody(renderCompleteFormBody(id)); },
+  setCompleteNote(v){
+    CompleteDraft.note = v;
+    const btn = document.querySelector('#modalBodyInner .btn-complete');
+    if(btn) btn.disabled = !(v && v.trim().length>0);
+  },
+  setCompletePhoto(input){
+    const file = input.files[0];
+    if(!file) return;
+    const reader = new FileReader();
+    reader.onload = function(e){ CompleteDraft.photo = e.target.result; refreshModalBody(renderCompleteFormBody(CompleteDraft.taskId)); };
+    reader.readAsDataURL(file);
+  },
+  async submitComplete(id){
+    if(!CompleteDraft.note) return;
+    try{
+      await api('POST','/api/tasks/'+id+'/complete', {note:CompleteDraft.note, photo:CompleteDraft.photo});
+      showToast('Task completed');
+      await refreshData();
+      refreshModalBody(renderTaskDetailBody(id));
+    }catch(e){ showToast(e.message); }
+  },
+  openChecklist(id){
+    ChecklistDraft = {taskId:id, items:{roomCondition:false,minibar:false,towels:false,linen:false,damage:false,lostFound:false,bathroom:false}};
+    refreshModalBody(renderChecklistBody(id));
+  },
+  toggleChecklistItem(key){ ChecklistDraft.items[key] = !ChecklistDraft.items[key]; refreshModalBody(renderChecklistBody(ChecklistDraft.taskId)); },
+  async submitChecklist(id, result){
+    try{
+      await api('POST','/api/tasks/'+id+'/checklist', {result, items:ChecklistDraft.items});
+      showToast(result==='CLEAR' ? 'ROOM CLEAR FOR CHECKOUT' : 'Issue reported');
+      await refreshData();
+      refreshModalBody(renderTaskDetailBody(id));
+    }catch(e){ showToast(e.message); }
+  },
+
+  // ---- TASKS FILTERS ----
+  setTaskFilter(f){ State.taskFilter=f; renderTasksScreen(); },
+  setTaskFloorFilter(f){ State.taskFloorFilter=f; renderTasksScreen(); },
+  setTaskDeptFilter(d){ State.taskDeptFilter=d; renderTasksScreen(); },
+  setTaskEmpFilter(e){ State.taskEmpFilter=e; renderTasksScreen(); },
+
+  // ---- EMPLOYEE DETAIL ----
+  openEmployeeDetail(empId){
+    if(!canViewEmployeeDetail(empId)) return;
+    EmpDetailRange = 'today';
+    showModal('Employee', renderEmployeeDetailBody(empId));
+    document.getElementById('modalSheet').dataset.empId = empId;
+  },
+  setEmpRange(r){ EmpDetailRange = r; const empId = document.getElementById('modalSheet').dataset.empId; refreshModalBody(renderEmployeeDetailBody(empId)); },
+
+  // ---- ROOM ACTIVITY ----
+  openRoomActivity(room){ showModal('Room '+room+' Activity', renderRoomActivityBody(room)); },
+
+  // ---- SHIFTS ----
+  setShiftDeptFilter(d){ State.shiftDeptFilter=d; renderShiftsScreen(); },
+  async toggleOnCall(empId){
+    const e = staffById(empId);
+    try{
+      await api('POST','/api/users/'+empId+'/oncall', {onCall: !e.onCall});
+      showToast(e.name+' is now '+(!e.onCall?'ON CALL':'not on-call'));
+      await refreshData();
+    }catch(err){ showToast(err.message); }
+  },
+  openEditShift(empId){
+    if(!isAdmin()) return;
+    const e = staffById(empId);
+    EditShiftDraft = {empId, schedule: e.schedule.map(s=> s? {start:s.start,end:s.end} : null)};
+    showModal('Edit Shift — '+escapeHtml(e.name), renderEditShiftBody(empId));
+  },
+  toggleShiftDayOff(dayIdx){
+    const d = EditShiftDraft;
+    if(d.schedule[dayIdx]) d.schedule[dayIdx] = null;
+    else d.schedule[dayIdx] = {start:'09:00', end:'17:00'};
+    refreshModalBody(renderEditShiftBody(d.empId));
+  },
+  updateShiftDraftTime(dayIdx, which, val){
+    const d = EditShiftDraft;
+    if(!d.schedule[dayIdx]) return;
+    d.schedule[dayIdx][which] = val;
+    refreshModalBody(renderEditShiftBody(d.empId));
+  },
+  async saveShift(empId){
+    const d = EditShiftDraft;
+    try{
+      await api('PUT','/api/shifts/'+empId, {schedule:d.schedule});
+      hideModal();
+      showToast('Shift updated');
+      await refreshData();
+    }catch(e){
+      const errEl = document.getElementById('shiftSaveError');
+      if(errEl) errEl.innerHTML = '<div class="banner-error">'+e.message+'</div>';
+    }
+  },
+
+  // ---- USER MANAGEMENT ----
+  async openUserManagement(){
+    if(!isAdmin()) return;
+    try{
+      const res = await api('GET','/api/users');
+      UM = { view:'list', users: res.users, form:{name:'',username:'',role:'',department:''}, resultTemp:null, resultUser:null, roleEditId:null, roleDraft:null };
+      showModal('User Management', renderUMBody());
+    }catch(e){ showToast(e.message); }
+  },
+  async umRefreshList(){
+    const res = await api('GET','/api/users');
+    UM.users = res.users;
+  },
+  umStartAdd(){ UM.view='add'; UM.form={name:'',username:'',role:'',department:''}; refreshModalBody(renderUMBody()); },
+  umCancelAdd(){ UM.view='list'; refreshModalBody(renderUMBody()); },
+  umSetForm(key,val){ UM.form[key]=val; if(key==='role'){ refreshModalBody(renderUMBody()); } },
+  async umSubmitAdd(){
+    const f = UM.form;
+    const errEl = () => document.getElementById('umAddError');
+    try{
+      const res = await api('POST','/api/users', { name:f.name, username:f.username.toLowerCase(), role:f.role, department: roleToDept(f.role) });
+      UM.resultTemp = res.tempPassword; UM.resultUser = res.user; UM.view='result';
+      await App.umRefreshList();
+      refreshModalBody(renderUMBody());
+    }catch(e){
+      UM.view='add';
+      refreshModalBody(renderUMBody());
+      const el = errEl(); if(el) el.innerHTML = '<div class="banner-error">'+e.message+'</div>';
+    }
+  },
+  umBackToList(){ UM.view='list'; refreshModalBody(renderUMBody()); },
+  async umResetPassword(id){
+    try{
+      const res = await api('POST','/api/users/'+id+'/reset-password');
+      UM.resultTemp = res.tempPassword; UM.resultUser = res.user; UM.view='result';
+      await App.umRefreshList();
+      refreshModalBody(renderUMBody());
+    }catch(e){ showToast(e.message); }
+  },
+  async umDisable(id){
+    try{ await api('POST','/api/users/'+id+'/disable'); showToast('Account disabled'); await App.umRefreshList(); refreshModalBody(renderUMBody()); await refreshData(); }
+    catch(e){ showToast(e.message); }
+  },
+  async umEnable(id){
+    try{ await api('POST','/api/users/'+id+'/enable'); showToast('Account enabled'); await App.umRefreshList(); refreshModalBody(renderUMBody()); await refreshData(); }
+    catch(e){ showToast(e.message); }
+  },
+  umStartRoleChange(id){ UM.roleEditId=id; const u=UM.users.find(x=>x.id===id); UM.roleDraft=u?u.role:null; refreshModalBody(renderUMBody()); },
+  umPickRole(role){ UM.roleDraft = role; refreshModalBody(renderUMBody()); },
+  umCancelRoleChange(){ UM.roleEditId=null; refreshModalBody(renderUMBody()); },
+  async umSaveRole(id){
+    try{
+      await api('PATCH','/api/users/'+id+'/role', {role:UM.roleDraft, department: roleToDept(UM.roleDraft)});
+      showToast('Role updated');
+      UM.roleEditId=null;
+      await App.umRefreshList();
+      refreshModalBody(renderUMBody());
+      await refreshData();
+    }catch(e){ showToast(e.message); }
+  },
+};
+
+/* =========================================================
+   BOOTSTRAP
+========================================================= */
+async function bootAppAfterAuth(){
+  await loadConstants();
+  await refreshData();
+  document.getElementById('loginScreen').classList.add('hidden');
+  document.getElementById('appShell').classList.remove('hidden');
+  State.activeTab = 'home';
+  renderMain();
+  startPolling();
+}
+
+async function init(){
+  renderLogin();
+  if(!AUTH_TOKEN){ return; }
+  try{
+    const meRes = await api('GET','/api/me');
+    State.me = meRes.user;
+    if(State.me.mustChangePassword){
+      State.loginState = 'forceChange';
+      renderLogin();
+      return;
+    }
+    await bootAppAfterAuth();
+  }catch(e){
+    AUTH_TOKEN = null;
+    localStorage.removeItem('hotelops_token');
+    State.loginState = 'login';
+    renderLogin();
+  }
+}
+
+init();

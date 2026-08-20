@@ -1,0 +1,622 @@
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+// Minimal built-in .env loader (no dependency needed) — only fills in
+// variables that aren't already set, so real environment variables /
+// platform secrets (Render, Railway, Fly, systemd, etc.) always win over
+// whatever is in a local .env file. Safe to skip silently if .env doesn't
+// exist, which is the normal case in most hosted deployments.
+(function loadDotEnv(){
+  const envPath = path.join(__dirname, '.env');
+  if(!fs.existsSync(envPath)) return;
+  const lines = fs.readFileSync(envPath, 'utf8').split('\n');
+  for(const line of lines){
+    const trimmed = line.trim();
+    if(!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if(eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let val = trimmed.slice(eq + 1).trim();
+    if((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))){
+      val = val.slice(1, -1);
+    }
+    if(!(key in process.env)) process.env[key] = val;
+  }
+})();
+
+const { db, seedIfEmpty } = require('./db');
+const { hashPassword, verifyPassword, genToken, genTempPassword, SESSION_TTL_MS } = require('./auth');
+const SHARED = require('./shared-data');
+
+const PORT = process.env.PORT || 8080;
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// In production, set ALLOWED_ORIGIN to the exact public URL the app is
+// served from (e.g. https://hotelops.example.com) so the API only answers
+// browser requests coming from that origin. Left as '*' by default so local
+// development (opening the app from any localhost port) keeps working.
+const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '*';
+
+// Set TRUST_PROXY=1 when this server runs behind a reverse proxy / load
+// balancer (Caddy, nginx, the platform's own edge, etc.) that terminates
+// HTTPS and forwards traffic to this process. That's required for rate
+// limiting below to see the real client IP instead of the proxy's IP.
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+
+function clientIp(req){
+  if(TRUST_PROXY){
+    const fwd = req.headers['x-forwarded-for'];
+    if(fwd) return String(fwd).split(',')[0].trim();
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
+/* ---------------------------------------------------------
+   Seed on boot
+--------------------------------------------------------- */
+const seedResult = seedIfEmpty();
+if(seedResult.seeded){
+  console.log('\n=== Hotel Ops: database created & seeded ===');
+  console.log('Each account below has its OWN randomly generated temporary password.');
+  console.log('Every account is forced to set a new password on first login.\n');
+  seedResult.credentials.forEach(c => console.log(`  ${c.username.padEnd(12)} ${c.tempPassword.padEnd(14)} ${c.name} (${c.role})`));
+  console.log('');
+  console.log('These are also saved to INITIAL_CREDENTIALS.txt — share each line with');
+  console.log('that one employee, then delete the file once everyone has logged in.\n');
+  try{
+    fs.writeFileSync(path.join(__dirname, 'INITIAL_CREDENTIALS.txt'),
+      'Hotel Ops — initial login credentials\n' +
+      '======================================\n' +
+      'Each account has its own unique temporary password (below).\n' +
+      '(Every account must set a new password on first login.)\n' +
+      'Delete this file once everyone has logged in and set their own password.\n\n' +
+      seedResult.credentials.map(c => `${c.username.padEnd(12)} ${c.tempPassword.padEnd(14)} ${c.name} — ${c.role}`).join('\n') + '\n');
+  }catch(e){ /* non-fatal */ }
+}
+
+/* ---------------------------------------------------------
+   DB row <-> API object mapping
+--------------------------------------------------------- */
+function getSchedule(userId){
+  const rows = db.prepare('SELECT day_index, start, end FROM shifts WHERE user_id = ? ORDER BY day_index').all(userId);
+  const sched = [null,null,null,null,null,null,null];
+  rows.forEach(r => { sched[r.day_index] = r.start ? { start:r.start, end:r.end } : null; });
+  return sched;
+}
+function staffObj(r){
+  return {
+    id:r.id, name:r.name, dept:r.department, role:r.role, title:r.title || null,
+    onCallEligible: !!r.on_call_eligible, onCall: !!r.on_call, status:r.status,
+    schedule: getSchedule(r.id),
+  };
+}
+function adminUserObj(r){
+  return Object.assign(staffObj(r), {
+    username:r.username,
+    mustChangePassword: !!r.must_change_password,
+    resetRequested: !!r.reset_requested,
+    lastLogin: r.last_login,
+  });
+}
+function meObj(r){
+  return {
+    id:r.id, name:r.name, username:r.username, dept:r.department, role:r.role, title:r.title || null,
+    onCallEligible: !!r.on_call_eligible, onCall: !!r.on_call,
+    mustChangePassword: !!r.must_change_password,
+  };
+}
+function taskObj(r){
+  return {
+    id:r.id, room:r.room, type:r.type, dept:r.dept, priority:r.priority,
+    description:r.description || '', assignedId:r.assigned_id, status:r.status,
+    createdBy:r.created_by, createdAt:r.created_at,
+    acceptedAt:r.accepted_at, acceptedBy:r.accepted_by,
+    startedAt:r.started_at, completedAt:r.completed_at, completedBy:r.completed_by,
+    completionNote:r.completion_note || '', photo:r.photo || null,
+    checklist:r.checklist ? JSON.parse(r.checklist) : null,
+    checklistResult:r.checklist_result || null,
+  };
+}
+
+/* ---------------------------------------------------------
+   Auth helpers
+--------------------------------------------------------- */
+function getUserById(id){ return db.prepare('SELECT * FROM users WHERE id = ?').get(id); }
+function getUserByUsername(u){ return db.prepare('SELECT * FROM users WHERE username = ?').get(String(u||'').toLowerCase()); }
+
+function authenticate(req){
+  const hdr = req.headers['authorization'] || '';
+  const m = /^Bearer\s+(.+)$/.exec(hdr);
+  if(!m) return null;
+  const token = m[1];
+  const sess = db.prepare('SELECT * FROM sessions WHERE token = ?').get(token);
+  if(!sess) return null;
+  if(sess.expires_at < Date.now()){
+    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    return null;
+  }
+  const user = getUserById(sess.user_id);
+  if(!user || user.status !== 'ACTIVE'){
+    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    return null;
+  }
+  // sliding expiry
+  db.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(Date.now() + SESSION_TTL_MS, token);
+  return { user, token };
+}
+
+function canActOnTask(user, taskRow){
+  if(user.role === 'Owner / Admin') return true;
+  return user.department === taskRow.dept;
+}
+
+/* ---------------------------------------------------------
+   Tiny HTTP helpers
+--------------------------------------------------------- */
+// Applied to every response (API and static). Meaningful defense-in-depth
+// even though the UI still relies on inline onclick="" / style="" attributes
+// (unchanged from the existing design, so script-src/style-src allow
+// 'unsafe-inline' rather than breaking the app) — this still blocks the app
+// from being framed by another site, blocks loading any script/style/object
+// from a third-party host, and stops the browser from MIME-sniffing
+// responses into something executable.
+function securityHeaders(){
+  return {
+    'X-Content-Type-Options':'nosniff',
+    'X-Frame-Options':'DENY',
+    'Referrer-Policy':'no-referrer',
+    'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  };
+}
+function corsHeaders(){
+  return {
+    'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
+    'Access-Control-Allow-Headers':'Content-Type, Authorization',
+    'Access-Control-Allow-Methods':'GET,POST,PUT,PATCH,DELETE,OPTIONS',
+    'Vary':'Origin',
+  };
+}
+function sendJSON(res, status, obj){
+  const body = JSON.stringify(obj);
+  res.writeHead(status, Object.assign({
+    'Content-Type':'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+  }, corsHeaders(), securityHeaders()));
+  res.end(body);
+}
+function readBody(req){
+  return new Promise((resolve, reject) => {
+    let chunks = [];
+    let size = 0;
+    req.on('data', c => {
+      size += c.length;
+      if(size > 8 * 1024 * 1024){ reject(new Error('Body too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if(!chunks.length) return resolve({});
+      try{ resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch(e){ resolve({}); }
+    });
+    req.on('error', reject);
+  });
+}
+
+/* ---------------------------------------------------------
+   Login rate limiting
+   In-memory sliding window keyed by IP + attempted username, so one
+   locked-out account doesn't block other employees on the same hotel
+   Wi-Fi, and one IP can't hammer many usernames. Small hotel, single
+   process — an in-memory Map is sufficient (no Redis needed).
+--------------------------------------------------------- */
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const RATE_LIMIT_MAX = 8; // attempts per window per key
+const rateLimitHits = new Map(); // key -> [timestamps]
+
+function checkRateLimit(key){
+  const now = Date.now();
+  let hits = rateLimitHits.get(key) || [];
+  hits = hits.filter(t => now - t < RATE_LIMIT_WINDOW_MS);
+  if(hits.length >= RATE_LIMIT_MAX){
+    rateLimitHits.set(key, hits);
+    return false;
+  }
+  hits.push(now);
+  rateLimitHits.set(key, hits);
+  return true;
+}
+// Periodic cleanup so this Map doesn't grow unbounded over a long-running process.
+setInterval(() => {
+  const now = Date.now();
+  for(const [key, hits] of rateLimitHits){
+    const fresh = hits.filter(t => now - t < RATE_LIMIT_WINDOW_MS);
+    if(fresh.length) rateLimitHits.set(key, fresh); else rateLimitHits.delete(key);
+  }
+}, 5 * 60 * 1000).unref();
+
+const MIME = {
+  '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8',
+  '.js':'application/javascript; charset=utf-8', '.json':'application/json; charset=utf-8',
+  '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon',
+};
+function serveStatic(req, res, urlPath){
+  let rel = urlPath === '/' ? '/index.html' : urlPath;
+  const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
+  if(!filePath.startsWith(PUBLIC_DIR)){ res.writeHead(403, securityHeaders()); return res.end('Forbidden'); }
+  fs.readFile(filePath, (err, data) => {
+    if(err){ res.writeHead(404, securityHeaders()); return res.end('Not found'); }
+    const ext = path.extname(filePath);
+    res.writeHead(200, Object.assign({ 'Content-Type': MIME[ext] || 'application/octet-stream' }, securityHeaders()));
+    res.end(data);
+  });
+}
+
+/* ---------------------------------------------------------
+   Route table
+--------------------------------------------------------- */
+const routes = [];
+function route(method, pattern, handler){ routes.push({ method, pattern, handler }); }
+function matchRoute(method, pathname){
+  for(const r of routes){
+    if(r.method !== method) continue;
+    const m = r.pattern.exec(pathname);
+    if(m) return { handler:r.handler, params:m.slice(1) };
+  }
+  return null;
+}
+
+// ---- Public ----
+route('GET', /^\/api\/constants$/, async (req,res) => {
+  sendJSON(res, 200, {
+    floors: SHARED.FLOORS, departments: SHARED.DEPARTMENTS, taskTypes: SHARED.TASK_TYPES,
+    deliveryTypes: SHARED.DELIVERY_TYPES, dayNames: SHARED.DAY_NAMES, dayNamesFull: SHARED.DAY_NAMES_FULL,
+    roles: SHARED.ROLES, slaMin: SHARED.SLA_MIN,
+  });
+});
+
+route('POST', /^\/api\/login$/, async (req,res) => {
+  const body = await readBody(req);
+  const username = String(body.username || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  if(!username || !password) return sendJSON(res, 400, { error:'Username and password are required.' });
+  const rlKey = 'login:' + clientIp(req) + ':' + username;
+  if(!checkRateLimit(rlKey)){
+    return sendJSON(res, 429, { error:'Too many login attempts. Please wait a few minutes and try again.' });
+  }
+  const user = getUserByUsername(username);
+  if(!user) return sendJSON(res, 401, { error:'Invalid username or password.' });
+  if(user.status !== 'ACTIVE') return sendJSON(res, 403, { error:'This account has been disabled. Contact your Admin.' });
+  if(!verifyPassword(password, user.password_hash)) return sendJSON(res, 401, { error:'Invalid username or password.' });
+
+  const token = genToken();
+  db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?,?,?)').run(token, user.id, Date.now() + SESSION_TTL_MS);
+  db.prepare('UPDATE users SET last_login = ? WHERE id = ?').run(Date.now(), user.id);
+  const fresh = getUserById(user.id);
+  sendJSON(res, 200, { token, user: meObj(fresh) });
+});
+
+route('POST', /^\/api\/forgot-password$/, async (req,res) => {
+  const body = await readBody(req);
+  const username = String(body.username || '').trim().toLowerCase();
+  const rlKey = 'forgot:' + clientIp(req);
+  if(!checkRateLimit(rlKey)){
+    return sendJSON(res, 429, { error:'Too many requests. Please wait a few minutes and try again.' });
+  }
+  const user = getUserByUsername(username);
+  if(user && user.status === 'ACTIVE'){
+    db.prepare('UPDATE users SET reset_requested = 1 WHERE id = ?').run(user.id);
+  }
+  // Always return a generic success message (don't reveal whether the account exists).
+  sendJSON(res, 200, { message: 'If that account exists, your Admin has been notified to reset your password.' });
+});
+
+// ---- Authenticated ----
+route('GET', /^\/api\/me$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  sendJSON(res, 200, { user: meObj(auth.user) });
+});
+
+route('POST', /^\/api\/logout$/, async (req,res) => {
+  const hdr = req.headers['authorization'] || '';
+  const m = /^Bearer\s+(.+)$/.exec(hdr);
+  if(m) db.prepare('DELETE FROM sessions WHERE token = ?').run(m[1]);
+  sendJSON(res, 200, { ok:true });
+});
+
+route('POST', /^\/api\/change-password$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const body = await readBody(req);
+  const newPassword = String(body.newPassword || '');
+  if(newPassword.length < 6) return sendJSON(res, 400, { error:'Password must be at least 6 characters.' });
+  const hash = hashPassword(newPassword);
+  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hash, auth.user.id);
+  sendJSON(res, 200, { ok:true });
+});
+
+route('GET', /^\/api\/staff$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const rows = db.prepare('SELECT * FROM users ORDER BY department, name').all();
+  sendJSON(res, 200, { staff: rows.map(staffObj) });
+});
+
+// ---- Tasks ----
+route('GET', /^\/api\/tasks$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const u = auth.user;
+  let rows;
+  if(u.role === 'Owner / Admin' || u.department === 'Reception'){
+    rows = db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all();
+  } else if(u.department === 'Housekeeping' || u.department === 'Maintenance'){
+    rows = db.prepare('SELECT * FROM tasks WHERE assigned_id = ? OR (assigned_id IS NULL AND dept = ?) ORDER BY created_at DESC').all(u.id, u.department);
+  } else {
+    rows = []; // Accounts / other: no operational task access
+  }
+  sendJSON(res, 200, { tasks: rows.map(taskObj) });
+});
+
+route('POST', /^\/api\/tasks$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const u = auth.user;
+  if(!(u.role === 'Owner / Admin' || u.department === 'Reception')){
+    return sendJSON(res, 403, { error:'Only Reception or Admin can create tasks.' });
+  }
+  const body = await readBody(req);
+  const room = Number(body.room);
+  const type = String(body.type || '');
+  const priority = body.priority === 'Urgent' ? 'Urgent' : 'Normal';
+  const description = String(body.description || '').slice(0, 2000);
+  let assignedId = body.assignedId ? String(body.assignedId) : null;
+
+  if(!SHARED.ALL_ROOMS.includes(room)) return sendJSON(res, 400, { error:'Invalid room number.' });
+  if(!SHARED.TASK_TYPES.find(t => t.name === type)) return sendJSON(res, 400, { error:'Invalid task type.' });
+  const dept = SHARED.DEPARTMENTS.includes(body.dept) ? body.dept : SHARED.taskTypeDept(type);
+  if(assignedId){
+    const a = getUserById(assignedId);
+    if(!a || a.status !== 'ACTIVE') return sendJSON(res, 400, { error:'Assigned employee not found or inactive.' });
+  }
+
+  const now = Date.now();
+  const info = db.prepare(`INSERT INTO tasks (room,type,dept,priority,description,assigned_id,status,created_by,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`).run(room, type, dept, priority, description, assignedId, 'NEW', u.id, now);
+  const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid);
+  sendJSON(res, 201, { task: taskObj(row) });
+});
+
+function getTaskOr404(res, id){
+  const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+  if(!row){ sendJSON(res, 404, { error:'Task not found.' }); return null; }
+  return row;
+}
+
+route('POST', /^\/api\/tasks\/(\d+)\/accept$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const row = getTaskOr404(res, Number(params[0])); if(!row) return;
+  const u = auth.user;
+  if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
+  if(row.status !== 'NEW') return sendJSON(res, 409, { error:'Task is not in NEW status.' });
+  if(row.assigned_id && row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
+    return sendJSON(res, 403, { error:'Task is already assigned to someone else.' });
+  }
+  const now = Date.now();
+  const assignedId = row.assigned_id || u.id;
+  db.prepare('UPDATE tasks SET status=?, accepted_at=?, accepted_by=?, assigned_id=? WHERE id=?')
+    .run('ACCEPTED', now, u.id, assignedId, row.id);
+  sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
+});
+
+route('POST', /^\/api\/tasks\/(\d+)\/start$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const row = getTaskOr404(res, Number(params[0])); if(!row) return;
+  const u = auth.user;
+  if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
+  if(row.status !== 'ACCEPTED') return sendJSON(res, 409, { error:'Task is not in ACCEPTED status.' });
+  if(row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
+    return sendJSON(res, 403, { error:'Only the assigned employee can start this task.' });
+  }
+  db.prepare('UPDATE tasks SET status=?, started_at=? WHERE id=?').run('IN_PROGRESS', Date.now(), row.id);
+  sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
+});
+
+route('POST', /^\/api\/tasks\/(\d+)\/complete$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const row = getTaskOr404(res, Number(params[0])); if(!row) return;
+  const u = auth.user;
+  if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
+  if(row.status !== 'IN_PROGRESS') return sendJSON(res, 409, { error:'Task is not IN PROGRESS.' });
+  if(row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
+    return sendJSON(res, 403, { error:'Only the assigned employee can complete this task.' });
+  }
+  const body = await readBody(req);
+  const note = String(body.note || '').slice(0, 2000);
+  const photo = body.photo ? String(body.photo).slice(0, 3_000_000) : null;
+  if(!note.trim()) return sendJSON(res, 400, { error:'A completion note is required.' });
+  db.prepare('UPDATE tasks SET status=?, completed_at=?, completed_by=?, completion_note=?, photo=? WHERE id=?')
+    .run('COMPLETED', Date.now(), u.id, note, photo, row.id);
+  sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
+});
+
+route('POST', /^\/api\/tasks\/(\d+)\/checklist$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const row = getTaskOr404(res, Number(params[0])); if(!row) return;
+  const u = auth.user;
+  if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
+  if(row.status !== 'IN_PROGRESS') return sendJSON(res, 409, { error:'Task is not IN PROGRESS.' });
+  if(row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
+    return sendJSON(res, 403, { error:'Only the assigned employee can complete this task.' });
+  }
+  const body = await readBody(req);
+  const result = body.result === 'ISSUE' ? 'ISSUE' : 'CLEAR';
+  const items = (body.items && typeof body.items === 'object') ? body.items : {};
+  const note = result === 'CLEAR' ? 'Room clear for checkout.' : 'Issue reported during checkout inspection — follow-up required.';
+  db.prepare('UPDATE tasks SET status=?, completed_at=?, completed_by=?, completion_note=?, checklist=?, checklist_result=? WHERE id=?')
+    .run('COMPLETED', Date.now(), u.id, note, JSON.stringify(items), result, row.id);
+  sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
+});
+
+// ---- Admin: user management ----
+function requireAdmin(auth, res){
+  if(!auth) { sendJSON(res, 401, { error:'Not authenticated.' }); return false; }
+  if(auth.user.role !== 'Owner / Admin'){ sendJSON(res, 403, { error:'Admin access required.' }); return false; }
+  return true;
+}
+
+route('GET', /^\/api\/users$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const rows = db.prepare('SELECT * FROM users ORDER BY department, name').all();
+  sendJSON(res, 200, { users: rows.map(adminUserObj) });
+});
+
+route('POST', /^\/api\/users$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const name = String(body.name || '').trim();
+  const username = String(body.username || '').trim().toLowerCase();
+  const role = String(body.role || '');
+  const department = String(body.department || '');
+  if(!name || !username) return sendJSON(res, 400, { error:'Name and username are required.' });
+  if(!/^[a-z0-9._-]{2,30}$/.test(username)) return sendJSON(res, 400, { error:'Username must be 2-30 chars: letters, numbers, dot, dash, underscore.' });
+  if(!SHARED.ROLES.includes(role)) return sendJSON(res, 400, { error:'Invalid role.' });
+  if(!SHARED.DEPARTMENTS.includes(department)) return sendJSON(res, 400, { error:'Invalid department.' });
+  if(getUserByUsername(username)) return sendJSON(res, 409, { error:'That username is already taken.' });
+
+  const id = username;
+  const tempPassword = genTempPassword();
+  const hash = hashPassword(tempPassword);
+  const onCallEligible = department === 'Maintenance' ? 1 : 0;
+  db.prepare(`INSERT INTO users (id,name,username,password_hash,role,department,title,status,must_change_password,reset_requested,on_call_eligible,on_call,last_login,created_at)
+    VALUES (?,?,?,?,?,?,?,?,1,0,?,0,NULL,?)`).run(id, name, username, hash, role, department, body.title || null, 'ACTIVE', onCallEligible, Date.now());
+  for(let i=0;i<7;i++) db.prepare('INSERT INTO shifts (user_id, day_index, start, end) VALUES (?,?,NULL,NULL)').run(id, i);
+
+  const row = getUserById(id);
+  sendJSON(res, 201, { user: adminUserObj(row), tempPassword });
+});
+
+route('POST', /^\/api\/users\/([a-z0-9._-]+)\/reset-password$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = getUserById(params[0]);
+  if(!row) return sendJSON(res, 404, { error:'User not found.' });
+  const tempPassword = genTempPassword();
+  const hash = hashPassword(tempPassword);
+  db.prepare('UPDATE users SET password_hash=?, must_change_password=1, reset_requested=0 WHERE id=?').run(hash, row.id);
+  sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)), tempPassword });
+});
+
+route('POST', /^\/api\/users\/([a-z0-9._-]+)\/disable$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = getUserById(params[0]);
+  if(!row) return sendJSON(res, 404, { error:'User not found.' });
+  if(row.id === auth.user.id) return sendJSON(res, 400, { error:'You cannot disable your own account.' });
+  db.prepare('UPDATE users SET status=? WHERE id=?').run('DISABLED', row.id);
+  db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id); // force logout everywhere
+  sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)) });
+});
+
+route('POST', /^\/api\/users\/([a-z0-9._-]+)\/enable$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = getUserById(params[0]);
+  if(!row) return sendJSON(res, 404, { error:'User not found.' });
+  db.prepare('UPDATE users SET status=? WHERE id=?').run('ACTIVE', row.id);
+  sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)) });
+});
+
+route('PATCH', /^\/api\/users\/([a-z0-9._-]+)\/role$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = getUserById(params[0]);
+  if(!row) return sendJSON(res, 404, { error:'User not found.' });
+  const body = await readBody(req);
+  const role = String(body.role || '');
+  const department = String(body.department || '');
+  if(!SHARED.ROLES.includes(role)) return sendJSON(res, 400, { error:'Invalid role.' });
+  if(!SHARED.DEPARTMENTS.includes(department)) return sendJSON(res, 400, { error:'Invalid department.' });
+  db.prepare('UPDATE users SET role=?, department=? WHERE id=?').run(role, department, row.id);
+  sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)) });
+});
+
+route('POST', /^\/api\/users\/([a-z0-9._-]+)\/oncall$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const row = getUserById(params[0]);
+  if(!row) return sendJSON(res, 404, { error:'User not found.' });
+  const isSelf = auth.user.id === row.id;
+  if(auth.user.role !== 'Owner / Admin' && !isSelf) return sendJSON(res, 403, { error:'Not permitted.' });
+  if(!row.on_call_eligible) return sendJSON(res, 400, { error:'This employee is not on-call eligible.' });
+  const body = await readBody(req);
+  db.prepare('UPDATE users SET on_call=? WHERE id=?').run(body.onCall ? 1 : 0, row.id);
+  sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)) });
+});
+
+route('PUT', /^\/api\/shifts\/([a-z0-9._-]+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = getUserById(params[0]);
+  if(!row) return sendJSON(res, 404, { error:'User not found.' });
+  const body = await readBody(req);
+  const schedule = Array.isArray(body.schedule) ? body.schedule : null;
+  if(!schedule || schedule.length !== 7) return sendJSON(res, 400, { error:'Schedule must have 7 days.' });
+
+  const restricted = row.department === 'Housekeeping' || row.department === 'Maintenance';
+  function durationHours(s,e){
+    const toMin = t => { const [h,m] = t.split(':').map(Number); return h*60+m; };
+    let a = toMin(s), b = toMin(e);
+    if(b<=a) b += 24*60;
+    return (b-a)/60;
+  }
+  for(const day of schedule){
+    if(day && restricted){
+      const hrs = durationHours(day.start, day.end);
+      if(hrs > 9) return sendJSON(res, 400, { error:'Maximum scheduled working time is 9 hours per day.' });
+    }
+  }
+  db.prepare('DELETE FROM shifts WHERE user_id=?').run(row.id);
+  const ins = db.prepare('INSERT INTO shifts (user_id, day_index, start, end) VALUES (?,?,?,?)');
+  schedule.forEach((day,i) => ins.run(row.id, i, day ? day.start : null, day ? day.end : null));
+  sendJSON(res, 200, { schedule: getSchedule(row.id) });
+});
+
+/* ---------------------------------------------------------
+   Server
+--------------------------------------------------------- */
+const server = http.createServer(async (req, res) => {
+  try{
+    const u = new URL(req.url, `http://${req.headers.host}`);
+    const pathname = decodeURIComponent(u.pathname);
+
+    if(req.method === 'OPTIONS'){
+      res.writeHead(204, Object.assign({}, corsHeaders(), securityHeaders()));
+      return res.end();
+    }
+
+    if(pathname.startsWith('/api/')){
+      const match = matchRoute(req.method, pathname);
+      if(!match) return sendJSON(res, 404, { error:'Not found.' });
+      return await match.handler(req, res, match.params);
+    }
+
+    return serveStatic(req, res, pathname);
+  }catch(err){
+    console.error(err);
+    try{ sendJSON(res, 500, { error:'Internal server error.' }); }catch(e){}
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`Hotel Ops server running at http://localhost:${PORT}`);
+});

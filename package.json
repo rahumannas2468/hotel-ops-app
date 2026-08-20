@@ -1,0 +1,15 @@
+{
+  "name": "hotel-ops",
+  "version": "1.0.0",
+  "description": "Hotel Staff Operations & Task Management app with real login and role-based access.",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "backup": "node scripts/backup.js"
+  },
+  "dependencies": {},
+  "license": "UNLICENSED"
+}

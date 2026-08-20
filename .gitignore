@@ -1,0 +1,26 @@
+# The live database — this holds real guest/room/employee data. It must
+# never be committed. In production it should live outside the app
+# folder entirely (see .env.example / HOTEL_DB_PATH).
+hotel.db
+hotel.db-wal
+hotel.db-shm
+hotel.db-journal
+
+# Written on first boot with every seeded account's temporary password.
+# Delete it from the server once staff have logged in — never commit it.
+INITIAL_CREDENTIALS.txt
+
+# Real secrets/config for a specific deployment. Commit .env.example
+# (the template) instead.
+.env
+.env.local
+.env.*.local
+
+# Local backups produced by scripts/backup.js
+/backups/
+
+# Standard Node/OS noise
+node_modules/
+npm-debug.log*
+.DS_Store
+*.log
