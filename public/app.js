@@ -729,6 +729,142 @@ function renderShiftsScreen(){
 }
 
 /* =========================================================
+   REPORTS SCREEN (admin only)
+   Report data (stats + full task detail, already formatted in Saudi
+   Arabia time by the server) is fetched per selected date from
+   GET /api/reports and cached here for the session — switching tabs and
+   back doesn't refetch; picking a different date does.
+========================================================= */
+let ReportState = { date: null, data: null, loading: false, error: null };
+// Owner/Admin's Daily Email Report configuration. `form` holds the
+// editable draft (kept separate from `data`, the last-saved values, so
+// typing doesn't get clobbered by a re-render) — see App.saveEmailSettings.
+let EmailSettingsState = { data: null, form: null, loading: false, saving: false, testing: false, error: null, testMsg: null, testErr: null };
+
+function renderEmailSettingsSection(){
+  if(EmailSettingsState.data===null && !EmailSettingsState.loading){ App.loadEmailSettings(); }
+  let html = '<div class="section-title">Daily Email Report Settings</div>';
+  if(!EmailSettingsState.form){
+    html += '<div class="empty-state">Loading settings…</div>';
+    return html;
+  }
+  const f = EmailSettingsState.form;
+  const d = EmailSettingsState.data;
+
+  html += '<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;">';
+
+  html += '<div style="display:flex;align-items:center;justify-content:space-between;">'
+    +'<div><div style="font-weight:700;font-size:13.5px;">Daily Email Report</div><div style="font-size:11px;color:'+(f.enabled?'var(--completed)':'var(--text-faint)')+';margin-top:2px;font-weight:700;">'+(f.enabled?'ON':'OFF')+'</div></div>'
+    +'<div class="toggle'+(f.enabled?' on':'')+'" onclick="App.toggleEmailReportEnabled()"><div class="knob"></div></div>'
+  +'</div>';
+
+  html += '<div class="field-label">Send To</div>';
+  html += '<input class="text-input" type="email" placeholder="owner@example.com" value="'+escapeHtml(f.recipientEmail||'')+'" oninput="App.setEmailRecipient(this.value)">';
+
+  html += '<div class="field-label">Delivery Time <span style="opacity:.6;font-weight:600;text-transform:none;letter-spacing:0;">(Saudi Arabia / Asia Riyadh)</span></div>';
+  html += '<input class="text-input" type="time" value="'+escapeHtml(f.deliveryTime||'23:59')+'" oninput="App.setEmailDeliveryTime(this.value)">';
+
+  html += '<div class="audit-grid" style="margin-top:12px;">';
+  html += auditItem('Last Sent', d.lastSentAtLabel ? escapeHtml(d.lastSentAtLabel) : 'Never sent yet', !d.lastSentAtLabel);
+  html += auditItem('Last Saved', d.updatedAtLabel ? escapeHtml(d.updatedAtLabel)+(d.updatedByName?' by '+escapeHtml(d.updatedByName):'') : 'Never saved', !d.updatedAtLabel);
+  html += '</div>';
+
+  if(EmailSettingsState.error){ html += '<div class="banner-error" style="margin-top:12px;">'+escapeHtml(EmailSettingsState.error)+'</div>'; }
+  if(EmailSettingsState.testMsg){ html += '<div class="banner-info" style="margin-top:12px;">'+escapeHtml(EmailSettingsState.testMsg)+'</div>'; }
+  if(EmailSettingsState.testErr){ html += '<div class="banner-error" style="margin-top:12px;">'+escapeHtml(EmailSettingsState.testErr)+'</div>'; }
+
+  html += '<button class="btn btn-outline btn-sm" style="margin-top:12px;" '+(EmailSettingsState.testing?'disabled':'')+' onclick="App.sendTestEmail()">'+(EmailSettingsState.testing?'SENDING…':'SEND TEST EMAIL')+'</button> '
+    +'<button class="btn btn-primary btn-sm" style="margin-top:12px;" '+(EmailSettingsState.saving?'disabled':'')+' onclick="App.saveEmailSettings()">'+(EmailSettingsState.saving?'SAVING…':'SAVE SETTINGS')+'</button>';
+
+  html += '</div>';
+  return html;
+}
+
+function reportStatusBadge(status){
+  const map = {NEW:'badge-new', ACCEPTED:'badge-accepted', IN_PROGRESS:'badge-inprogress', COMPLETED:'badge-completed'};
+  const txt = {NEW:'PENDING', ACCEPTED:'ACCEPTED', IN_PROGRESS:'IN PROGRESS', COMPLETED:'COMPLETED'};
+  return '<span class="badge '+(map[status]||'badge-new')+'">'+(txt[status]||status)+'</span>';
+}
+function reportTaskCardHtml(t){
+  let html = '<div class="task-card'+(t.priority==='Urgent'?' urgent':'')+'">';
+  html += '<div class="task-card-top">'
+    +'<div><div class="task-room-lbl">ROOM</div><div class="task-room">'+t.room+'</div></div>'
+    +'<div class="badge-row">'+(t.priority==='Urgent'?'<span class="badge badge-urgent">URGENT</span>':'')+reportStatusBadge(t.status)+'</div>'
+  +'</div>';
+  html += '<div class="task-type">'+escapeHtml(t.type)+'</div>';
+  html += '<div class="task-meta-row"><span class="task-dept">'+escapeHtml(t.dept)+'</span></div>';
+  if(t.description){ html += '<div class="note-box"><div class="k">Description</div>'+escapeHtml(t.description)+'</div>'; }
+  html += '<div class="audit-grid" style="margin-top:8px;">';
+  html += auditItem('Created', escapeHtml(t.createdAtLabel));
+  html += auditItem('Created By / Assigned By', escapeHtml(t.createdByName || t.createdById || '—'));
+  html += auditItem('Assigned To', t.assignedToName ? escapeHtml(t.assignedToName) : 'Unassigned', !t.assignedToName);
+  html += auditItem('Completed', t.completedAtLabel ? escapeHtml(t.completedAtLabel) : 'Pending', !t.completedAtLabel);
+  html += auditItem('Completed By', t.completedByName ? escapeHtml(t.completedByName) : '—', !t.completedByName);
+  html += auditItem('Duration', t.durationLabel ? escapeHtml(t.durationLabel) : '—', !t.durationLabel);
+  html += '</div></div>';
+  return html;
+}
+function renderReportsScreen(){
+  if(!isAdmin()){
+    document.getElementById('mainArea').innerHTML = '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Reports access is limited to Admin.</div>';
+    return;
+  }
+  if(ReportState.date===null && !ReportState.loading){ App.loadReport(); }
+
+  let html = '<div class="section-title" style="margin-top:4px;">Daily Operations Report</div>';
+  html += '<input type="date" class="text-input" style="margin-top:0;" value="'+(ReportState.date||'')+'" onchange="App.setReportDate(this.value)">';
+
+  if(ReportState.error){ html += '<div class="banner-error">'+escapeHtml(ReportState.error)+'</div>'; }
+
+  const r = ReportState.data;
+  if(!r){
+    if(ReportState.loading){ html += '<div class="empty-state">Loading report…</div>'; }
+    document.getElementById('mainArea').innerHTML = html;
+    return;
+  }
+
+  html += '<div style="font-size:12px;color:var(--text-faint);margin:6px 2px 0;">'+escapeHtml(r.dateLabel)+' &middot; Saudi Arabia time'+(ReportState.loading?' &middot; refreshing…':'')+'</div>';
+
+  html += '<div class="stat-grid" style="margin-top:12px;">'
+    +'<div class="stat-card total"><div class="num">'+r.total+'</div><div class="lbl">Total</div></div>'
+    +'<div class="stat-card completed"><div class="num">'+r.completed+'</div><div class="lbl">Completed</div></div>'
+    +'<div class="stat-card pending"><div class="num">'+r.pending+'</div><div class="lbl">Pending</div></div>'
+    +'<div class="stat-card inprogress"><div class="num">'+r.inProgress+'</div><div class="lbl">In Progress</div></div>'
+    +'<div class="stat-card"><div class="num" style="color:var(--accent);">'+r.completionRate+'%</div><div class="lbl">Completion</div></div>'
+  +'</div>';
+
+  html += renderEmailSettingsSection();
+
+  html += '<div class="section-title">Staff Performance</div>';
+  if(!r.staffPerformance.length){
+    html += '<div class="empty-state">No staff on record.</div>';
+  } else {
+    let curDept = null;
+    r.staffPerformance.forEach(s=>{
+      if(s.dept!==curDept){ curDept=s.dept; html += '<div class="duty-dept-name" style="margin-top:10px;">'+escapeHtml(curDept.toUpperCase())+'</div>'; }
+      html += '<div class="duty-row">'
+        +'<div><div class="name">'+escapeHtml(s.name)+'</div><div class="time">'+s.completed+' Completed &middot; '+s.pending+' Pending &middot; '+s.inProgress+' In Progress</div></div>'
+        +'<div class="duty-row-right"><span style="background:var(--surface3);color:var(--text);border-radius:10px;padding:2px 9px;font-size:11px;font-weight:700;white-space:nowrap;">Assigned '+s.assigned+'</span></div>'
+      +'</div>';
+    });
+  }
+
+  html += '<div class="section-title">Pending Tasks <span class="count-pill">'+r.pendingTasks.length+'</span></div>';
+  if(!r.pendingTasks.length) html += '<div class="empty-state">No pending tasks from this date. ✅</div>';
+  else { html += '<div class="assumption-note">These tasks were created on '+escapeHtml(r.dateLabel)+' and are still pending — they stay listed here until resolved, no matter how much later that is.</div>'; r.pendingTasks.forEach(t=> html += reportTaskCardHtml(t)); }
+
+  html += '<div class="section-title">In Progress Tasks <span class="count-pill">'+r.inProgressTasks.length+'</span></div>';
+  if(!r.inProgressTasks.length) html += '<div class="empty-state">No in-progress tasks from this date.</div>';
+  else r.inProgressTasks.forEach(t=> html += reportTaskCardHtml(t));
+
+  html += '<div class="section-title">Completed Tasks <span class="count-pill">'+r.completedTasks.length+'</span></div>';
+  if(!r.completedTasks.length) html += '<div class="empty-state">No completed tasks from this date.</div>';
+  else r.completedTasks.forEach(t=> html += reportTaskCardHtml(t));
+
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* =========================================================
    EDIT SHIFT MODAL (admin only)
 ========================================================= */
 let EditShiftDraft = null;
@@ -1094,10 +1230,12 @@ function renderMain(){
   document.getElementById('userChipText').textContent = State.me ? State.me.name : '—';
   document.querySelectorAll('.nav-btn').forEach(b=> b.classList.toggle('active', b.dataset.tab===State.activeTab));
   document.getElementById('fabNewTask').style.display = canCreateTasks() ? 'flex' : 'none';
+  document.getElementById('navReports').style.display = isAdmin() ? 'flex' : 'none';
   if(State.activeTab==='home') renderHome();
   else if(State.activeTab==='tasks') renderTasksScreen();
   else if(State.activeTab==='staff') renderStaffScreen();
   else if(State.activeTab==='shifts') renderShiftsScreen();
+  else if(State.activeTab==='reports') renderReportsScreen();
 }
 
 /* =========================================================
@@ -1203,6 +1341,77 @@ const App = {
   switchTab(tab){ State.activeTab = tab; renderMain(); document.getElementById('mainArea').scrollTop = 0; },
   closeModal(){ hideModal(); },
 
+  // ---- REPORTS ----
+  async loadReport(){
+    ReportState.loading = true; ReportState.error = null;
+    if(State.activeTab==='reports') renderReportsScreen();
+    try{
+      const qs = ReportState.date ? ('?date='+encodeURIComponent(ReportState.date)) : '';
+      const res = await api('GET','/api/reports'+qs);
+      ReportState.data = res.report;
+      ReportState.date = res.report.date;
+    }catch(e){
+      ReportState.error = e.message;
+    }
+    ReportState.loading = false;
+    if(State.activeTab==='reports') renderReportsScreen();
+  },
+  setReportDate(dateStr){
+    if(!dateStr) return;
+    ReportState.date = dateStr;
+    ReportState.data = null;
+    App.loadReport();
+  },
+
+  // ---- DAILY EMAIL REPORT SETTINGS (admin only) ----
+  async loadEmailSettings(){
+    EmailSettingsState.loading = true;
+    try{
+      const res = await api('GET','/api/report-settings');
+      EmailSettingsState.data = res.settings;
+      EmailSettingsState.form = { enabled: res.settings.enabled, recipientEmail: res.settings.recipientEmail, deliveryTime: res.settings.deliveryTime };
+    }catch(e){
+      EmailSettingsState.error = e.message;
+    }
+    EmailSettingsState.loading = false;
+    if(State.activeTab==='reports') renderReportsScreen();
+  },
+  setEmailRecipient(v){ if(EmailSettingsState.form) EmailSettingsState.form.recipientEmail = v; },
+  setEmailDeliveryTime(v){ if(EmailSettingsState.form) EmailSettingsState.form.deliveryTime = v; },
+  toggleEmailReportEnabled(){
+    if(!EmailSettingsState.form) return;
+    EmailSettingsState.form.enabled = !EmailSettingsState.form.enabled;
+    renderReportsScreen();
+  },
+  async saveEmailSettings(){
+    const f = EmailSettingsState.form;
+    if(!f) return;
+    EmailSettingsState.saving = true; EmailSettingsState.error = null; EmailSettingsState.testMsg = null; EmailSettingsState.testErr = null;
+    renderReportsScreen();
+    try{
+      const res = await api('PUT','/api/report-settings', { enabled: f.enabled, recipientEmail: f.recipientEmail, deliveryTime: f.deliveryTime });
+      EmailSettingsState.data = res.settings;
+      EmailSettingsState.form = { enabled: res.settings.enabled, recipientEmail: res.settings.recipientEmail, deliveryTime: res.settings.deliveryTime };
+      showToast('Email report settings saved');
+    }catch(e){
+      EmailSettingsState.error = e.message;
+    }
+    EmailSettingsState.saving = false;
+    renderReportsScreen();
+  },
+  async sendTestEmail(){
+    EmailSettingsState.testing = true; EmailSettingsState.testMsg = null; EmailSettingsState.testErr = null;
+    renderReportsScreen();
+    try{
+      const res = await api('POST','/api/report-settings/test');
+      EmailSettingsState.testMsg = res.message || 'Test email sent.';
+    }catch(e){
+      EmailSettingsState.testErr = e.message;
+    }
+    EmailSettingsState.testing = false;
+    renderReportsScreen();
+  },
+
   // ---- LOGIN ----
   setLoginState(s){ State.loginState = s; State.loginError=''; State.loginInfo=''; renderLogin(); },
   async submitLogin(){
@@ -1248,6 +1457,8 @@ const App = {
     State.me = null; State.tasks = []; State.staff = [];
     State.loginState = 'login'; State.loginError=''; State.loginInfo='';
     seenTaskIds = new Set(); tasksSeeded = false;
+    ReportState = { date: null, data: null, loading: false, error: null };
+    EmailSettingsState = { data: null, form: null, loading: false, saving: false, testing: false, error: null, testMsg: null, testErr: null };
     clearTimeout(newTaskBannerTimer);
     document.getElementById('newTaskBanner').classList.remove('show');
     hideModal();

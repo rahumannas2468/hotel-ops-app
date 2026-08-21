@@ -30,6 +30,8 @@ const crypto = require('crypto');
 const { db, seedIfEmpty } = require('./db');
 const { hashPassword, verifyPassword, genToken, genTempPassword, SESSION_TTL_MS } = require('./auth');
 const SHARED = require('./shared-data');
+const REPORTS = require('./reports');
+const EMAIL = require('./email');
 
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -598,6 +600,92 @@ route('PUT', /^\/api\/shifts\/([a-z0-9._-]+)$/, async (req,res,params) => {
   const ins = db.prepare('INSERT INTO shifts (user_id, day_index, start, end) VALUES (?,?,?,?)');
   schedule.forEach((day,i) => ins.run(row.id, i, day ? day.start : null, day ? day.end : null));
   sendJSON(res, 200, { schedule: getSchedule(row.id) });
+});
+
+// ---- Reports (Admin only) ----
+// Daily Operations Report for one Riyadh calendar day. Scoped by task
+// creation date, not "today" — so a past date always reproduces the same
+// report, and nothing here reads/writes anything but the existing tasks
+// and users tables (no data is ever deleted, reset, or reseeded by this).
+route('GET', /^\/api\/reports$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  const dateParam = u.searchParams.get('date') || REPORTS.todayRiyadhStr();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(dateParam)) return sendJSON(res, 400, { error:'Invalid date. Use YYYY-MM-DD.' });
+  let report;
+  try{ report = REPORTS.buildDailyReport(db, dateParam); }
+  catch(e){ return sendJSON(res, 400, { error:'Invalid date.' }); }
+  sendJSON(res, 200, { report });
+});
+
+// ---- Daily Email Report settings (Admin only) ----
+// Single-row config the Owner/Admin edits from inside the app: whether
+// automatic daily emails are on, who receives them, and what time (Saudi
+// Arabia time) they go out. last_sent_date/last_sent_at exist now so the
+// scheduler being added next can dedupe against a Railway restart near
+// the send time — nothing here starts sending anything yet.
+function reportSettingsObj(row){
+  return {
+    enabled: !!row.enabled,
+    recipientEmail: row.recipient_email || '',
+    deliveryTime: row.delivery_time,
+    lastSentAt: row.last_sent_at || null,
+    lastSentAtLabel: row.last_sent_at ? REPORTS.fmtRiyadh(row.last_sent_at) : null,
+    updatedAt: row.updated_at || null,
+    updatedAtLabel: row.updated_at ? REPORTS.fmtRiyadh(row.updated_at) : null,
+    updatedByName: row.updated_by ? ((getUserById(row.updated_by)||{}).name || row.updated_by) : null,
+  };
+}
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+route('GET', /^\/api\/report-settings$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = db.prepare('SELECT * FROM report_settings WHERE id=1').get();
+  sendJSON(res, 200, { settings: reportSettingsObj(row) });
+});
+
+route('PUT', /^\/api\/report-settings$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const enabled = !!body.enabled;
+  const email = String(body.recipientEmail || '').trim();
+  const time = String(body.deliveryTime || '').trim();
+  if(email && !EMAIL_RE.test(email)) return sendJSON(res, 400, { error:'Enter a valid email address.' });
+  if(!TIME_RE.test(time)) return sendJSON(res, 400, { error:'Delivery time must be in HH:MM 24-hour format.' });
+  if(enabled && !email) return sendJSON(res, 400, { error:'Enter a recipient email before turning automatic reports on.' });
+  db.prepare('UPDATE report_settings SET enabled=?, recipient_email=?, delivery_time=?, updated_at=?, updated_by=? WHERE id=1')
+    .run(enabled?1:0, email||null, time, Date.now(), auth.user.id);
+  sendJSON(res, 200, { settings: reportSettingsObj(db.prepare('SELECT * FROM report_settings WHERE id=1').get()) });
+});
+
+route('POST', /^\/api\/report-settings\/test$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = db.prepare('SELECT * FROM report_settings WHERE id=1').get();
+  if(!row.recipient_email) return sendJSON(res, 400, { error:'Enter and save a recipient email first.' });
+  if(!EMAIL.isConfigured()){
+    return sendJSON(res, 501, { error:'Email sending isn’t connected yet — RESEND_API_KEY / REPORT_EMAIL_FROM are not set.' });
+  }
+  const today = REPORTS.todayRiyadhStr();
+  let report;
+  try{ report = REPORTS.buildDailyReport(db, today); }
+  catch(e){ return sendJSON(res, 500, { error:'Could not build report data.' }); }
+  const subject = '[TEST] ' + REPORTS.emailSubjectFor(report);
+  const html = REPORTS.renderReportEmailHtml(report);
+  try{
+    await EMAIL.sendEmail({ to: row.recipient_email, subject, html });
+  }catch(e){
+    return sendJSON(res, 502, { error: 'Could not send test email: ' + e.message });
+  }
+  // Deliberately does NOT touch last_sent_date/last_sent_at — that marker
+  // is reserved for the automatic scheduler (not built yet) so a manual
+  // test send can never make the scheduler think today's real report
+  // already went out and skip it.
+  sendJSON(res, 200, { message: 'Test email sent to ' + row.recipient_email + '. Check the inbox (and spam folder).' });
 });
 
 /* ---------------------------------------------------------

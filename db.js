@@ -69,7 +69,27 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id TEXT NOT NULL,
   expires_at INTEGER NOT NULL
 );
+
+-- Single-row table (id is always 1) holding the Owner/Admin's Daily
+-- Operations Report email configuration. Added via CREATE TABLE IF NOT
+-- EXISTS so it appears alongside existing production data on first boot
+-- after this deploy without touching users/tasks/sessions at all.
+-- last_sent_date (a Riyadh YYYY-MM-DD string) is the dedup key the future
+-- scheduler will use so a Railway restart near the send time can't result
+-- in the same day's report going out twice.
+CREATE TABLE IF NOT EXISTS report_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled INTEGER NOT NULL DEFAULT 0,
+  recipient_email TEXT,
+  delivery_time TEXT NOT NULL DEFAULT '23:59',
+  last_sent_date TEXT,
+  last_sent_at INTEGER,
+  updated_at INTEGER,
+  updated_by TEXT
+);
 `);
+
+db.prepare(`INSERT OR IGNORE INTO report_settings (id, enabled, delivery_time) VALUES (1, 0, '23:59')`).run();
 
 function sh(start, end){ return { start, end }; }
 const OFF = null;

@@ -175,6 +175,7 @@ main{flex:1;padding:12px 14px 100px;overflow-y:auto;}
 
 textarea,.text-input{width:100%;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:10px;padding:11px 12px;font-size:13.5px;margin-top:6px;resize:none;}
 textarea{min-height:64px;}
+input[type="date"].text-input,input[type="time"].text-input{color-scheme:dark;}
 
 .emp-pick-row{display:flex;align-items:center;justify-content:space-between;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:7px;}
 .emp-pick-row.selected{border-color:var(--accent);background:var(--accent-dim);}
