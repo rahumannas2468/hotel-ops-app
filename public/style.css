@@ -37,8 +37,10 @@ input,select,textarea{font-family:inherit;}
 #app{max-width:520px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column;position:relative;background:var(--bg);}
 
 /* HEADER */
-.topbar{position:sticky;top:0;z-index:30;background:var(--bg);padding:14px 16px 10px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);}
+.topbar{position:sticky;top:0;z-index:30;background:var(--bg);padding:8px 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);}
 .brand{display:flex;flex-direction:column;}
+.brand-row{display:flex;align-items:center;gap:8px;}
+.brand-logo{height:34px;width:auto;display:block;flex-shrink:0;}
 .brand-name{font-weight:800;font-size:17px;letter-spacing:.2px;}
 .brand-sub{font-size:11px;color:var(--text-faint);margin-top:1px;}
 .user-chip{display:flex;align-items:center;gap:8px;background:var(--surface2);border:1px solid var(--border);border-radius:20px;padding:6px 10px;cursor:pointer;}
