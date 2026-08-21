@@ -5,6 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Hotel Ops — Staff Task Manager</title>
 <link rel="stylesheet" href="/style.css">
+
+<!-- Branding: favicon, PWA/home-screen icons, manifest.
+     The "?v=1" query on every icon/manifest URL is a cache-busting version.
+     Browsers (and phones with this already added to the home screen) cache
+     these very aggressively. When the logo changes again in the future,
+     bump this number (v=1 -> v=2, etc.) on every line below — that forces
+     a fresh fetch instead of serving the old cached icon. Changing the
+     image file alone, without bumping this number, will NOT reliably
+     update already-cached icons. -->
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=1">
+<link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png?v=1">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=1">
+<link rel="manifest" href="/manifest.json?v=1">
+<meta name="theme-color" content="#0f1420">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="NAS Hotel Ops">
 </head>
 <body>
 
@@ -24,7 +41,10 @@
   <div id="app">
     <div class="topbar">
       <div class="brand">
-        <div class="brand-name">🏨 Hotel Ops</div>
+        <div class="brand-row">
+          <img src="/logo.png" alt="NAS Hotel Ops" class="brand-logo">
+          <div class="brand-name">NAS Hotel Ops</div>
+        </div>
         <div class="brand-sub" id="dateHeader">—</div>
       </div>
       <div class="user-chip" onclick="App.openAccount()">

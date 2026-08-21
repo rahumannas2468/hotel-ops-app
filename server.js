@@ -249,7 +249,16 @@ function serveStatic(req, res, urlPath){
   fs.readFile(filePath, (err, data) => {
     if(err){ res.writeHead(404, securityHeaders()); return res.end('Not found'); }
     const ext = path.extname(filePath);
-    res.writeHead(200, Object.assign({ 'Content-Type': MIME[ext] || 'application/octet-stream' }, securityHeaders()));
+    const headers = Object.assign({ 'Content-Type': MIME[ext] || 'application/octet-stream' }, securityHeaders());
+    // Icons/manifest are versioned via a "?v=" query string in index.html
+    // (bump it whenever the logo changes) precisely because phones and
+    // browsers cache favicons/home-screen icons very aggressively — a
+    // moderate max-age here still lets a version bump take effect
+    // reasonably quickly without forcing a re-fetch on every request.
+    if(rel.startsWith('/icons/') || rel === '/manifest.json'){
+      headers['Cache-Control'] = 'public, max-age=3600, must-revalidate';
+    }
+    res.writeHead(200, headers);
     res.end(data);
   });
 }
