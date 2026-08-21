@@ -304,3 +304,13 @@ textarea{min-height:64px;}
 .room-status-row{display:flex;align-items:center;justify-content:space-between;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 13px;margin-bottom:7px;}
 
 #appShell.hidden, #loginScreen.hidden{display:none;}
+
+/* NEW TASK ALERT BANNER */
+.new-task-banner{position:fixed;top:14px;left:50%;transform:translateX(-50%) translateY(-140%);opacity:0;pointer-events:none;width:calc(100% - 32px);max-width:488px;z-index:300;background:var(--completed-bg);border:1px solid var(--completed);border-radius:var(--radius);padding:12px 14px;display:flex;align-items:flex-start;gap:10px;box-shadow:0 8px 24px rgba(0,0,0,.5);transition:transform .25s ease, opacity .25s ease;cursor:pointer;}
+.new-task-banner.show{transform:translateX(-50%) translateY(0);opacity:1;pointer-events:auto;}
+.ntb-icon{font-size:22px;line-height:1;animation:ntb-ring 1.1s ease-in-out 2;}
+.ntb-body{flex:1;min-width:0;}
+.ntb-title{font-size:12px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;color:var(--completed);}
+.ntb-detail{font-size:13.5px;font-weight:600;color:var(--text);margin-top:2px;word-break:break-word;}
+.ntb-close{background:none;border:none;color:var(--text-dim);font-size:14px;cursor:pointer;padding:2px 4px;flex-shrink:0;}
+@keyframes ntb-ring{0%,100%{transform:rotate(0);}20%{transform:rotate(-15deg);}40%{transform:rotate(12deg);}60%{transform:rotate(-8deg);}80%{transform:rotate(5deg);}}

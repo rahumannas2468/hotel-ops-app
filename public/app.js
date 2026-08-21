@@ -1101,14 +1101,85 @@ function renderMain(){
 }
 
 /* =========================================================
+   NEW TASK ALERT (chime + banner for the assigned staff member)
+========================================================= */
+let audioCtx = null;
+function getAudioCtx(){
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if(!Ctx) return null;
+  if(!audioCtx) audioCtx = new Ctx();
+  if(audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+// Autoplay policies require a user gesture before sound can play; this
+// primes the AudioContext on the first tap/click anywhere in the app.
+document.addEventListener('click', function unlockAudio(){ getAudioCtx(); }, {once:true});
+
+function playChime(){
+  const ctx = getAudioCtx();
+  if(!ctx) return;
+  const now = ctx.currentTime;
+  [880, 1175].forEach((freq, i) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    const start = now + i * 0.16;
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(0.35, start + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.4);
+  });
+}
+
+let newTaskBannerTimer = null;
+function showNewTaskBanner(tasks){
+  const el = document.getElementById('newTaskBanner');
+  const detail = document.getElementById('newTaskBannerDetail');
+  if(!el || !detail) return;
+  el.dataset.taskIds = tasks.map(t => t.id).join(',');
+  if(tasks.length === 1){
+    const t = tasks[0];
+    const parts = ['Room ' + t.room, t.type];
+    if(t.priority === 'Urgent') parts.push('URGENT');
+    detail.textContent = parts.join(' — ') + (t.description ? ': ' + t.description : '');
+  } else {
+    detail.textContent = tasks.length + ' new tasks — Rooms ' + tasks.map(t => t.room).join(', ');
+  }
+  el.classList.add('show');
+  clearTimeout(newTaskBannerTimer);
+  newTaskBannerTimer = setTimeout(() => el.classList.remove('show'), 8000);
+}
+
+/* =========================================================
    DATA REFRESH (polling for cross-device sync)
 ========================================================= */
 let pollTimer = null;
+// Task IDs already seen this session, so the alert fires only once per
+// new task while the app stays open (and never for tasks that already
+// existed the moment the app loaded).
+let seenTaskIds = new Set();
+let tasksSeeded = false;
 async function refreshData(){
   if(!AUTH_TOKEN) return;
   try{
     const [tasksRes, staffRes] = await Promise.all([api('GET','/api/tasks'), api('GET','/api/staff')]);
-    State.tasks = tasksRes.tasks;
+    const fetchedTasks = tasksRes.tasks;
+    if(!tasksSeeded){
+      fetchedTasks.forEach(t => seenTaskIds.add(t.id));
+      tasksSeeded = true;
+    } else {
+      const newlyAssignedToMe = fetchedTasks.filter(t =>
+        !seenTaskIds.has(t.id) && State.me && t.assignedId === State.me.id);
+      fetchedTasks.forEach(t => seenTaskIds.add(t.id));
+      if(newlyAssignedToMe.length){
+        playChime();
+        showNewTaskBanner(newlyAssignedToMe);
+      }
+    }
+    State.tasks = fetchedTasks;
     State.staff = staffRes.staff;
   }catch(e){
     if(e.status===401 || e.status===403){ App.logout(true); return; }
@@ -1176,11 +1247,27 @@ const App = {
     localStorage.removeItem('hotelops_token');
     State.me = null; State.tasks = []; State.staff = [];
     State.loginState = 'login'; State.loginError=''; State.loginInfo='';
+    seenTaskIds = new Set(); tasksSeeded = false;
+    clearTimeout(newTaskBannerTimer);
+    document.getElementById('newTaskBanner').classList.remove('show');
     hideModal();
     document.getElementById('appShell').classList.add('hidden');
     document.getElementById('loginScreen').classList.remove('hidden');
     renderLogin();
     if(!silent) showToast('Logged out');
+  },
+
+  // ---- NEW TASK ALERT ----
+  dismissNewTaskBanner(open){
+    const el = document.getElementById('newTaskBanner');
+    if(!el) return;
+    const ids = (el.dataset.taskIds || '').split(',').filter(Boolean).map(Number);
+    el.classList.remove('show');
+    clearTimeout(newTaskBannerTimer);
+    if(open && ids.length){
+      if(ids.length === 1) App.openTaskDetail(ids[0]);
+      else { State.activeTab = 'tasks'; renderMain(); }
+    }
   },
 
   // ---- ACCOUNT ----

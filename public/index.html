@@ -38,6 +38,14 @@
 
 <!-- MAIN APP (hidden until authenticated) -->
 <div id="appShell" class="hidden">
+  <div class="new-task-banner" id="newTaskBanner" onclick="App.dismissNewTaskBanner(true)">
+    <div class="ntb-icon">🔔</div>
+    <div class="ntb-body">
+      <div class="ntb-title">New Task Assigned</div>
+      <div class="ntb-detail" id="newTaskBannerDetail"></div>
+    </div>
+    <button class="ntb-close" onclick="event.stopPropagation(); App.dismissNewTaskBanner(false)">✕</button>
+  </div>
   <div id="app">
     <div class="topbar">
       <div class="brand">
