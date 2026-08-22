@@ -87,9 +87,33 @@ CREATE TABLE IF NOT EXISTS report_settings (
   updated_at INTEGER,
   updated_by TEXT
 );
+
+-- Password-reset link tracking. Only a SHA-256 hash of each token is ever
+-- stored (never the raw token, same principle as password_hash) so a
+-- database read alone can't be used to reset anyone's password. A row is
+-- single-use (used_at gets set the moment it's redeemed) and expires 30
+-- minutes after creation, both enforced in server.js at redemption time.
+CREATE TABLE IF NOT EXISTS password_resets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_password_resets_token_hash ON password_resets(token_hash);
 `);
 
 db.prepare(`INSERT OR IGNORE INTO report_settings (id, enabled, delivery_time) VALUES (1, 0, '23:59')`).run();
+
+// users.email: added via ALTER TABLE (guarded, so this only ever runs
+// once per database) rather than in the CREATE TABLE above, because the
+// users table already exists in production with real accounts — this
+// pattern adds the column without touching a single existing row.
+const userCols = db.prepare("PRAGMA table_info(users)").all().map(c => c.name);
+if(!userCols.includes('email')){
+  db.exec('ALTER TABLE users ADD COLUMN email TEXT');
+}
 
 function sh(start, end){ return { start, end }; }
 const OFF = null;

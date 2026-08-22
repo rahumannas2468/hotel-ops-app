@@ -4,6 +4,7 @@
    API LAYER
 ========================================================= */
 let AUTH_TOKEN = localStorage.getItem('hotelops_token') || null;
+let ResetTokenValue = null; // raw token from a password-reset link's ?token= param
 
 async function api(method, path, body){
   const headers = {'Content-Type':'application/json'};
@@ -901,6 +902,7 @@ function renderEditShiftBody(empId){
    ACCOUNT MODAL
 ========================================================= */
 let AccountView = 'main'; // 'main' | 'changePassword'
+let AccountEmailDraft = null; // kept separate from State.me.email so typing survives re-renders
 function renderAccountBody(){
   const me = State.me;
   let html = '';
@@ -911,10 +913,12 @@ function renderAccountBody(){
   +'</div>';
 
   if(AccountView==='changePassword'){
+    html += '<div class="field-label" style="margin-top:0;">Current Password</div>';
+    html += '<input class="text-input" type="password" id="accCurPass" placeholder="Your current password" autocomplete="current-password">';
     html += '<div class="field-label">New Password</div>';
-    html += '<input class="text-input" type="password" id="accNewPass" placeholder="At least 6 characters">';
+    html += '<input class="text-input" type="password" id="accNewPass" placeholder="At least 6 characters" autocomplete="new-password">';
     html += '<div class="field-label">Confirm New Password</div>';
-    html += '<input class="text-input" type="password" id="accNewPass2" placeholder="Re-enter new password">';
+    html += '<input class="text-input" type="password" id="accNewPass2" placeholder="Re-enter new password" autocomplete="new-password">';
     html += '<div id="accPassError"></div>';
     html += '<button class="btn btn-primary" onclick="App.submitAccountPasswordChange()">SAVE NEW PASSWORD</button>';
     html += '<button class="btn btn-outline" onclick="App.setAccountView(\'main\')">Cancel</button>';
@@ -922,7 +926,13 @@ function renderAccountBody(){
   }
 
   html += '<button class="btn btn-secondary" onclick="App.setAccountView(\'changePassword\')">Change Password</button>';
+
   if(isAdmin()){
+    if(AccountEmailDraft===null) AccountEmailDraft = me.email || '';
+    html += '<div class="field-label">Recovery Email <span style="opacity:.6;font-weight:600;text-transform:none;letter-spacing:0;">(used for password reset links)</span></div>';
+    html += '<input class="text-input" type="email" id="accEmailInput" placeholder="you@example.com" value="'+escapeHtml(AccountEmailDraft)+'" oninput="App.setAccountEmailDraft(this.value)">';
+    html += '<div id="accEmailMsg"></div>';
+    html += '<button class="btn btn-secondary" onclick="App.saveAccountEmail()">SAVE EMAIL</button>';
     html += '<button class="btn btn-secondary" onclick="App.openUserManagement()">User Management</button>';
   }
   html += '<button class="btn btn-danger" onclick="App.logout()">LOG OUT</button>';
@@ -1193,6 +1203,14 @@ function renderLogin(){
     if(State.loginError) html += '<div class="login-error">'+State.loginError+'</div>';
     html += '<button class="btn btn-primary" onclick="App.submitForgotPassword()">SEND REQUEST</button>';
     html += '<div class="login-back"><a onclick="App.setLoginState(\'login\')">Back to Login</a></div>';
+  } else if(State.loginState === 'resetPassword'){
+    html += '<div style="font-size:13px;color:var(--text-dim);margin-bottom:14px;">Enter a new password for your account.</div>';
+    html += '<div class="login-field"><label>New Password</label><input id="rpPass1" type="password" placeholder="At least 6 characters"></div>';
+    html += '<div class="login-field"><label>Confirm New Password</label><input id="rpPass2" type="password" placeholder="Re-enter new password"></div>';
+    if(State.loginInfo) html += '<div class="login-info">'+State.loginInfo+'</div>';
+    if(State.loginError) html += '<div class="login-error">'+State.loginError+'</div>';
+    html += '<button class="btn btn-primary" onclick="App.submitResetPassword()">SET NEW PASSWORD</button>';
+    html += '<div class="login-back"><a onclick="App.setLoginState(\'login\')">Back to Login</a></div>';
   } else if(State.loginState === 'forceChange'){
     html += '<div style="font-size:13px;color:var(--text-dim);margin-bottom:14px;">Welcome, <b style="color:var(--text);">'+(State.me?escapeHtml(State.me.name):'')+'</b>. For security, set a new password before continuing.</div>';
     html += '<div class="login-field"><label>New Password</label><input id="fcPass1" type="password" placeholder="At least 6 characters"></div>';
@@ -1213,6 +1231,7 @@ function renderLogin(){
     inp.addEventListener('keydown', e=>{
       if(e.key==='Enter'){
         if(State.loginState==='forgot') App.submitForgotPassword();
+        else if(State.loginState==='resetPassword') App.submitResetPassword();
         else if(State.loginState==='forceChange') App.submitForceChange();
         else App.submitLogin();
       }
@@ -1438,6 +1457,20 @@ const App = {
       renderLogin();
     }catch(e){ State.loginError = e.message; renderLogin(); }
   },
+  async submitResetPassword(){
+    const p1 = document.getElementById('rpPass1').value;
+    const p2 = document.getElementById('rpPass2').value;
+    State.loginError=''; State.loginInfo='';
+    if(p1.length<6){ State.loginError='Password must be at least 6 characters.'; renderLogin(); return; }
+    if(p1!==p2){ State.loginError='Passwords do not match.'; renderLogin(); return; }
+    try{
+      const res = await api('POST','/api/reset-password', {token:ResetTokenValue, newPassword:p1});
+      ResetTokenValue = null;
+      State.loginState = 'login';
+      State.loginInfo = res.message || 'Password updated. Please log in with your new password.';
+      renderLogin();
+    }catch(e){ State.loginError = e.message; renderLogin(); }
+  },
   async submitForceChange(){
     const p1 = document.getElementById('fcPass1').value;
     const p2 = document.getElementById('fcPass2').value;
@@ -1482,20 +1515,33 @@ const App = {
   },
 
   // ---- ACCOUNT ----
-  openAccount(){ AccountView = 'main'; showModal('Account', renderAccountBody()); },
+  openAccount(){ AccountView = 'main'; AccountEmailDraft = null; showModal('Account', renderAccountBody()); },
   setAccountView(v){ AccountView = v; refreshModalBody(renderAccountBody()); },
   async submitAccountPasswordChange(){
+    const cur = document.getElementById('accCurPass').value;
     const p1 = document.getElementById('accNewPass').value;
     const p2 = document.getElementById('accNewPass2').value;
     const errEl = document.getElementById('accPassError');
+    if(!cur){ errEl.innerHTML='<div class="banner-error">Enter your current password.</div>'; return; }
     if(p1.length<6){ errEl.innerHTML='<div class="banner-error">Password must be at least 6 characters.</div>'; return; }
     if(p1!==p2){ errEl.innerHTML='<div class="banner-error">Passwords do not match.</div>'; return; }
     try{
-      await api('POST','/api/change-password', {newPassword:p1});
+      await api('POST','/api/change-password', {currentPassword:cur, newPassword:p1});
       showToast('Password updated');
       AccountView='main';
       refreshModalBody(renderAccountBody());
     }catch(e){ errEl.innerHTML='<div class="banner-error">'+e.message+'</div>'; }
+  },
+  setAccountEmailDraft(v){ AccountEmailDraft = v; },
+  async saveAccountEmail(){
+    const msgEl = document.getElementById('accEmailMsg');
+    try{
+      const res = await api('PUT','/api/me/email', {email: AccountEmailDraft});
+      State.me.email = res.user.email;
+      AccountEmailDraft = res.user.email || '';
+      showToast('Recovery email saved');
+      refreshModalBody(renderAccountBody());
+    }catch(e){ if(msgEl) msgEl.innerHTML='<div class="banner-error">'+e.message+'</div>'; }
   },
 
   // ---- NEW TASK ----
@@ -1717,6 +1763,17 @@ async function bootAppAfterAuth(){
 }
 
 async function init(){
+  // A password-reset link looks like /?token=... — check for it before
+  // anything else, regardless of whether a session is already logged in,
+  // since the link itself is the proof of identity here.
+  const urlToken = new URLSearchParams(location.search).get('token');
+  if(urlToken){
+    ResetTokenValue = urlToken;
+    State.loginState = 'resetPassword';
+    history.replaceState(null, '', location.pathname);
+    renderLogin();
+    return;
+  }
   renderLogin();
   if(!AUTH_TOKEN){ return; }
   try{

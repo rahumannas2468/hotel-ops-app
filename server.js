@@ -108,6 +108,7 @@ function meObj(r){
     id:r.id, name:r.name, username:r.username, dept:r.department, role:r.role, title:r.title || null,
     onCallEligible: !!r.on_call_eligible, onCall: !!r.on_call,
     mustChangePassword: !!r.must_change_password,
+    email: r.email || null,
   };
 }
 function taskObj(r){
@@ -309,6 +310,34 @@ route('POST', /^\/api\/login$/, async (req,res) => {
   sendJSON(res, 200, { token, user: meObj(fresh) });
 });
 
+const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes, single-use
+
+function renderResetPasswordEmailHtml(name, resetUrl){
+  const logo = REPORTS.logoDataUri();
+  const esc = REPORTS.esc;
+  return '<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>'
+  +'<body style="margin:0;padding:0;background:#eef1f7;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;">'
+  +'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef1f7;padding:24px 0;">'
+  +'<tr><td align="center">'
+  +'<table role="presentation" width="480" cellpadding="0" cellspacing="0" style="width:480px;max-width:92%;background:#ffffff;border-radius:14px;overflow:hidden;box-shadow:0 2px 10px rgba(20,30,60,.08);">'
+  +'<tr><td style="background:#0f1420;padding:20px 26px;">'
+    +(logo ? '<img src="'+logo+'" width="30" height="34" alt="NAS Hotel Ops" style="display:inline-block;vertical-align:middle;margin-right:9px;">' : '')
+    +'<span style="color:#fff;font-size:16px;font-weight:800;vertical-align:middle;">NAS Hotel Ops</span>'
+  +'</td></tr>'
+  +'<tr><td style="padding:26px;">'
+    +'<div style="font-size:18px;font-weight:800;color:#0f1420;margin-bottom:10px;">Reset your password</div>'
+    +'<div style="font-size:13.5px;color:#3a4256;line-height:1.6;">Hi '+esc(name)+', a password reset was requested for your NAS Hotel Ops account. Click the button below to set a new password.</div>'
+    +'<div style="text-align:center;margin:26px 0;">'
+      +'<a href="'+resetUrl+'" style="display:inline-block;background:#3f6fd6;color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:13px 28px;border-radius:10px;">Reset Password</a>'
+    +'</div>'
+    +'<div style="font-size:12px;color:#8a93ab;line-height:1.6;">This link expires in 30 minutes and can only be used once. If you didn’t request this, you can safely ignore this email — your password will not change.</div>'
+  +'</td></tr>'
+  +'<tr><td style="background:#f4f6fb;padding:12px 26px;text-align:center;">'
+    +'<div style="font-size:10.5px;color:#8a93ab;">NAS Hotel Ops — automated account security email.</div>'
+  +'</td></tr>'
+  +'</table></td></tr></table></body></html>';
+}
+
 route('POST', /^\/api\/forgot-password$/, async (req,res) => {
   const body = await readBody(req);
   const username = String(body.username || '').trim().toLowerCase();
@@ -318,10 +347,60 @@ route('POST', /^\/api\/forgot-password$/, async (req,res) => {
   }
   const user = getUserByUsername(username);
   if(user && user.status === 'ACTIVE'){
-    db.prepare('UPDATE users SET reset_requested = 1 WHERE id = ?').run(user.id);
+    if(user.email && EMAIL.isConfigured()){
+      // Store only the SHA-256 hash of the token — a database read alone
+      // can never be used to reset this account's password.
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+      const now = Date.now();
+      db.prepare('INSERT INTO password_resets (user_id, token_hash, expires_at, created_at) VALUES (?,?,?,?)')
+        .run(user.id, tokenHash, now + PASSWORD_RESET_TTL_MS, now);
+      const proto = 'https';
+      const resetUrl = proto + '://' + req.headers.host + '/?token=' + rawToken;
+      try{
+        await EMAIL.sendEmail({
+          to: user.email,
+          subject: 'NAS Hotel Ops — Reset your password',
+          html: renderResetPasswordEmailHtml(user.name, resetUrl),
+        });
+      }catch(e){
+        console.error('Password reset email failed to send:', e.message);
+      }
+    } else {
+      // No email on file (or email sending isn't configured) — fall back
+      // to the original flow: flag the account so an Admin sees it.
+      db.prepare('UPDATE users SET reset_requested = 1 WHERE id = ?').run(user.id);
+    }
   }
-  // Always return a generic success message (don't reveal whether the account exists).
-  sendJSON(res, 200, { message: 'If that account exists, your Admin has been notified to reset your password.' });
+  // Always return the same generic message either way — never reveal
+  // whether the account exists or which recovery path was used.
+  sendJSON(res, 200, { message: 'If that account exists, password reset instructions have been sent.' });
+});
+
+route('POST', /^\/api\/reset-password$/, async (req,res) => {
+  const body = await readBody(req);
+  const token = String(body.token || '');
+  const newPassword = String(body.newPassword || '');
+  const rlKey = 'reset-password:' + clientIp(req);
+  if(!checkRateLimit(rlKey)){
+    return sendJSON(res, 429, { error:'Too many attempts. Please wait a few minutes and try again.' });
+  }
+  if(!token) return sendJSON(res, 400, { error:'Missing reset token.' });
+  if(newPassword.length < 6) return sendJSON(res, 400, { error:'Password must be at least 6 characters.' });
+
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const row = db.prepare('SELECT * FROM password_resets WHERE token_hash = ?').get(tokenHash);
+  if(!row || row.used_at || row.expires_at < Date.now()){
+    return sendJSON(res, 400, { error:'This reset link is invalid or has expired. Request a new one.' });
+  }
+  const hash = hashPassword(newPassword);
+  db.prepare('UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?').run(hash, row.user_id);
+  db.prepare('UPDATE password_resets SET used_at=? WHERE id=?').run(Date.now(), row.id);
+  // Force logout everywhere — same pattern used when an Admin disables a
+  // user (see the /disable route below) — so a stale session elsewhere
+  // can't keep using the account after its password just changed.
+  db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.user_id);
+  sendJSON(res, 200, { message: 'Password updated. Please log in with your new password.' });
 });
 
 // ---- Authenticated ----
@@ -342,11 +421,33 @@ route('POST', /^\/api\/change-password$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
   const body = await readBody(req);
+  const currentPassword = String(body.currentPassword || '');
   const newPassword = String(body.newPassword || '');
   if(newPassword.length < 6) return sendJSON(res, 400, { error:'Password must be at least 6 characters.' });
+  // Skip the current-password check only for the mandatory first-login
+  // change — the user just proved they know the (temp) password by
+  // logging in moments ago, and the whole point of that screen is to
+  // replace it. Every voluntary change (Account > Change Password) must
+  // prove knowledge of the current password first.
+  if(!auth.user.must_change_password){
+    if(!currentPassword || !verifyPassword(currentPassword, auth.user.password_hash)){
+      return sendJSON(res, 400, { error:'Current password is incorrect.' });
+    }
+  }
   const hash = hashPassword(newPassword);
   db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hash, auth.user.id);
   sendJSON(res, 200, { ok:true });
+});
+
+route('PUT', /^\/api\/me\/email$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(auth.user.role !== 'Owner / Admin') return sendJSON(res, 403, { error:'Only Owner/Admin can set a recovery email right now.' });
+  const body = await readBody(req);
+  const email = String(body.email || '').trim();
+  if(email && !EMAIL_RE.test(email)) return sendJSON(res, 400, { error:'Enter a valid email address.' });
+  db.prepare('UPDATE users SET email=? WHERE id=?').run(email || null, auth.user.id);
+  sendJSON(res, 200, { user: meObj(getUserById(auth.user.id)) });
 });
 
 route('GET', /^\/api\/staff$/, async (req,res) => {

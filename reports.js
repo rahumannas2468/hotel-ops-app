@@ -285,4 +285,5 @@ module.exports = {
   RIYADH_OFFSET_MS, riyadhDateStr, todayRiyadhStr, riyadhDayBounds,
   fmtRiyadh, fmtDateOnly, fmtTimeOnly, fmtDuration,
   buildDailyReport, emailSubjectFor, renderReportEmailHtml,
+  logoDataUri, esc,
 };
