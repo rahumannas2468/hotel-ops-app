@@ -598,11 +598,13 @@ route('POST', /^\/api\/users$/, async (req,res) => {
   const name = String(body.name || '').trim();
   const username = String(body.username || '').trim().toLowerCase();
   const role = String(body.role || '');
-  const department = String(body.department || '');
+  // The employee's department is derived from their role, not taken
+  // from the client — a Housekeeping role must always land in the
+  // Housekeeping department, never a mismatched pair a client could send.
+  const department = SHARED.departmentForRole(role);
   if(!name || !username) return sendJSON(res, 400, { error:'Name and username are required.' });
   if(!/^[a-z0-9._-]{2,30}$/.test(username)) return sendJSON(res, 400, { error:'Username must be 2-30 chars: letters, numbers, dot, dash, underscore.' });
   if(!SHARED.ROLES.includes(role)) return sendJSON(res, 400, { error:'Invalid role.' });
-  if(!SHARED.DEPARTMENTS.includes(department)) return sendJSON(res, 400, { error:'Invalid department.' });
   if(getUserByUsername(username)) return sendJSON(res, 409, { error:'That username is already taken.' });
 
   const id = username;
@@ -655,9 +657,12 @@ route('PATCH', /^\/api\/users\/([a-z0-9._-]+)\/role$/, async (req,res,params) =>
   if(!row) return sendJSON(res, 404, { error:'User not found.' });
   const body = await readBody(req);
   const role = String(body.role || '');
-  const department = String(body.department || '');
   if(!SHARED.ROLES.includes(role)) return sendJSON(res, 400, { error:'Invalid role.' });
-  if(!SHARED.DEPARTMENTS.includes(department)) return sendJSON(res, 400, { error:'Invalid department.' });
+  // Department always follows the role on the server, ignoring whatever
+  // department string a client might send — this is what stops a
+  // mismatched role/department pair (e.g. Housekeeping role filed under
+  // the Accounts department) from ever being written.
+  const department = SHARED.departmentForRole(role);
   db.prepare('UPDATE users SET role=?, department=? WHERE id=?').run(role, department, row.id);
   sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)) });
 });

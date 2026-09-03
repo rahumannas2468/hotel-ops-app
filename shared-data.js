@@ -51,7 +51,23 @@ function taskTypeDept(typeName){
   return t ? t.dept : 'Reception';
 }
 
+// A role always belongs to exactly one department — this is the single
+// source of truth the server uses (POST /api/users, PATCH
+// /api/users/:id/role) so a client can never write a mismatched
+// role/department pair (e.g. a Housekeeping role filed under Accounts).
+const ROLE_DEPARTMENT = {
+  'Owner / Admin': 'Management',
+  'Reception': 'Reception',
+  'Housekeeping': 'Housekeeping',
+  'Maintenance': 'Maintenance',
+  'Accounts': 'Accounts',
+};
+function departmentForRole(role){
+  return ROLE_DEPARTMENT[role] || 'Reception';
+}
+
 module.exports = {
   FLOORS, ALL_ROOMS, DEPARTMENTS, TASK_TYPES, DELIVERY_TYPES,
   DAY_NAMES, DAY_NAMES_FULL, ROLES, SLA_MIN, getFloor, taskTypeDept,
+  ROLE_DEPARTMENT, departmentForRole,
 };
