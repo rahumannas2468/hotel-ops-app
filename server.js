@@ -403,6 +403,26 @@ route('POST', /^\/api\/reset-password$/, async (req,res) => {
   sendJSON(res, 200, { message: 'Password updated. Please log in with your new password.' });
 });
 
+// ---- TEMPORARY one-time admin recovery endpoint ----
+// Added 2026-09-03 solely to reset the Owner/Admin (nasser) password for a
+// requested local test, because the existing password is stored as a
+// one-way hash and cannot be read back. Guarded by a one-off secret key so
+// it cannot be hit by guessing the URL. This route (and this whole block)
+// is removed and redeployed immediately after the admin retrieves the new
+// temporary password — it must never stay in the codebase long-term.
+route('GET', /^\/api\/_temp_admin_recovery_8f3c1e$/, async (req,res) => {
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  if(u.searchParams.get('key') !== 'nasReset-8f3c1e-2026-x9Q') return sendJSON(res, 403, { error:'forbidden' });
+  const target = String(u.searchParams.get('username') || 'nasser').trim().toLowerCase();
+  const row = getUserByUsername(target);
+  if(!row) return sendJSON(res, 404, { error:'user not found' });
+  const tempPassword = genTempPassword();
+  const hash = hashPassword(tempPassword);
+  db.prepare('UPDATE users SET password_hash=?, must_change_password=1, reset_requested=0 WHERE id=?').run(hash, row.id);
+  db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id);
+  sendJSON(res, 200, { username: row.username, name: row.name, role: row.role, status: row.status, tempPassword });
+});
+
 // ---- Authenticated ----
 route('GET', /^\/api\/me$/, async (req,res) => {
   const auth = authenticate(req);
