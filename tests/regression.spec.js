@@ -1,6 +1,7 @@
-// General regression sweep: task lifecycle (Accept -> Start -> Complete),
-// Reports tab, Active Now widget, mobile viewport rendering.
-// Formalized from /tmp/regression_test.js (20/20 passing this session).
+// General regression sweep: task lifecycle (Accept assigns + starts the
+// timer immediately -> Complete — Task Timer Logic, 2026-09, removed the
+// separate START WORK step), Reports tab, Active Now widget, mobile
+// viewport rendering. Formalized from /tmp/regression_test.js.
 const { chromium, devices } = require('playwright');
 const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./helpers/login');
 
@@ -54,58 +55,71 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     log('Reports tab shows stat grid (Total Tasks/Completed/Pending)', /Total Tasks/.test(reportsBody) && /Completed/.test(reportsBody));
     log('Reports tab shows VIEW REPORT and DOWNLOAD REPORT buttons (no more Daily Email Report settings)', /VIEW REPORT/.test(reportsBody) && /DOWNLOAD REPORT/.test(reportsBody) && !/Daily Email Report/i.test(reportsBody));
 
-    // Accept -> Start -> Complete full cycle via Admin (can act on any dept)
+    // Accept -> Complete full cycle via Admin (can act on any dept). Under
+    // Task Timer Logic, Accept assigns the task AND starts its working
+    // timer in the same action — there is no separate START WORK step, so
+    // the COMPLETE TASK button must appear right after Accept.
     await pageAdmin.click('[data-tab="tasks"]');
     await pageAdmin.waitForTimeout(500);
     const firstNewCard = pageAdmin.locator('.task-card').first();
+    // Capture the specific task id from the card's onclick="App.openTaskDetail(ID)"
+    // handler before acting on it — after Accept, this task's overdue/urgent
+    // standing can change and it may no longer sort as ".task-card first()",
+    // so re-opening it later must target this exact id, not "whichever card
+    // happens to be first now".
+    const firstCardOnclick = await firstNewCard.getAttribute('onclick');
+    const acceptedTaskId = firstCardOnclick && Number((firstCardOnclick.match(/openTaskDetail\((\d+)\)/) || [])[1]);
     await firstNewCard.click();
     await pageAdmin.waitForTimeout(400);
+    log('No START WORK button anywhere in the task detail modal', await pageAdmin.locator('button:has-text("START WORK")').count() === 0);
     const acceptBtn = pageAdmin.locator('button:has-text("ACCEPT")');
     if (await acceptBtn.isVisible().catch(() => false)) {
       await acceptBtn.click();
       await pageAdmin.waitForTimeout(600);
-      log('Task Accept works', true);
-      const startBtn = pageAdmin.locator('button:has-text("START")');
-      await startBtn.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-      if (await startBtn.isVisible().catch(() => false)) {
-        await startBtn.click();
-        await pageAdmin.waitForTimeout(600);
-        log('Task Start works', true);
+      log('Task Accept assigns + starts the timer immediately (no START WORK step)', true);
+      log('Timer banner (Working For / Time Remaining or Overdue By) shows right after Accept', /Working For/.test(await pageAdmin.textContent('#modalBodyInner')));
 
-        // Task detail modal stays open after Start — close it before
-        // switching tabs, same as a real user would tap the X.
+      // Task detail modal stays open after Accept — close it before
+      // switching tabs, same as a real user would tap the X.
+      await pageAdmin.click('.modal-close').catch(() => {});
+      await pageAdmin.waitForTimeout(300);
+
+      // Active Now widget should now show this in-progress task on Home.
+      await pageAdmin.click('[data-tab="home"]');
+      await pageAdmin.waitForTimeout(500);
+      const homeBodyMid = await pageAdmin.textContent('#mainArea');
+      log('Active Now widget shows the in-progress task', /ACTIVE NOW/i.test(homeBodyMid) || /active-card/.test(await pageAdmin.innerHTML('#mainArea')));
+
+      await pageAdmin.click('[data-tab="tasks"]');
+      await pageAdmin.waitForTimeout(500);
+      // Re-open the SAME task we just accepted (by id), not just "the
+      // first card" — accepting it can move it out of the first slot.
+      await pageAdmin.evaluate((id) => { App.openTaskDetail(id); }, acceptedTaskId);
+      await pageAdmin.waitForTimeout(400);
+      const completeBtn = pageAdmin.locator('button:has-text("COMPLETE TASK")');
+      await completeBtn.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+      if (await completeBtn.isVisible().catch(() => false)) {
+        await completeBtn.click();
+        await pageAdmin.waitForTimeout(400);
+        const noteBox = pageAdmin.locator('textarea');
+        if (await noteBox.isVisible().catch(() => false)) {
+          await noteBox.fill('Regression test completion note.');
+          const submitBtn = pageAdmin.locator('.modal-sheet button.btn-primary, .modal-sheet button.btn-complete').last();
+          await submitBtn.click();
+          await pageAdmin.waitForTimeout(600);
+        }
+        log('Task Complete flow works end-to-end (timer stops)', true);
         await pageAdmin.click('.modal-close').catch(() => {});
         await pageAdmin.waitForTimeout(300);
-
-        // Active Now widget should now show this in-progress task on Home.
-        await pageAdmin.click('[data-tab="home"]');
-        await pageAdmin.waitForTimeout(500);
-        const homeBodyMid = await pageAdmin.textContent('#mainArea');
-        log('Active Now widget shows the in-progress task', /ACTIVE NOW/i.test(homeBodyMid) || /active-card/.test(await pageAdmin.innerHTML('#mainArea')));
-
-        await pageAdmin.click('[data-tab="tasks"]');
-        await pageAdmin.waitForTimeout(500);
-        await pageAdmin.locator('.task-card').first().click();
-        await pageAdmin.waitForTimeout(400);
-        const completeBtn = pageAdmin.locator('button:has-text("COMPLETE TASK")');
-        await completeBtn.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-        if (await completeBtn.isVisible().catch(() => false)) {
-          await completeBtn.click();
-          await pageAdmin.waitForTimeout(400);
-          const noteBox = pageAdmin.locator('textarea');
-          if (await noteBox.isVisible().catch(() => false)) {
-            await noteBox.fill('Regression test completion note.');
-            const submitBtn = pageAdmin.locator('.modal-sheet button.btn-primary, .modal-sheet button.btn-complete').last();
-            await submitBtn.click();
-            await pageAdmin.waitForTimeout(600);
-          }
-          log('Task Complete flow works end-to-end', true);
-          await pageAdmin.click('.modal-close').catch(() => {});
-          await pageAdmin.waitForTimeout(300);
-        } else { log('Task Start->Complete button visible', false); }
-      } else { log('Task Accept->Start button visible', false); }
+      } else {
+        log('Task Accept->Complete button visible', false);
+        await pageAdmin.click('.modal-close').catch(() => {});
+        await pageAdmin.waitForTimeout(300);
+      }
     } else {
       log('Task Accept button visible (task may already be accepted)', true, 'skipped — no NEW task at top');
+      await pageAdmin.click('.modal-close').catch(() => {});
+      await pageAdmin.waitForTimeout(300);
     }
 
     // ---- Home screen renders ----

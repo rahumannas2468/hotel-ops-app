@@ -82,7 +82,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     const adminBody = await pageAdmin.textContent('#mainArea');
     log('New Coffee Shop employee appears grouped under COFFEE SHOP in Admin dashboard', /COFFEE SHOP[\s\S]*?Coffee Tester/i.test(adminBody));
 
-    // ---- New Coffee Shop staff logs in, sees the Coffee Shop task, and can Accept -> Start -> Complete it ----
+    // ---- New Coffee Shop staff logs in, sees the Coffee Shop task, and can Accept it (which now assigns + starts the timer in one step — no more separate Start/Picked-Up step) ----
     const ctxCoffee = await browser.newContext();
     const pageCoffee = await ctxCoffee.newPage();
     await login(pageCoffee, 'coffeetester', tempPassText, 'CoffeeStaff123');
@@ -102,19 +102,13 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
         await acceptBtn.click();
         await pageCoffee.waitForTimeout(500);
         log('Coffee Shop staff can Accept the task', true);
-        const startBtn = pageCoffee.locator('button:has-text("PICKED UP"), button:has-text("START")');
-        await startBtn.first().waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
-        if (await startBtn.first().isVisible().catch(() => false)) {
-          await startBtn.first().click();
-          await pageCoffee.waitForTimeout(500);
-          log('Coffee Shop staff can Start (Picked Up) the task', true);
-          await pageCoffee.click('.modal-close').catch(() => {});
-          await pageCoffee.waitForTimeout(300);
-          await pageCoffee.click('[data-tab="home"]');
-          await pageCoffee.waitForTimeout(400);
-          const homeHtml = await pageCoffee.innerHTML('#mainArea');
-          log('Coffee Shop staff home shows Active Now hero for the in-progress task', /active-hero/.test(homeHtml));
-        } else { log('Coffee Shop staff can Start (Picked Up) the task', false); }
+        log('No separate START/PICKED UP button appears — Accept alone starts the timer', await pageCoffee.locator('button:has-text("PICKED UP"), button:has-text("START WORK")').count() === 0);
+        await pageCoffee.click('.modal-close').catch(() => {});
+        await pageCoffee.waitForTimeout(300);
+        await pageCoffee.click('[data-tab="home"]');
+        await pageCoffee.waitForTimeout(400);
+        const homeHtml = await pageCoffee.innerHTML('#mainArea');
+        log('Coffee Shop staff home shows Active Now hero for the in-progress task', /active-hero/.test(homeHtml));
       } else { log('Coffee Shop staff can Accept the task', false); }
     }
 
