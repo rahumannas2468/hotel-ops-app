@@ -284,7 +284,8 @@ function matchRoute(method, pathname){
 route('GET', /^\/api\/constants$/, async (req,res) => {
   sendJSON(res, 200, {
     floors: SHARED.FLOORS, departments: SHARED.DEPARTMENTS, taskTypes: SHARED.TASK_TYPES,
-    deliveryTypes: SHARED.DELIVERY_TYPES, dayNames: SHARED.DAY_NAMES, dayNamesFull: SHARED.DAY_NAMES_FULL,
+    deliveryTypes: SHARED.DELIVERY_TYPES, taskCategories: SHARED.TASK_CATEGORIES,
+    dayNames: SHARED.DAY_NAMES, dayNamesFull: SHARED.DAY_NAMES_FULL,
     roles: SHARED.ROLES, slaMin: SHARED.SLA_MIN,
   });
 });
@@ -403,26 +404,6 @@ route('POST', /^\/api\/reset-password$/, async (req,res) => {
   sendJSON(res, 200, { message: 'Password updated. Please log in with your new password.' });
 });
 
-// ---- TEMPORARY one-time admin recovery endpoint ----
-// Added 2026-09-03 solely to reset the Owner/Admin (nasser) password for a
-// requested local test, because the existing password is stored as a
-// one-way hash and cannot be read back. Guarded by a one-off secret key so
-// it cannot be hit by guessing the URL. This route (and this whole block)
-// is removed and redeployed immediately after the admin retrieves the new
-// temporary password — it must never stay in the codebase long-term.
-route('GET', /^\/api\/_temp_admin_recovery_8f3c1e$/, async (req,res) => {
-  const u = new URL(req.url, `http://${req.headers.host}`);
-  if(u.searchParams.get('key') !== 'nasReset-8f3c1e-2026-x9Q') return sendJSON(res, 403, { error:'forbidden' });
-  const target = String(u.searchParams.get('username') || 'nasser').trim().toLowerCase();
-  const row = getUserByUsername(target);
-  if(!row) return sendJSON(res, 404, { error:'user not found' });
-  const tempPassword = genTempPassword();
-  const hash = hashPassword(tempPassword);
-  db.prepare('UPDATE users SET password_hash=?, must_change_password=1, reset_requested=0 WHERE id=?').run(hash, row.id);
-  db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id);
-  sendJSON(res, 200, { username: row.username, name: row.name, role: row.role, status: row.status, tempPassword });
-});
-
 // ---- Authenticated ----
 route('GET', /^\/api\/me$/, async (req,res) => {
   const auth = authenticate(req);
@@ -485,7 +466,7 @@ route('GET', /^\/api\/tasks$/, async (req,res) => {
   let rows;
   if(u.role === 'Owner / Admin' || u.department === 'Reception'){
     rows = db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all();
-  } else if(u.department === 'Housekeeping' || u.department === 'Maintenance'){
+  } else if(u.department === 'Housekeeping' || u.department === 'Maintenance' || u.department === 'Coffee Shop'){
     rows = db.prepare('SELECT * FROM tasks WHERE assigned_id = ? OR (assigned_id IS NULL AND dept = ?) ORDER BY created_at DESC').all(u.id, u.department);
   } else {
     rows = []; // Accounts / other: no operational task access
@@ -709,7 +690,7 @@ route('PUT', /^\/api\/shifts\/([a-z0-9._-]+)$/, async (req,res,params) => {
   const schedule = Array.isArray(body.schedule) ? body.schedule : null;
   if(!schedule || schedule.length !== 7) return sendJSON(res, 400, { error:'Schedule must have 7 days.' });
 
-  const restricted = row.department === 'Housekeeping' || row.department === 'Maintenance';
+  const restricted = row.department === 'Housekeeping' || row.department === 'Maintenance' || row.department === 'Coffee Shop';
   function durationHours(s,e){
     const toMin = t => { const [h,m] = t.split(':').map(Number); return h*60+m; };
     let a = toMin(s), b = toMin(e);

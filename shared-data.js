@@ -10,8 +10,18 @@ const FLOORS = [
 ];
 const ALL_ROOMS = FLOORS.flatMap(f => f.rooms);
 
-const DEPARTMENTS = ['Reception','Housekeeping','Maintenance','Accounts','Management'];
+const DEPARTMENTS = ['Reception','Housekeeping','Maintenance','Coffee Shop','Accounts','Management'];
 
+// Task types are grouped into 4 top-level categories shown in the New
+// Task screen (Reception, Housekeeping, Maintenance, Coffee Shop) — the
+// category a task type belongs to IS its department (dept), so picking a
+// category on the client both narrows the type list AND fixes the task's
+// department in one step; no separate manual department picker is needed.
+// No task type below has ever been deleted — Food Delivery / Outside Food
+// Delivery / Room Service Delivery moved from Housekeeping to the new
+// Coffee Shop category (2026-09-04) since they are food/beverage/room
+// delivery tasks, not cleaning tasks; every other type kept its original
+// department.
 const TASK_TYPES = [
   { name:'AC Problem', dept:'Maintenance' },
   { name:'Electrical Problem', dept:'Maintenance' },
@@ -25,9 +35,9 @@ const TASK_TYPES = [
   { name:'Extra Linen', dept:'Housekeeping' },
   { name:'Extra Pillow', dept:'Housekeeping' },
   { name:'Guest Complaint', dept:'Reception' },
-  { name:'Food Delivery', dept:'Housekeeping' },
-  { name:'Outside Food Delivery', dept:'Housekeeping' },
-  { name:'Room Service Delivery', dept:'Housekeeping' },
+  { name:'Food Delivery', dept:'Coffee Shop' },
+  { name:'Outside Food Delivery', dept:'Coffee Shop' },
+  { name:'Room Service Delivery', dept:'Coffee Shop' },
   { name:'Room Check', dept:'Housekeeping' },
   { name:'Checkout Check', dept:'Housekeeping' },
   { name:'Lost & Found', dept:'Housekeeping' },
@@ -36,10 +46,15 @@ const TASK_TYPES = [
 ];
 const DELIVERY_TYPES = ['Food Delivery','Outside Food Delivery','Room Service Delivery'];
 
+// The 4 main task categories shown on the New Task screen, in display
+// order. Each is exactly one department, so selecting a category also
+// sets the task's department (see TASK_TYPES above).
+const TASK_CATEGORIES = ['Reception','Housekeeping','Maintenance','Coffee Shop'];
+
 const DAY_NAMES = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const DAY_NAMES_FULL = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 
-const ROLES = ['Owner / Admin','Reception','Housekeeping','Maintenance','Accounts'];
+const ROLES = ['Owner / Admin','Reception','Housekeeping','Maintenance','Coffee Shop','Accounts'];
 const SLA_MIN = { Urgent: 15, Normal: 30 };
 
 function getFloor(room){
@@ -60,6 +75,7 @@ const ROLE_DEPARTMENT = {
   'Reception': 'Reception',
   'Housekeeping': 'Housekeeping',
   'Maintenance': 'Maintenance',
+  'Coffee Shop': 'Coffee Shop',
   'Accounts': 'Accounts',
 };
 function departmentForRole(role){
@@ -67,7 +83,7 @@ function departmentForRole(role){
 }
 
 module.exports = {
-  FLOORS, ALL_ROOMS, DEPARTMENTS, TASK_TYPES, DELIVERY_TYPES,
+  FLOORS, ALL_ROOMS, DEPARTMENTS, TASK_TYPES, DELIVERY_TYPES, TASK_CATEGORIES,
   DAY_NAMES, DAY_NAMES_FULL, ROLES, SLA_MIN, getFloor, taskTypeDept,
   ROLE_DEPARTMENT, departmentForRole,
 };
