@@ -119,6 +119,15 @@ function taskObj(r){
     createdBy:r.created_by, createdAt:r.created_at,
     acceptedAt:r.accepted_at, acceptedBy:r.accepted_by,
     startedAt:r.started_at, completedAt:r.completed_at, completedBy:r.completed_by,
+    // Task Timer Logic (2026-09): the working timer's real basis. assignedAt
+    // is set the exact moment an employee is (first) assigned; dueAt is
+    // assignedAt + the Task Type's Expected Completion Time in minutes,
+    // snapshotted onto slaMinSnapshot at that same moment so a later Admin
+    // edit to the Task Type's default SLA never moves an already-assigned
+    // task's due time. Historical rows created before this feature have all
+    // three as null and fall back to the old creation+priority SLA logic
+    // client-side (see isTaskOverdue() in app.js).
+    assignedAt:r.assigned_at, dueAt:r.due_at, slaMinSnapshot:r.sla_min_snapshot,
     completionNote:r.completion_note || '', photo:r.photo || null,
     checklist:r.checklist ? JSON.parse(r.checklist) : null,
     checklistResult:r.checklist_result || null,
@@ -517,8 +526,27 @@ route('POST', /^\/api\/tasks$/, async (req,res) => {
   }
 
   const now = Date.now();
-  const info = db.prepare(`INSERT INTO tasks (room,type,dept,priority,description,assigned_id,status,created_by,created_at)
-    VALUES (?,?,?,?,?,?,?,?,?)`).run(room, type, dept, priority, description, assignedId, 'NEW', u.id, now);
+  // Task Timer Logic: if an employee is assigned right at creation, the
+  // working timer starts immediately — no separate accept/start step. The
+  // Task Type's CURRENT Expected Completion Time is snapshotted onto this
+  // task row right now so a later Admin edit to the Task Type's default SLA
+  // never retroactively changes this task's due time. Left unassigned, the
+  // task stays NEW with no timer fields set until someone is assigned.
+  let status = 'NEW';
+  let assignedAt = null, dueAt = null, slaSnapshot = null, acceptedAt = null, acceptedBy = null;
+  if(assignedId){
+    const slaMin = (taskTypeRow && Number(taskTypeRow.sla_min) > 0) ? Number(taskTypeRow.sla_min) : 30;
+    assignedAt = now;
+    slaSnapshot = slaMin;
+    dueAt = now + slaMin*60000;
+    acceptedAt = now;
+    acceptedBy = assignedId;
+    status = 'IN_PROGRESS';
+  }
+  const info = db.prepare(`INSERT INTO tasks
+    (room,type,dept,priority,description,assigned_id,status,created_by,created_at,assigned_at,due_at,sla_min_snapshot,accepted_at,accepted_by)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(room, type, dept, priority, description, assignedId, status, u.id, now, assignedAt, dueAt, slaSnapshot, acceptedAt, acceptedBy);
   const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid);
   sendJSON(res, 201, { task: taskObj(row) });
 });
@@ -529,6 +557,12 @@ function getTaskOr404(res, id){
   return row;
 }
 
+// Task Timer Logic: accepting an unassigned task now assigns it AND starts
+// its working timer in one step, going straight to IN_PROGRESS — there is
+// no more separate "start work" step/button. accepted_at/accepted_by are
+// still recorded (kept purely as audit-trail metadata for continuity with
+// older rows); assigned_at/due_at/sla_min_snapshot are the fields the new
+// timer logic actually runs on.
 route('POST', /^\/api\/tasks\/(\d+)\/accept$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
@@ -541,22 +575,62 @@ route('POST', /^\/api\/tasks\/(\d+)\/accept$/, async (req,res,params) => {
   }
   const now = Date.now();
   const assignedId = row.assigned_id || u.id;
-  db.prepare('UPDATE tasks SET status=?, accepted_at=?, accepted_by=?, assigned_id=? WHERE id=?')
-    .run('ACCEPTED', now, u.id, assignedId, row.id);
+  const taskTypeRow = CONFIG.findEnabledTaskType(row.type);
+  const slaMin = (taskTypeRow && Number(taskTypeRow.sla_min) > 0) ? Number(taskTypeRow.sla_min) : 30;
+  const dueAt = now + slaMin*60000;
+  db.prepare('UPDATE tasks SET status=?, accepted_at=?, accepted_by=?, assigned_id=?, assigned_at=?, due_at=?, sla_min_snapshot=? WHERE id=?')
+    .run('IN_PROGRESS', now, u.id, assignedId, now, dueAt, slaMin, row.id);
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 
-route('POST', /^\/api\/tasks\/(\d+)\/start$/, async (req,res,params) => {
+// Reassign a task to a different employee. Accountability rule: if the
+// task's timer has already started (assigned_at is set), reassigning it
+// PRESERVES the original assigned_at/due_at/sla_min_snapshot — the timer
+// does NOT reset, only who is responsible changes. If the task had never
+// been assigned before, this reassignment IS the first assignment, so the
+// timer starts now (same as /accept).
+route('POST', /^\/api\/tasks\/(\d+)\/reassign$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
   const row = getTaskOr404(res, Number(params[0])); if(!row) return;
   const u = auth.user;
   if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
-  if(row.status !== 'ACCEPTED') return sendJSON(res, 409, { error:'Task is not in ACCEPTED status.' });
-  if(row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
-    return sendJSON(res, 403, { error:'Only the assigned employee can start this task.' });
+  if(row.status === 'COMPLETED') return sendJSON(res, 409, { error:'Cannot reassign a completed task.' });
+  const body = await readBody(req);
+  const newAssignedId = body.assignedId ? String(body.assignedId) : '';
+  if(!newAssignedId) return sendJSON(res, 400, { error:'assignedId is required.' });
+  const a = getUserById(newAssignedId);
+  if(!a || a.status !== 'ACTIVE') return sendJSON(res, 400, { error:'Assigned employee not found or inactive.' });
+
+  if(row.assigned_at){
+    db.prepare('UPDATE tasks SET assigned_id=? WHERE id=?').run(newAssignedId, row.id);
+  } else {
+    const now = Date.now();
+    const taskTypeRow = CONFIG.findEnabledTaskType(row.type);
+    const slaMin = (taskTypeRow && Number(taskTypeRow.sla_min) > 0) ? Number(taskTypeRow.sla_min) : 30;
+    const dueAt = now + slaMin*60000;
+    db.prepare('UPDATE tasks SET status=?, assigned_id=?, assigned_at=?, due_at=?, sla_min_snapshot=?, accepted_at=?, accepted_by=? WHERE id=?')
+      .run('IN_PROGRESS', newAssignedId, now, dueAt, slaMin, now, u.id, row.id);
   }
-  db.prepare('UPDATE tasks SET status=?, started_at=? WHERE id=?').run('IN_PROGRESS', Date.now(), row.id);
+  sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
+});
+
+// Admin-only explicit override: resets a task's working timer to start
+// fresh from right now (re-snapshotting the Task Type's CURRENT SLA). This
+// is the one deliberate way to make a reassignment's timer restart —
+// ordinary reassignment above always preserves the original timing.
+route('POST', /^\/api\/tasks\/(\d+)\/reset-timer$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = getTaskOr404(res, Number(params[0])); if(!row) return;
+  if(!row.assigned_id) return sendJSON(res, 409, { error:'Task has no assigned employee to reset a timer for.' });
+  if(row.status === 'COMPLETED') return sendJSON(res, 409, { error:'Cannot reset the timer on a completed task.' });
+  const now = Date.now();
+  const taskTypeRow = CONFIG.findEnabledTaskType(row.type);
+  const slaMin = (taskTypeRow && Number(taskTypeRow.sla_min) > 0) ? Number(taskTypeRow.sla_min) : (row.sla_min_snapshot || 30);
+  const dueAt = now + slaMin*60000;
+  db.prepare('UPDATE tasks SET assigned_at=?, due_at=?, sla_min_snapshot=?, status=? WHERE id=?')
+    .run(now, dueAt, slaMin, 'IN_PROGRESS', row.id);
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 
@@ -566,7 +640,11 @@ route('POST', /^\/api\/tasks\/(\d+)\/complete$/, async (req,res,params) => {
   const row = getTaskOr404(res, Number(params[0])); if(!row) return;
   const u = auth.user;
   if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
-  if(row.status !== 'IN_PROGRESS') return sendJSON(res, 409, { error:'Task is not IN PROGRESS.' });
+  // ACCEPTED is accepted here too, purely so pre-existing historical rows
+  // seeded/created before the Task Timer Logic change (which removed the
+  // separate START WORK step) can still be completed — every task created
+  // going forward reaches IN_PROGRESS directly and never stops at ACCEPTED.
+  if(row.status !== 'IN_PROGRESS' && row.status !== 'ACCEPTED') return sendJSON(res, 409, { error:'Task is not IN PROGRESS.' });
   if(row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
     return sendJSON(res, 403, { error:'Only the assigned employee can complete this task.' });
   }
@@ -585,7 +663,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/checklist$/, async (req,res,params) => {
   const row = getTaskOr404(res, Number(params[0])); if(!row) return;
   const u = auth.user;
   if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
-  if(row.status !== 'IN_PROGRESS') return sendJSON(res, 409, { error:'Task is not IN PROGRESS.' });
+  if(row.status !== 'IN_PROGRESS' && row.status !== 'ACCEPTED') return sendJSON(res, 409, { error:'Task is not IN PROGRESS.' });
   if(row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
     return sendJSON(res, 403, { error:'Only the assigned employee can complete this task.' });
   }
@@ -790,7 +868,7 @@ route('POST', /^\/api\/admin\/task-types$/, async (req,res) => {
   const auth = authenticate(req);
   if(!requireAdmin(auth, res)) return;
   const body = await readBody(req);
-  const result = CONFIG.addTaskType(body.name, body.category);
+  const result = CONFIG.addTaskType(body.name, body.category, body.slaMin);
   if(result.error) return sendJSON(res, 400, { error: result.error });
   sendJSON(res, 201, { taskTypes: CONFIG.listTaskTypesAdmin() });
 });
@@ -798,7 +876,7 @@ route('PATCH', /^\/api\/admin\/task-types\/(\d+)$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!requireAdmin(auth, res)) return;
   const body = await readBody(req);
-  const result = CONFIG.updateTaskType(Number(params[0]), { name: body.name, category: body.category });
+  const result = CONFIG.updateTaskType(Number(params[0]), { name: body.name, category: body.category, slaMin: body.slaMin });
   if(result.error) return sendJSON(res, 400, { error: result.error });
   sendJSON(res, 200, { taskTypes: CONFIG.listTaskTypesAdmin() });
 });

@@ -158,8 +158,12 @@ function buildReport(db, bounds){
 
   const tasks = rows.map(r => {
     const durationMin = r.completed_at ? Math.round((r.completed_at - r.created_at)/60000) : null;
+    // Task Timer Logic: use the assignment-based due_at when this task has
+    // one (set the moment it was assigned — see server.js). Only tasks
+    // created before that feature (no due_at) fall back to the old
+    // creation-time + priority-based SLA_MIN calculation.
     const slaMin = SHARED.SLA_MIN[r.priority] || SHARED.SLA_MIN.Normal;
-    const isOverdue = r.status !== 'COMPLETED' && (now - r.created_at) > slaMin*60000;
+    const isOverdue = r.status !== 'COMPLETED' && (r.due_at ? now > r.due_at : (now - r.created_at) > slaMin*60000);
     return {
       id: r.id, room: r.room, type: r.type, dept: r.dept, priority: r.priority,
       description: r.description || '',

@@ -115,6 +115,26 @@ if(!userCols.includes('email')){
   db.exec('ALTER TABLE users ADD COLUMN email TEXT');
 }
 
+// tasks.assigned_at / due_at / sla_min_snapshot: added via guarded ALTER
+// TABLE (Task Timer Logic, 2026-09) so existing historical rows are never
+// touched or deleted. New logic: the "working" timer starts the moment an
+// employee is assigned (assigned_at), due_at = assigned_at + the Task
+// Type's Expected Completion Time (minutes) snapshotted at that exact
+// moment onto sla_min_snapshot — so a later Admin edit to a Task Type's
+// default SLA never retroactively changes an already-assigned task's due
+// time. Old started_at/accepted_at columns are left in place, untouched,
+// purely for historical/legacy rows created before this change.
+const taskCols = db.prepare("PRAGMA table_info(tasks)").all().map(c => c.name);
+if(!taskCols.includes('assigned_at')){
+  db.exec('ALTER TABLE tasks ADD COLUMN assigned_at INTEGER');
+}
+if(!taskCols.includes('due_at')){
+  db.exec('ALTER TABLE tasks ADD COLUMN due_at INTEGER');
+}
+if(!taskCols.includes('sla_min_snapshot')){
+  db.exec('ALTER TABLE tasks ADD COLUMN sla_min_snapshot INTEGER');
+}
+
 function sh(start, end){ return { start, end }; }
 const OFF = null;
 

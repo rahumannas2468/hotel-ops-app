@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS dashboard_cards (
 );
 `);
 
+// task_types.sla_min: added via guarded ALTER TABLE (Task Timer Logic,
+// 2026-09) — every Task Type gets an Admin-editable "Expected Completion
+// Time" in minutes. Existing rows get the DEFAULT (30) the first time this
+// runs; Admin can then edit each type's value from Task Type Management.
+const taskTypeCols = db.prepare("PRAGMA table_info(task_types)").all().map(c => c.name);
+if(!taskTypeCols.includes('sla_min')){
+  db.exec('ALTER TABLE task_types ADD COLUMN sla_min INTEGER NOT NULL DEFAULT 30');
+}
+
 /* ---------------------------------------------------------
    One-time seed from the values already live in shared-data.js —
    only runs the first time each table is empty.
@@ -205,27 +214,41 @@ function setRoomEnabled(number, enabled){
    Task Types
 --------------------------------------------------------- */
 function listTaskTypesPublic(){
-  return db.prepare('SELECT name, category FROM task_types WHERE enabled=1 ORDER BY sort_order')
-    .all().map(r => ({ name:r.name, dept:r.category }));
+  return db.prepare('SELECT name, category, sla_min FROM task_types WHERE enabled=1 ORDER BY sort_order')
+    .all().map(r => ({ name:r.name, dept:r.category, slaMin:r.sla_min }));
 }
 function findEnabledTaskType(name){
   return db.prepare('SELECT * FROM task_types WHERE name=? AND enabled=1').get(name);
 }
 function listTaskTypesAdmin(){
   return db.prepare('SELECT * FROM task_types ORDER BY sort_order').all().map(r => ({
-    id:r.id, name:r.name, category:r.category, sortOrder:r.sort_order, enabled: !!r.enabled,
+    id:r.id, name:r.name, category:r.category, sortOrder:r.sort_order, enabled: !!r.enabled, slaMin:r.sla_min,
   }));
 }
-function addTaskType(name, category){
+// Validates and normalizes an "Expected Completion Time" (minutes) value;
+// falls back to `fallback` (a positive integer) when not supplied/invalid.
+function normalizeSlaMin(slaMin, fallback){
+  if(slaMin === undefined || slaMin === null || slaMin === ''){
+    return { value: fallback };
+  }
+  const n = Number(slaMin);
+  if(!Number.isFinite(n) || n <= 0 || Math.round(n) !== n){
+    return { error:'Expected Completion Time must be a whole number of minutes greater than 0.' };
+  }
+  return { value: n };
+}
+function addTaskType(name, category, slaMin){
   name = String(name||'').trim();
   if(!name) return { error:'Task type name is required.' };
   if(!SHARED.TASK_CATEGORIES.includes(category)) return { error:'Invalid category.' };
   if(db.prepare('SELECT 1 FROM task_types WHERE name=?').get(name)) return { error:'That task type already exists.' };
+  const slaResult = normalizeSlaMin(slaMin, 30);
+  if(slaResult.error) return { error: slaResult.error };
   const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order),-1) m FROM task_types').get().m;
-  const info = db.prepare('INSERT INTO task_types (name,category,sort_order,enabled) VALUES (?,?,?,1)').run(name, category, maxOrder+1);
+  const info = db.prepare('INSERT INTO task_types (name,category,sort_order,enabled,sla_min) VALUES (?,?,?,1,?)').run(name, category, maxOrder+1, slaResult.value);
   return { taskType: db.prepare('SELECT * FROM task_types WHERE id=?').get(info.lastInsertRowid) };
 }
-function updateTaskType(id, { name, category }){
+function updateTaskType(id, { name, category, slaMin }){
   const row = db.prepare('SELECT * FROM task_types WHERE id=?').get(id);
   if(!row) return { error:'Task type not found.' };
   name = String(name||'').trim();
@@ -233,7 +256,12 @@ function updateTaskType(id, { name, category }){
   if(!SHARED.TASK_CATEGORIES.includes(category)) return { error:'Invalid category.' };
   const dup = db.prepare('SELECT id FROM task_types WHERE name=? AND id<>?').get(name, id);
   if(dup) return { error:'That task type name is already used.' };
-  db.prepare('UPDATE task_types SET name=?, category=? WHERE id=?').run(name, category, id);
+  // Editing a Task Type's default SLA never retroactively changes tasks
+  // already assigned — those keep the sla_min_snapshot captured on the
+  // tasks row itself at the moment they were assigned (see server.js).
+  const slaResult = normalizeSlaMin(slaMin, row.sla_min);
+  if(slaResult.error) return { error: slaResult.error };
+  db.prepare('UPDATE task_types SET name=?, category=?, sla_min=? WHERE id=?').run(name, category, slaResult.value, id);
   return { taskType: db.prepare('SELECT * FROM task_types WHERE id=?').get(id) };
 }
 function setTaskTypeEnabled(id, enabled){
