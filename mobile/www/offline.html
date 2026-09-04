@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NAS Hotel Ops — Offline</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    height: 100%; margin: 0;
+    background: #0f1420; color: #f3f4f6;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap {
+    height: 100%; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; text-align: center; padding: 32px; box-sizing: border-box;
+  }
+  .logo { width: 72px; height: 72px; border-radius: 16px; margin-bottom: 20px; }
+  h1 { font-size: 1.25rem; margin: 0 0 8px; }
+  p { font-size: 0.95rem; color: #9aa3b2; max-width: 320px; line-height: 1.5; margin: 0 0 24px; }
+  button {
+    background: #2f6fed; color: #fff; border: none; border-radius: 10px;
+    padding: 12px 28px; font-size: 0.95rem; font-weight: 600; cursor: pointer;
+  }
+  button:active { opacity: 0.85; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <img class="logo" src="icon-192.png" alt="NAS Hotel Ops">
+    <h1>Connection needed</h1>
+    <p>NAS Hotel Ops needs an internet connection to load the latest tasks, rooms, and staff data. Please check your connection and try again.</p>
+    <button onclick="location.reload()">Retry</button>
+  </div>
+</body>
+</html>
