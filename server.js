@@ -30,6 +30,7 @@ const crypto = require('crypto');
 const { db, seedIfEmpty } = require('./db');
 const { hashPassword, verifyPassword, genToken, genTempPassword, SESSION_TTL_MS } = require('./auth');
 const SHARED = require('./shared-data');
+const CONFIG = require('./config'); // floors/rooms/task types/dashboard cards — server/admin-controlled
 const REPORTS = require('./reports');
 const EMAIL = require('./email');
 
@@ -261,6 +262,17 @@ function serveStatic(req, res, urlPath){
     if(rel.startsWith('/icons/') || rel === '/manifest.json'){
       headers['Cache-Control'] = 'public, max-age=3600, must-revalidate';
     }
+    // The app shell (HTML/JS/CSS) must NEVER be served from a stale cache —
+    // this is what previously let a phone (especially one "Added to Home
+    // Screen" as a standalone PWA, which caches far more aggressively than
+    // a normal browser tab) keep showing an old bundle after a deploy (e.g.
+    // a New Task screen missing a floor/department that server/admin-side
+    // data already had). Root-caused during the 2026-09 admin-config
+    // rollout — see the Tamil deployment report for the full trail
+    // (shared-data.js -> /api/constants -> loadConstants() -> here).
+    else if(rel === '/index.html' || rel === '/app.js' || rel === '/style.css'){
+      headers['Cache-Control'] = 'no-cache, must-revalidate';
+    }
     res.writeHead(200, headers);
     res.end(data);
   });
@@ -281,12 +293,18 @@ function matchRoute(method, pathname){
 }
 
 // ---- Public ----
+// Floors, task types and dashboard card labels/order come from the
+// database (config.js) so an Admin can change them from inside the app —
+// no new deploy, no new store release. Everything else here is still the
+// small set of genuinely fixed constants (roles, the 4 task categories,
+// day names, SLA minutes).
 route('GET', /^\/api\/constants$/, async (req,res) => {
   sendJSON(res, 200, {
-    floors: SHARED.FLOORS, departments: SHARED.DEPARTMENTS, taskTypes: SHARED.TASK_TYPES,
+    floors: CONFIG.listFloorsPublic(), departments: SHARED.DEPARTMENTS, taskTypes: CONFIG.listTaskTypesPublic(),
     deliveryTypes: SHARED.DELIVERY_TYPES, taskCategories: SHARED.TASK_CATEGORIES,
     dayNames: SHARED.DAY_NAMES, dayNamesFull: SHARED.DAY_NAMES_FULL,
     roles: SHARED.ROLES, slaMin: SHARED.SLA_MIN,
+    dashboardCards: CONFIG.listDashboardCardsPublic(),
   });
 });
 
@@ -477,10 +495,11 @@ route('GET', /^\/api\/tasks$/, async (req,res) => {
 route('POST', /^\/api\/tasks$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  // Every active staff account can create a task now (Reception,
+  // Housekeeping, Maintenance, Coffee Shop, Accounts, Owner/Admin) — only
+  // authentication is required. `authenticate()` already rejects a
+  // disabled account, so no extra role check belongs here.
   const u = auth.user;
-  if(!(u.role === 'Owner / Admin' || u.department === 'Reception')){
-    return sendJSON(res, 403, { error:'Only Reception or Admin can create tasks.' });
-  }
   const body = await readBody(req);
   const room = Number(body.room);
   const type = String(body.type || '');
@@ -488,9 +507,10 @@ route('POST', /^\/api\/tasks$/, async (req,res) => {
   const description = String(body.description || '').slice(0, 2000);
   let assignedId = body.assignedId ? String(body.assignedId) : null;
 
-  if(!SHARED.ALL_ROOMS.includes(room)) return sendJSON(res, 400, { error:'Invalid room number.' });
-  if(!SHARED.TASK_TYPES.find(t => t.name === type)) return sendJSON(res, 400, { error:'Invalid task type.' });
-  const dept = SHARED.DEPARTMENTS.includes(body.dept) ? body.dept : SHARED.taskTypeDept(type);
+  if(!CONFIG.isValidRoom(room)) return sendJSON(res, 400, { error:'Invalid room number.' });
+  const taskTypeRow = CONFIG.findEnabledTaskType(type);
+  if(!taskTypeRow) return sendJSON(res, 400, { error:'Invalid task type.' });
+  const dept = SHARED.DEPARTMENTS.includes(body.dept) ? body.dept : taskTypeRow.category;
   if(assignedId){
     const a = getUserById(assignedId);
     if(!a || a.status !== 'ACTIVE') return sendJSON(res, 400, { error:'Assigned employee not found or inactive.' });
@@ -710,89 +730,158 @@ route('PUT', /^\/api\/shifts\/([a-z0-9._-]+)$/, async (req,res,params) => {
 });
 
 // ---- Reports (Admin only) ----
-// Daily Operations Report for one Riyadh calendar day. Scoped by task
-// creation date, not "today" — so a past date always reproduces the same
-// report, and nothing here reads/writes anything but the existing tasks
-// and users tables (no data is ever deleted, reset, or reseeded by this).
-route('GET', /^\/api\/reports$/, async (req,res) => {
+// Daily / Weekly / Monthly / Yearly / Custom-range Operations Report.
+// Scoped by task creation date, never "today" implicitly — so a past
+// period always reproduces the same report, and nothing here reads/writes
+// anything but the existing tasks and users tables (no data is ever
+// deleted, reset, or reseeded by this). The old single-day-only Daily
+// Operations Report and its "Daily Email Report" settings/scheduler have
+// been removed per the 2026-09 request — no email report of any kind is
+// sent by this app anymore; this endpoint only ever returns data for the
+// in-app Reports screen (view + client-side print/PDF download).
+route('GET', /^\/api\/reports\/summary$/, async (req,res) => {
   const auth = authenticate(req);
   if(!requireAdmin(auth, res)) return;
   const u = new URL(req.url, `http://${req.headers.host}`);
-  const dateParam = u.searchParams.get('date') || REPORTS.todayRiyadhStr();
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(dateParam)) return sendJSON(res, 400, { error:'Invalid date. Use YYYY-MM-DD.' });
-  let report;
-  try{ report = REPORTS.buildDailyReport(db, dateParam); }
-  catch(e){ return sendJSON(res, 400, { error:'Invalid date.' }); }
-  sendJSON(res, 200, { report });
+  const period = u.searchParams.get('period') || 'daily';
+  const params = {
+    date: u.searchParams.get('date') || undefined,
+    month: u.searchParams.get('month') || undefined,
+    year: u.searchParams.get('year') || undefined,
+    start: u.searchParams.get('start') || undefined,
+    end: u.searchParams.get('end') || undefined,
+  };
+  let bounds, report;
+  try{
+    bounds = REPORTS.resolvePeriodBounds(period, params);
+    report = REPORTS.buildReport(db, bounds);
+  }catch(e){ return sendJSON(res, 400, { error: e.message || 'Invalid report request.' }); }
+  sendJSON(res, 200, { report: Object.assign({ dateForInput: bounds.dateForInput || null }, report) });
 });
 
-// ---- Daily Email Report settings (Admin only) ----
-// Single-row config the Owner/Admin edits from inside the app: whether
-// automatic daily emails are on, who receives them, and what time (Saudi
-// Arabia time) they go out. last_sent_date/last_sent_at exist now so the
-// scheduler being added next can dedupe against a Railway restart near
-// the send time — nothing here starts sending anything yet.
-function reportSettingsObj(row){
-  return {
-    enabled: !!row.enabled,
-    recipientEmail: row.recipient_email || '',
-    deliveryTime: row.delivery_time,
-    lastSentAt: row.last_sent_at || null,
-    lastSentAtLabel: row.last_sent_at ? REPORTS.fmtRiyadh(row.last_sent_at) : null,
-    updatedAt: row.updated_at || null,
-    updatedAtLabel: row.updated_at ? REPORTS.fmtRiyadh(row.updated_at) : null,
-    updatedByName: row.updated_by ? ((getUserById(row.updated_by)||{}).name || row.updated_by) : null,
-  };
-}
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-route('GET', /^\/api\/report-settings$/, async (req,res) => {
+// ---- Admin: Dashboard Card Management ----
+// Only display name, visibility, and order are ever editable here — the 6
+// card keys (and what each one actually counts) are fixed in
+// computeDashStats()-equivalent logic on the client and can never be
+// changed through this API. See config.js saveDashboardCards().
+route('GET', /^\/api\/admin\/dashboard-cards$/, async (req,res) => {
   const auth = authenticate(req);
   if(!requireAdmin(auth, res)) return;
-  const row = db.prepare('SELECT * FROM report_settings WHERE id=1').get();
-  sendJSON(res, 200, { settings: reportSettingsObj(row) });
+  sendJSON(res, 200, { cards: CONFIG.listDashboardCardsAdmin() });
 });
-
-route('PUT', /^\/api\/report-settings$/, async (req,res) => {
+route('PUT', /^\/api\/admin\/dashboard-cards$/, async (req,res) => {
   const auth = authenticate(req);
   if(!requireAdmin(auth, res)) return;
   const body = await readBody(req);
-  const enabled = !!body.enabled;
-  const email = String(body.recipientEmail || '').trim();
-  const time = String(body.deliveryTime || '').trim();
-  if(email && !EMAIL_RE.test(email)) return sendJSON(res, 400, { error:'Enter a valid email address.' });
-  if(!TIME_RE.test(time)) return sendJSON(res, 400, { error:'Delivery time must be in HH:MM 24-hour format.' });
-  if(enabled && !email) return sendJSON(res, 400, { error:'Enter a recipient email before turning automatic reports on.' });
-  db.prepare('UPDATE report_settings SET enabled=?, recipient_email=?, delivery_time=?, updated_at=?, updated_by=? WHERE id=1')
-    .run(enabled?1:0, email||null, time, Date.now(), auth.user.id);
-  sendJSON(res, 200, { settings: reportSettingsObj(db.prepare('SELECT * FROM report_settings WHERE id=1').get()) });
+  const result = CONFIG.saveDashboardCards(body.cards);
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  sendJSON(res, 200, { cards: result.cards });
 });
 
-route('POST', /^\/api\/report-settings\/test$/, async (req,res) => {
+// ---- Admin: Task Type Management ----
+route('GET', /^\/api\/admin\/task-types$/, async (req,res) => {
   const auth = authenticate(req);
   if(!requireAdmin(auth, res)) return;
-  const row = db.prepare('SELECT * FROM report_settings WHERE id=1').get();
-  if(!row.recipient_email) return sendJSON(res, 400, { error:'Enter and save a recipient email first.' });
-  if(!EMAIL.isConfigured()){
-    return sendJSON(res, 501, { error:'Email sending isn’t connected yet — RESEND_API_KEY / REPORT_EMAIL_FROM are not set.' });
-  }
-  const today = REPORTS.todayRiyadhStr();
-  let report;
-  try{ report = REPORTS.buildDailyReport(db, today); }
-  catch(e){ return sendJSON(res, 500, { error:'Could not build report data.' }); }
-  const subject = '[TEST] ' + REPORTS.emailSubjectFor(report);
-  const html = REPORTS.renderReportEmailHtml(report);
-  try{
-    await EMAIL.sendEmail({ to: row.recipient_email, subject, html });
-  }catch(e){
-    return sendJSON(res, 502, { error: 'Could not send test email: ' + e.message });
-  }
-  // Deliberately does NOT touch last_sent_date/last_sent_at — that marker
-  // is reserved for the automatic scheduler (not built yet) so a manual
-  // test send can never make the scheduler think today's real report
-  // already went out and skip it.
-  sendJSON(res, 200, { message: 'Test email sent to ' + row.recipient_email + '. Check the inbox (and spam folder).' });
+  sendJSON(res, 200, { taskTypes: CONFIG.listTaskTypesAdmin(), categories: SHARED.TASK_CATEGORIES });
+});
+route('POST', /^\/api\/admin\/task-types$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = CONFIG.addTaskType(body.name, body.category);
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  sendJSON(res, 201, { taskTypes: CONFIG.listTaskTypesAdmin() });
+});
+route('PATCH', /^\/api\/admin\/task-types\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = CONFIG.updateTaskType(Number(params[0]), { name: body.name, category: body.category });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  sendJSON(res, 200, { taskTypes: CONFIG.listTaskTypesAdmin() });
+});
+route('POST', /^\/api\/admin\/task-types\/(\d+)\/(enable|disable)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = CONFIG.setTaskTypeEnabled(Number(params[0]), params[1]==='enable');
+  if(!row) return sendJSON(res, 404, { error:'Task type not found.' });
+  sendJSON(res, 200, { taskTypes: CONFIG.listTaskTypesAdmin() });
+});
+route('PUT', /^\/api\/admin\/task-types\/reorder$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const ok = CONFIG.reorderTaskTypes(body.order);
+  if(!ok) return sendJSON(res, 400, { error:'Invalid reorder list.' });
+  sendJSON(res, 200, { taskTypes: CONFIG.listTaskTypesAdmin() });
+});
+
+// ---- Admin: Floor & Room Management ----
+route('GET', /^\/api\/admin\/floors$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, { floors: CONFIG.listFloorsAdmin() });
+});
+route('POST', /^\/api\/admin\/floors$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const name = String(body.name||'').trim();
+  if(!name) return sendJSON(res, 400, { error:'Floor name is required.' });
+  CONFIG.addFloor(name);
+  sendJSON(res, 201, { floors: CONFIG.listFloorsAdmin() });
+});
+route('PATCH', /^\/api\/admin\/floors\/([A-Za-z0-9]+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const name = String(body.name||'').trim();
+  if(!name) return sendJSON(res, 400, { error:'Floor name is required.' });
+  const row = CONFIG.renameFloor(params[0], name);
+  if(!row) return sendJSON(res, 404, { error:'Floor not found.' });
+  sendJSON(res, 200, { floors: CONFIG.listFloorsAdmin() });
+});
+route('POST', /^\/api\/admin\/floors\/([A-Za-z0-9]+)\/(enable|disable)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = CONFIG.setFloorEnabled(params[0], params[1]==='enable');
+  if(!row) return sendJSON(res, 404, { error:'Floor not found.' });
+  sendJSON(res, 200, { floors: CONFIG.listFloorsAdmin() });
+});
+route('PUT', /^\/api\/admin\/floors\/reorder$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const ok = CONFIG.reorderFloors(body.order);
+  if(!ok) return sendJSON(res, 400, { error:'Invalid reorder list.' });
+  sendJSON(res, 200, { floors: CONFIG.listFloorsAdmin() });
+});
+route('POST', /^\/api\/admin\/rooms$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = CONFIG.addRoom(body.number, body.floorId);
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  sendJSON(res, 201, { floors: CONFIG.listFloorsAdmin() });
+});
+route('PATCH', /^\/api\/admin\/rooms\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  let result;
+  if(body.floorId){ result = CONFIG.setRoomFloor(params[0], body.floorId); }
+  else { result = CONFIG.renameRoomNumber(params[0], body.number); }
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  sendJSON(res, 200, { floors: CONFIG.listFloorsAdmin() });
+});
+route('POST', /^\/api\/admin\/rooms\/(\d+)\/(enable|disable)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = CONFIG.setRoomEnabled(params[0], params[1]==='enable');
+  if(!row) return sendJSON(res, 404, { error:'Room not found.' });
+  sendJSON(res, 200, { floors: CONFIG.listFloorsAdmin() });
 });
 
 /* ---------------------------------------------------------
