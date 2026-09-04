@@ -41,11 +41,16 @@ const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/logi
       });
     });
 
-    // ---- Admin opens the ADMIN tab ----
+    // ---- Admin opens the ADMIN tab: lands on the 6-section hub first ----
     await pageA.click('[data-tab="admin"]');
     await pageA.waitForTimeout(600);
+    const hubBody = await pageA.textContent('#mainArea');
+    log('Admin hub shows all 6 sections', ['User Management','Password Reset Requests','Reports','Dashboard Management','Task Type Management','Floor & Room Management'].every(s => hubBody.includes(s)));
+
+    await pageA.click('.admin-hub-card:has-text("User Management")');
+    await pageA.waitForTimeout(500);
     const dashboardVisible = await pageA.locator('.um-card').first().isVisible().catch(() => false);
-    log('Admin Management dashboard renders user cards', dashboardVisible);
+    log('User Management section renders user cards', dashboardVisible);
 
     const bodyTextA = await pageA.textContent('#mainArea');
     log('Reset-request alert strip shows the pending count', bodyTextA.includes('password reset request'));

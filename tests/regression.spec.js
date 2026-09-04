@@ -50,9 +50,9 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     await pageAdmin.click('[data-tab="reports"]');
     await pageAdmin.waitForTimeout(900);
     const reportsBody = await pageAdmin.textContent('#mainArea');
-    log('Reports tab renders Daily Operations Report', /Daily Operations Report/i.test(reportsBody));
-    log('Reports tab shows stat grid (Total/Completed/Pending)', /Total/.test(reportsBody) && /Completed/.test(reportsBody));
-    log('Reports tab shows Daily Email Report Settings section', /Daily Email Report/i.test(reportsBody));
+    log('Reports tab renders the period-based Reports screen', /Reports/i.test(reportsBody) && /Daily/.test(reportsBody) && /Weekly/.test(reportsBody));
+    log('Reports tab shows stat grid (Total Tasks/Completed/Pending)', /Total Tasks/.test(reportsBody) && /Completed/.test(reportsBody));
+    log('Reports tab shows VIEW REPORT and DOWNLOAD REPORT buttons (no more Daily Email Report settings)', /VIEW REPORT/.test(reportsBody) && /DOWNLOAD REPORT/.test(reportsBody) && !/Daily Email Report/i.test(reportsBody));
 
     // Accept -> Start -> Complete full cycle via Admin (can act on any dept)
     await pageAdmin.click('[data-tab="tasks"]');

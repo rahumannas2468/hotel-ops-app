@@ -59,9 +59,11 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     });
     log('Created task has dept "Coffee Shop" (auto-derived from category)', taskDept === 'Coffee Shop', 'dept=' + taskDept);
 
-    // ---- Admin: create a new Coffee Shop staff login ----
+    // ---- Admin: create a new Coffee Shop staff login (Admin hub -> User Management) ----
     await pageAdmin.click('[data-tab="admin"]');
     await pageAdmin.waitForTimeout(600);
+    await pageAdmin.click('.admin-hub-card:has-text("User Management")');
+    await pageAdmin.waitForTimeout(500);
     await pageAdmin.click('button:has-text("+ ADD EMPLOYEE LOGIN")');
     await pageAdmin.waitForTimeout(300);
     await pageAdmin.fill('#adminFormName', 'Coffee Tester');

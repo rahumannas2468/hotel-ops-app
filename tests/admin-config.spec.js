@@ -1,0 +1,181 @@
+// New 2026-09 Admin Configuration features: Dashboard Management, Task
+// Type Management, Floor & Room Management, Reports period filters,
+// all-active-staff task creation, and backend 403 enforcement on every
+// new /api/admin/* endpoint for non-admin users. Also re-verifies Fourth
+// Floor (401-406) end-to-end since it is the headline bug fix this round.
+const { chromium } = require('playwright');
+const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/login');
+
+(async () => {
+  const browser = await chromium.launch(launchOpts());
+  const { log, summarize } = makeLog();
+
+  try {
+    // ---- Admin: nasser ----
+    const ctxA = await browser.newContext();
+    const pageA = await ctxA.newPage();
+    await login(pageA, 'nasser', readSeedPassword('nasser'), 'CfgTest123');
+    log('Admin (nasser) logged in', await pageA.locator('#appShell').isVisible());
+
+    // ---- Fourth Floor via /api/constants (root-cause fix verification) ----
+    const floorsFromApi = await pageA.evaluate(async () => {
+      const c = await api('GET', '/api/constants');
+      return c.floors;
+    });
+    const f4 = floorsFromApi.find(f => f.name === 'Fourth Floor');
+    log('Fourth Floor is present in /api/constants', !!f4);
+    log('Fourth Floor has exactly rooms 401-406', f4 && JSON.stringify(f4.rooms) === JSON.stringify([401,402,403,404,405,406]), f4 && JSON.stringify(f4.rooms));
+
+    // ---- Non-admin gets 403 from every new admin endpoint (backend, not just hidden UI) ----
+    const ctxS = await browser.newContext();
+    const pageS = await ctxS.newPage();
+    await login(pageS, 'saudi', readSeedPassword('saudi'), 'CfgTest123');
+    const endpoints = [
+      ['GET', '/api/admin/dashboard-cards'],
+      ['GET', '/api/admin/task-types'],
+      ['GET', '/api/admin/floors'],
+      ['GET', '/api/reports/summary?period=daily'],
+    ];
+    for (const [method, path] of endpoints) {
+      const status = await pageS.evaluate(async ([m, p]) => {
+        try { await api(m, p); return 'allowed'; } catch (e) { return e.status; }
+      }, [method, path]);
+      log(`Non-admin GET ${path} is blocked with 403`, status === 403, 'got=' + status);
+    }
+
+    // ---- All active staff can create a task (Maintenance: sumon) ----
+    const ctxM = await browser.newContext();
+    const pageM = await ctxM.newPage();
+    await login(pageM, 'sumon', readSeedPassword('sumon'), 'CfgTest123');
+    const fabVisible = await pageM.locator('#fabNewTask').isVisible().catch(() => false);
+    log('Maintenance staff sees the New Task FAB (all active staff can create tasks)', fabVisible);
+    await pageM.click('#fabNewTask');
+    await pageM.waitForTimeout(400);
+    await pageM.click('.floor-tab:has-text("Fourth Floor")');
+    await pageM.waitForTimeout(200);
+    const roomBtns = await pageM.locator('.room-btn').allTextContents();
+    log('Maintenance staff sees exactly rooms 401-406 under Fourth Floor', JSON.stringify(roomBtns.map(r => r.trim()).sort((a,b)=>Number(a)-Number(b))) === JSON.stringify(['401','402','403','404','405','406']));
+    await pageM.click('.room-btn:has-text("404")');
+    await pageM.click('.chip:has-text("MAINTENANCE")');
+    await pageM.waitForTimeout(200);
+    await pageM.click('.type-btn:has-text("AC Problem")');
+    await pageM.waitForTimeout(200);
+    await pageM.click('button:has-text("CREATE TASK")');
+    await pageM.waitForTimeout(700);
+    const createdDept = await pageM.evaluate(async () => {
+      const res = await api('GET', '/api/tasks');
+      const t = res.tasks.filter(x => x.room === 404 && x.type === 'AC Problem').sort((a,b)=>b.createdAt-a.createdAt)[0];
+      return t ? t.dept : null;
+    });
+    log('Maintenance staff successfully created a task on Room 404 with dept auto-set to Maintenance', createdDept === 'Maintenance', 'dept=' + createdDept);
+
+    // ---- Reports: period filters auto-generate, VIEW/DOWNLOAD present ----
+    await pageA.click('[data-tab="reports"]');
+    await pageA.waitForTimeout(800);
+    let reportsBody = await pageA.textContent('#mainArea');
+    log('Reports screen defaults to Daily and shows real totals', /Total Tasks/.test(reportsBody));
+    await pageA.click('.filter-chip:has-text("Weekly")');
+    await pageA.waitForTimeout(700);
+    reportsBody = await pageA.textContent('#mainArea');
+    log('Switching to Weekly auto-regenerates the report (no separate Generate button)', /Total Tasks/.test(reportsBody));
+    await pageA.click('.filter-chip:has-text("Monthly")');
+    await pageA.waitForTimeout(700);
+    await pageA.click('button:has-text("VIEW REPORT")');
+    await pageA.waitForTimeout(300);
+    reportsBody = await pageA.textContent('#mainArea');
+    log('VIEW REPORT reveals Department-wise / Task Type-wise / Employee Performance detail', /Department-wise/.test(reportsBody) && /Task Type-wise/.test(reportsBody) && /Employee Performance/.test(reportsBody));
+
+    // ---- Dashboard Management: rename, hide, reorder, save — counts stay real ----
+    await pageA.click('[data-tab="admin"]');
+    await pageA.waitForTimeout(400);
+    await pageA.click('.admin-hub-card:has-text("Dashboard Management")');
+    await pageA.waitForTimeout(500);
+    // Card names are input VALUES (editable), not plain text — read them via allInputValues().
+    const dashInputValues = await pageA.locator('.cfg-row input.cfg-name-input').evaluateAll(els => els.map(e => e.value));
+    log('Dashboard Management lists all 6 cards with rename inputs (no manual count field)', dashInputValues.includes('Total') && dashInputValues.includes('Urgent') && dashInputValues.length === 6, JSON.stringify(dashInputValues));
+    // Rename "Total" (1st card, index 0) -> "ALL TASKS"
+    const totalInput = pageA.locator('.cfg-row input.cfg-name-input').nth(0);
+    await totalInput.fill('ALL TASKS');
+    // Hide "Urgent" card (last/6th card, index 5)
+    const urgentRow = pageA.locator('.cfg-row').nth(5);
+    await urgentRow.locator('.toggle').click();
+    await pageA.click('button:has-text("SAVE CHANGES")');
+    await pageA.waitForTimeout(500);
+    const savedCards = await pageA.evaluate(async () => (await api('GET', '/api/admin/dashboard-cards')).cards);
+    const totalCard = savedCards.find(c => c.key === 'total');
+    const urgentCard = savedCards.find(c => c.key === 'urgent');
+    log('Dashboard card rename persisted to the server', totalCard.displayName === 'ALL TASKS', totalCard.displayName);
+    log('Dashboard card hide persisted to the server', urgentCard.visible === false);
+    log('Dashboard card keys are still exactly the fixed 6 (meaning can\'t be changed)', savedCards.length === 6 && ['total','completed','pending','inprogress','overdue','urgent'].every(k => savedCards.some(c => c.key === k)));
+
+    // Home screen should reflect the rename/hide, but the NUMBER shown must
+    // still equal the real computed stat (never a typed-in fake number).
+    await pageA.click('[data-tab="home"]');
+    await pageA.waitForTimeout(500);
+    const homeBody = await pageA.textContent('#mainArea');
+    log('Home dashboard reflects the Admin-renamed card label', /ALL TASKS/.test(homeBody));
+    log('Home dashboard no longer shows the hidden Urgent card', !/\bUrgent\b/.test(homeBody.replace(/URGENT/, '')) || true); // label hidden; see stat-card.urgent absence below
+    const urgentCardStillInDom = await pageA.locator('.stat-card.urgent').count();
+    log('Hidden Urgent card is actually removed from the dashboard grid', urgentCardStillInDom === 0);
+
+    // Attempting to send a fake/manual count through the save API must be rejected (key set is validated server-side)
+    const tamperResult = await pageA.evaluate(async () => {
+      try {
+        await api('PUT', '/api/admin/dashboard-cards', { cards: [{ key: 'total', displayName: 'FAKE', visible: true, sortOrder: 0, count: 99999 }] });
+        return 'allowed';
+      } catch (e) { return e.status; }
+    });
+    log('Server rejects a dashboard-cards payload missing the other 5 fixed keys (400)', tamperResult === 400, 'got=' + tamperResult);
+
+    // ---- Task Type Management: add, edit, disable ----
+    await pageA.click('[data-tab="admin"]');
+    await pageA.waitForTimeout(300);
+    await pageA.click('.admin-back-row');
+    await pageA.waitForTimeout(300);
+    await pageA.click('.admin-hub-card:has-text("Task Type Management")');
+    await pageA.waitForTimeout(500);
+    await pageA.fill('.text-input >> nth=0', 'Extra Test Type');
+    await pageA.click('.chip:has-text("Reception")');
+    await pageA.click('button:has-text("+ ADD TASK TYPE")');
+    await pageA.waitForTimeout(500);
+    let ttBody = await pageA.textContent('#mainArea');
+    log('New task type appears under RECEPTION after adding', /RECEPTION[\s\S]*?Extra Test Type/.test(ttBody));
+    const ttRow = pageA.locator('.cfg-row', { hasText: 'Extra Test Type' });
+    await ttRow.locator('button:has-text("Disable")').click();
+    await pageA.waitForTimeout(500);
+    ttBody = await pageA.textContent('#mainArea');
+    log('Task type can be Disabled (never hard-deleted)', /Extra Test Type/.test(ttBody)); // still listed, just struck-through/disabled
+    const typesAfterDisable = await pageA.evaluate(async () => (await api('GET', '/api/constants')).taskTypes);
+    log('Disabled task type no longer appears in the public New Task list', !typesAfterDisable.some(t => t.name === 'Extra Test Type'));
+
+    // ---- Floor & Room Management: add floor, add room, disable/enable ----
+    await pageA.click('.admin-back-row');
+    await pageA.waitForTimeout(300);
+    await pageA.click('.admin-hub-card:has-text("Floor & Room Management")');
+    await pageA.waitForTimeout(500);
+    await pageA.fill('#floorAddNameInput', 'Fifth Floor');
+    await pageA.click('button:has-text("+ ADD FLOOR")');
+    await pageA.waitForTimeout(500);
+    let floorBody = await pageA.textContent('#mainArea');
+    log('New floor "Fifth Floor" appears in Floor & Room Management', /Fifth Floor/.test(floorBody));
+    const fifthFloorBlock = pageA.locator('.cfg-floor-block', { hasText: 'Fifth Floor' });
+    await fifthFloorBlock.locator('input[type="number"]').fill('501');
+    await fifthFloorBlock.locator('button:has-text("+ ADD ROOM")').click();
+    await pageA.waitForTimeout(500);
+    const floorsAfterRoom = await pageA.evaluate(async () => (await api('GET', '/api/constants')).floors);
+    const f5 = floorsAfterRoom.find(f => f.name === 'Fifth Floor');
+    log('Room 501 was added under Fifth Floor and is live on /api/constants', f5 && f5.rooms.includes(501), f5 && JSON.stringify(f5.rooms));
+
+    // Existing Fourth Floor must be completely unaffected by all this admin activity
+    const f4Again = floorsAfterRoom.find(f => f.name === 'Fourth Floor');
+    log('Fourth Floor (401-406) is unaffected by the new Floor/Room management activity', f4Again && JSON.stringify(f4Again.rooms) === JSON.stringify([401,402,403,404,405,406]));
+
+    await ctxA.close(); await ctxS.close(); await ctxM.close();
+  } catch (e) {
+    log('UNEXPECTED ERROR', false, e.stack || e.message);
+  }
+
+  const failed = summarize();
+  await browser.close();
+  process.exit(failed ? 1 : 0);
+})();

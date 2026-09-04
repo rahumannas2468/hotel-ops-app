@@ -17,7 +17,7 @@ const path = require('path');
 const http = require('http');
 
 const REPO_ROOT = path.join(__dirname, '..');
-const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js'];
+const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js'];
 const PORT = process.env.PORT || 8080;
 const BASE_URL = process.env.HOTEL_BASE_URL || `http://localhost:${PORT}`;
 
