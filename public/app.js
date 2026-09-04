@@ -32,12 +32,14 @@ async function api(method, path, body){
 ========================================================= */
 let FLOORS = [], DEPARTMENTS = [], TASK_TYPES = [], DELIVERY_TYPES = [], TASK_CATEGORIES = [];
 let DAY_NAMES = [], DAY_NAMES_FULL = [], ROLES = [], SLA_MIN = { Urgent:15, Normal:30 };
+let DASHBOARD_CARDS = [];
 
 async function loadConstants(){
   const c = await api('GET', '/api/constants');
   FLOORS = c.floors; DEPARTMENTS = c.departments; TASK_TYPES = c.taskTypes; DELIVERY_TYPES = c.deliveryTypes;
   TASK_CATEGORIES = c.taskCategories || ['Reception','Housekeeping','Maintenance','Coffee Shop'];
   DAY_NAMES = c.dayNames; DAY_NAMES_FULL = c.dayNamesFull; ROLES = c.roles; SLA_MIN = c.slaMin;
+  DASHBOARD_CARDS = c.dashboardCards || [];
 }
 
 /* =========================================================
@@ -58,7 +60,7 @@ const State = {
 function isAdmin(){ return !!(State.me && State.me.role === 'Owner / Admin'); }
 function isReception(){ return !!(State.me && State.me.dept === 'Reception'); }
 function isOpsStaff(){ return !!(State.me && (State.me.dept === 'Housekeeping' || State.me.dept === 'Maintenance' || State.me.dept === 'Coffee Shop')); }
-function canCreateTasks(){ return isAdmin() || isReception(); }
+function canCreateTasks(){ return !!State.me; } // all active staff — disabled accounts are rejected by backend auth before State.me is ever set
 function staffById(id){ return State.staff.find(e => e.id === id); }
 function displayName(id){ if(!id) return null; const e = staffById(id); return escapeHtml(e ? e.name : id); }
 function canViewEmployeeDetail(targetId){ return isAdmin() || (State.me && State.me.id === targetId); }
@@ -215,6 +217,25 @@ function computeEmpStats(empId, range){
   const avgRes = resTimes.length? Math.round(resTimes.reduce((a,b)=>a+b,0)/resTimes.length) : null;
   const rate = list.length ? Math.round((completed.length/list.length)*100) : 0;
   return { assigned:list.length, completed:completed.length, pending:pending.length, inprogress:inprog.length, overdue:overdue.length, rate, avgResp, avgRes, list };
+}
+// Renders the 6 dashboard cards using the Admin-configured display name,
+// visibility and order (DASHBOARD_CARDS, loaded from /api/constants) while
+// the number shown for each card always comes straight from `stats`
+// (computeDashStats() — always real, live task data). Admin can rename,
+// hide, and reorder cards but can never change what a card counts.
+function renderDashCardGrid(stats){
+  const order = (DASHBOARD_CARDS && DASHBOARD_CARDS.length) ? DASHBOARD_CARDS : [
+    {key:'total',displayName:'Total'},{key:'completed',displayName:'Completed'},
+    {key:'pending',displayName:'Pending'},{key:'inprogress',displayName:'In Progress'},
+    {key:'overdue',displayName:'Overdue'},{key:'urgent',displayName:'Urgent'},
+  ];
+  let html = '<div class="stat-grid">';
+  order.forEach(c=>{
+    if(!(c.key in stats)) return;
+    html += '<div class="stat-card '+c.key+'"><div class="num">'+stats[c.key]+'</div><div class="lbl">'+escapeHtml(c.displayName)+'</div></div>';
+  });
+  html += '</div>';
+  return html;
 }
 function statusBadge(t){
   if(t.status!=='COMPLETED' && isTaskOverdue(t)) return '<span class="badge badge-overdue">OVERDUE</span>';
@@ -739,90 +760,65 @@ function renderShiftsScreen(){
 }
 
 /* =========================================================
-   REPORTS SCREEN (admin only)
-   Report data (stats + full task detail, already formatted in Saudi
-   Arabia time by the server) is fetched per selected date from
-   GET /api/reports and cached here for the session — switching tabs and
-   back doesn't refetch; picking a different date does.
+   REPORTS SCREEN (Owner/Admin only)
+   Period-based report (Daily/Weekly/Monthly/Yearly/Custom) fetched from
+   GET /api/reports/summary?period=...&... . Auto-regenerates whenever the
+   period or the date/month/year/range input changes — no separate
+   "Generate" button needed. VIEW is this screen; DOWNLOAD builds a clean
+   printable HTML document client-side and opens the browser print dialog
+   (no server-side PDF library, keeping the app's zero-dependency design).
 ========================================================= */
-let ReportState = { date: null, data: null, loading: false, error: null };
-// Owner/Admin's Daily Email Report configuration. `form` holds the
-// editable draft (kept separate from `data`, the last-saved values, so
-// typing doesn't get clobbered by a re-render) — see App.saveEmailSettings.
-let EmailSettingsState = { data: null, form: null, loading: false, saving: false, testing: false, error: null, testMsg: null, testErr: null };
+let ReportState = {
+  period: 'daily',
+  date: null, month: null, year: null, rangeStart: null, rangeEnd: null,
+  data: null, loading: false, error: null, showDetail: false,
+};
 
-function renderEmailSettingsSection(){
-  if(EmailSettingsState.data===null && !EmailSettingsState.loading){ App.loadEmailSettings(); }
-  let html = '<div class="section-title">Daily Email Report Settings</div>';
-  if(!EmailSettingsState.form){
-    html += '<div class="empty-state">Loading settings…</div>';
-    return html;
-  }
-  const f = EmailSettingsState.form;
-  const d = EmailSettingsState.data;
-
-  html += '<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;">';
-
-  html += '<div style="display:flex;align-items:center;justify-content:space-between;">'
-    +'<div><div style="font-weight:700;font-size:13.5px;">Daily Email Report</div><div style="font-size:11px;color:'+(f.enabled?'var(--completed)':'var(--text-faint)')+';margin-top:2px;font-weight:700;">'+(f.enabled?'ON':'OFF')+'</div></div>'
-    +'<div class="toggle'+(f.enabled?' on':'')+'" onclick="App.toggleEmailReportEnabled()"><div class="knob"></div></div>'
-  +'</div>';
-
-  html += '<div class="field-label">Send To</div>';
-  html += '<input class="text-input" type="email" placeholder="owner@example.com" value="'+escapeHtml(f.recipientEmail||'')+'" oninput="App.setEmailRecipient(this.value)">';
-
-  html += '<div class="field-label">Delivery Time <span style="opacity:.6;font-weight:600;text-transform:none;letter-spacing:0;">(Saudi Arabia / Asia Riyadh)</span></div>';
-  html += '<input class="text-input" type="time" value="'+escapeHtml(f.deliveryTime||'23:59')+'" oninput="App.setEmailDeliveryTime(this.value)">';
-
-  html += '<div class="audit-grid" style="margin-top:12px;">';
-  html += auditItem('Last Sent', d.lastSentAtLabel ? escapeHtml(d.lastSentAtLabel) : 'Never sent yet', !d.lastSentAtLabel);
-  html += auditItem('Last Saved', d.updatedAtLabel ? escapeHtml(d.updatedAtLabel)+(d.updatedByName?' by '+escapeHtml(d.updatedByName):'') : 'Never saved', !d.updatedAtLabel);
-  html += '</div>';
-
-  if(EmailSettingsState.error){ html += '<div class="banner-error" style="margin-top:12px;">'+escapeHtml(EmailSettingsState.error)+'</div>'; }
-  if(EmailSettingsState.testMsg){ html += '<div class="banner-info" style="margin-top:12px;">'+escapeHtml(EmailSettingsState.testMsg)+'</div>'; }
-  if(EmailSettingsState.testErr){ html += '<div class="banner-error" style="margin-top:12px;">'+escapeHtml(EmailSettingsState.testErr)+'</div>'; }
-
-  html += '<button class="btn btn-outline btn-sm" style="margin-top:12px;" '+(EmailSettingsState.testing?'disabled':'')+' onclick="App.sendTestEmail()">'+(EmailSettingsState.testing?'SENDING…':'SEND TEST EMAIL')+'</button> '
-    +'<button class="btn btn-primary btn-sm" style="margin-top:12px;" '+(EmailSettingsState.saving?'disabled':'')+' onclick="App.saveEmailSettings()">'+(EmailSettingsState.saving?'SAVING…':'SAVE SETTINGS')+'</button>';
-
-  html += '</div>';
-  return html;
+// Default value for the date/month/year pickers before the server's first
+// response comes back. Uses the device's local date — purely a UI default;
+// the actual report period boundaries are always computed server-side in
+// Saudi Arabia time (see reports.js), so this never affects report data.
+function todayRiyadhDateStrClient(){
+  const d = new Date();
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
+function reportPeriodParamsFor(state){
+  const p = { period: state.period };
+  if(state.period==='daily' || state.period==='weekly') p.date = state.date;
+  else if(state.period==='monthly') p.month = state.month;
+  else if(state.period==='yearly') p.year = state.year;
+  else if(state.period==='custom'){ p.start = state.rangeStart; p.end = state.rangeEnd; }
+  return p;
 }
 
-function reportStatusBadge(status){
-  const map = {NEW:'badge-new', ACCEPTED:'badge-accepted', IN_PROGRESS:'badge-inprogress', COMPLETED:'badge-completed'};
-  const txt = {NEW:'PENDING', ACCEPTED:'ACCEPTED', IN_PROGRESS:'IN PROGRESS', COMPLETED:'COMPLETED'};
-  return '<span class="badge '+(map[status]||'badge-new')+'">'+(txt[status]||status)+'</span>';
-}
-function reportTaskCardHtml(t){
-  let html = '<div class="task-card'+(t.priority==='Urgent'?' urgent':'')+'">';
-  html += '<div class="task-card-top">'
-    +'<div><div class="task-room-lbl">ROOM</div><div class="task-room">'+t.room+'</div></div>'
-    +'<div class="badge-row">'+(t.priority==='Urgent'?'<span class="badge badge-urgent">URGENT</span>':'')+reportStatusBadge(t.status)+'</div>'
-  +'</div>';
-  html += '<div class="task-type">'+escapeHtml(t.type)+'</div>';
-  html += '<div class="task-meta-row"><span class="task-dept">'+escapeHtml(t.dept)+'</span></div>';
-  if(t.description){ html += '<div class="note-box"><div class="k">Description</div>'+escapeHtml(t.description)+'</div>'; }
-  html += '<div class="audit-grid" style="margin-top:8px;">';
-  html += auditItem('Created', escapeHtml(t.createdAtLabel));
-  html += auditItem('Created By / Assigned By', escapeHtml(t.createdByName || t.createdById || '—'));
-  html += auditItem('Assigned To', t.assignedToName ? escapeHtml(t.assignedToName) : 'Unassigned', !t.assignedToName);
-  html += auditItem('Completed', t.completedAtLabel ? escapeHtml(t.completedAtLabel) : 'Pending', !t.completedAtLabel);
-  html += auditItem('Completed By', t.completedByName ? escapeHtml(t.completedByName) : '—', !t.completedByName);
-  html += auditItem('Duration', t.durationLabel ? escapeHtml(t.durationLabel) : '—', !t.durationLabel);
-  html += '</div></div>';
-  return html;
-}
 function renderReportsScreen(){
   if(!isAdmin()){
-    document.getElementById('mainArea').innerHTML = '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Reports access is limited to Admin.</div>';
+    document.getElementById('mainArea').innerHTML = '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Reports access is limited to Owner/Admin.</div>';
     return;
   }
-  if(ReportState.date===null && !ReportState.loading){ App.loadReport(); }
+  if(ReportState.data===null && !ReportState.loading && !ReportState.error){ App.loadReport(); }
 
-  let html = '<div class="section-title" style="margin-top:4px;">Daily Operations Report</div>';
-  html += '<input type="date" class="text-input" style="margin-top:0;" value="'+(ReportState.date||'')+'" onchange="App.setReportDate(this.value)">';
+  let html = '<div class="section-title" style="margin-top:4px;">Reports</div>';
+
+  const periods = [['daily','Daily'],['weekly','Weekly'],['monthly','Monthly'],['yearly','Yearly'],['custom','Custom Range']];
+  html += '<div class="filter-scroll">';
+  periods.forEach(([key,label])=>{
+    html += '<div class="filter-chip'+(ReportState.period===key?' active':'')+'" onclick="App.setReportPeriod(\''+key+'\')">'+label+'</div>';
+  });
+  html += '</div>';
+
+  if(ReportState.period==='daily' || ReportState.period==='weekly'){
+    html += '<input type="date" class="text-input" style="margin-top:8px;" value="'+(ReportState.date||'')+'" onchange="App.setReportField(\'date\', this.value)">';
+  } else if(ReportState.period==='monthly'){
+    html += '<input type="month" class="text-input" style="margin-top:8px;" value="'+(ReportState.month||'')+'" onchange="App.setReportField(\'month\', this.value)">';
+  } else if(ReportState.period==='yearly'){
+    html += '<input type="number" class="text-input" style="margin-top:8px;" min="2000" max="2100" value="'+(ReportState.year||'')+'" onchange="App.setReportField(\'year\', this.value)">';
+  } else if(ReportState.period==='custom'){
+    html += '<div class="field-label">Start Date</div>';
+    html += '<input type="date" class="text-input" style="margin-top:0;" value="'+(ReportState.rangeStart||'')+'" onchange="App.setReportField(\'rangeStart\', this.value)">';
+    html += '<div class="field-label">End Date</div>';
+    html += '<input type="date" class="text-input" style="margin-top:0;" value="'+(ReportState.rangeEnd||'')+'" onchange="App.setReportField(\'rangeEnd\', this.value)">';
+  }
 
   if(ReportState.error){ html += '<div class="banner-error">'+escapeHtml(ReportState.error)+'</div>'; }
 
@@ -833,45 +829,101 @@ function renderReportsScreen(){
     return;
   }
 
-  html += '<div style="font-size:12px;color:var(--text-faint);margin:6px 2px 0;">'+escapeHtml(r.dateLabel)+' &middot; Saudi Arabia time'+(ReportState.loading?' &middot; refreshing…':'')+'</div>';
+  html += '<div style="font-size:12px;color:var(--text-faint);margin:10px 2px 0;">'+escapeHtml(r.label)+' &middot; Saudi Arabia time'+(ReportState.loading?' &middot; refreshing…':'')+'</div>';
 
-  html += '<div class="stat-grid" style="margin-top:12px;">'
-    +'<div class="stat-card total"><div class="num">'+r.total+'</div><div class="lbl">Total</div></div>'
+  html += '<div class="stat-grid" style="margin-top:8px;">'
+    +'<div class="stat-card total"><div class="num">'+r.total+'</div><div class="lbl">Total Tasks</div></div>'
     +'<div class="stat-card completed"><div class="num">'+r.completed+'</div><div class="lbl">Completed</div></div>'
     +'<div class="stat-card pending"><div class="num">'+r.pending+'</div><div class="lbl">Pending</div></div>'
-    +'<div class="stat-card inprogress"><div class="num">'+r.inProgress+'</div><div class="lbl">In Progress</div></div>'
-    +'<div class="stat-card"><div class="num" style="color:var(--accent);">'+r.completionRate+'%</div><div class="lbl">Completion</div></div>'
+    +'<div class="stat-card inprogress"><div class="num">'+r.inprogress+'</div><div class="lbl">In Progress</div></div>'
+    +'<div class="stat-card overdue"><div class="num">'+r.overdue+'</div><div class="lbl">Overdue</div></div>'
+    +'<div class="stat-card urgent"><div class="num">'+r.urgent+'</div><div class="lbl">Urgent</div></div>'
+  +'</div>';
+  html += '<div style="text-align:center;margin-top:6px;font-size:12px;color:var(--text-faint);">Completion rate: <b style="color:var(--accent);">'+r.completionRate+'%</b></div>';
+
+  html += '<div style="display:flex;gap:8px;margin-top:14px;">'
+    +'<button class="btn btn-primary btn-sm" style="flex:1;" onclick="App.viewReport()">VIEW REPORT</button>'
+    +'<button class="btn btn-outline btn-sm" style="flex:1;" onclick="App.downloadReport()">DOWNLOAD REPORT</button>'
   +'</div>';
 
-  html += renderEmailSettingsSection();
-
-  html += '<div class="section-title">Staff Performance</div>';
-  if(!r.staffPerformance.length){
-    html += '<div class="empty-state">No staff on record.</div>';
-  } else {
-    let curDept = null;
-    r.staffPerformance.forEach(s=>{
-      if(s.dept!==curDept){ curDept=s.dept; html += '<div class="duty-dept-name" style="margin-top:10px;">'+escapeHtml(curDept.toUpperCase())+'</div>'; }
-      html += '<div class="duty-row">'
-        +'<div><div class="name">'+escapeHtml(s.name)+'</div><div class="time">'+s.completed+' Completed &middot; '+s.pending+' Pending &middot; '+s.inProgress+' In Progress</div></div>'
-        +'<div class="duty-row-right"><span style="background:var(--surface3);color:var(--text);border-radius:10px;padding:2px 9px;font-size:11px;font-weight:700;white-space:nowrap;">Assigned '+s.assigned+'</span></div>'
-      +'</div>';
+  if(ReportState.showDetail){
+    html += '<div class="section-title">Department-wise</div>';
+    if(!r.departmentWise.length){ html += '<div class="empty-state">No tasks in this period.</div>'; }
+    else r.departmentWise.forEach(d=>{
+      html += '<div class="duty-row"><div><div class="name">'+escapeHtml(d.dept)+'</div>'
+        +'<div class="time">'+d.completed+' Completed &middot; '+d.pending+' Pending &middot; '+d.inProgress+' In Progress &middot; '+d.overdue+' Overdue</div></div>'
+        +'<div class="duty-row-right"><span style="background:var(--surface3);color:var(--text);border-radius:10px;padding:2px 9px;font-size:11px;font-weight:700;">'+d.total+' Total</span></div></div>';
     });
+
+    html += '<div class="section-title">Task Type-wise</div>';
+    if(!r.taskTypeWise.length){ html += '<div class="empty-state">No tasks in this period.</div>'; }
+    else r.taskTypeWise.forEach(t=>{
+      html += '<div class="duty-row"><div><div class="name">'+escapeHtml(t.type)+'</div><div class="time">'+escapeHtml(t.dept)+' &middot; '+t.completed+' Completed</div></div>'
+        +'<div class="duty-row-right"><span style="background:var(--surface3);color:var(--text);border-radius:10px;padding:2px 9px;font-size:11px;font-weight:700;">'+t.total+' Total</span></div></div>';
+    });
+
+    html += '<div class="section-title">Employee Performance</div>';
+    if(!r.employeePerformance.length){ html += '<div class="empty-state">No staff on record.</div>'; }
+    else {
+      let curDept = null;
+      r.employeePerformance.forEach(s=>{
+        if(s.dept!==curDept){ curDept=s.dept; html += '<div class="duty-dept-name" style="margin-top:10px;">'+escapeHtml(curDept.toUpperCase())+'</div>'; }
+        html += '<div class="duty-row">'
+          +'<div><div class="name">'+escapeHtml(s.name)+'</div><div class="time">'+s.completed+' Completed &middot; '+s.pending+' Pending &middot; '+s.inProgress+' In Progress &middot; '+s.overdue+' Overdue</div></div>'
+          +'<div class="duty-row-right"><span style="background:var(--surface3);color:var(--text);border-radius:10px;padding:2px 9px;font-size:11px;font-weight:700;white-space:nowrap;">Assigned '+s.assigned+'</span></div>'
+        +'</div>';
+      });
+    }
   }
 
-  html += '<div class="section-title">Pending Tasks <span class="count-pill">'+r.pendingTasks.length+'</span></div>';
-  if(!r.pendingTasks.length) html += '<div class="empty-state">No pending tasks from this date. ✅</div>';
-  else { html += '<div class="assumption-note">These tasks were created on '+escapeHtml(r.dateLabel)+' and are still pending — they stay listed here until resolved, no matter how much later that is.</div>'; r.pendingTasks.forEach(t=> html += reportTaskCardHtml(t)); }
-
-  html += '<div class="section-title">In Progress Tasks <span class="count-pill">'+r.inProgressTasks.length+'</span></div>';
-  if(!r.inProgressTasks.length) html += '<div class="empty-state">No in-progress tasks from this date.</div>';
-  else r.inProgressTasks.forEach(t=> html += reportTaskCardHtml(t));
-
-  html += '<div class="section-title">Completed Tasks <span class="count-pill">'+r.completedTasks.length+'</span></div>';
-  if(!r.completedTasks.length) html += '<div class="empty-state">No completed tasks from this date.</div>';
-  else r.completedTasks.forEach(t=> html += reportTaskCardHtml(t));
-
   document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Client-side printable report (DOWNLOAD REPORT) ----
+   Builds a clean, self-contained printable HTML document from the
+   already-loaded report data and opens it in a new window, then triggers
+   the browser's Print dialog (the user can "Save as PDF" from there).
+   No server route, no PDF library — keeps the zero-npm-dependency design. */
+function buildPrintableReportHtml(r){
+  const esc = escapeHtml;
+  let rows = '';
+  r.departmentWise.forEach(d=>{
+    rows += '<tr><td>'+esc(d.dept)+'</td><td>'+d.total+'</td><td>'+d.completed+'</td><td>'+d.pending+'</td><td>'+d.inProgress+'</td><td>'+d.overdue+'</td></tr>';
+  });
+  let typeRows = '';
+  r.taskTypeWise.forEach(t=>{
+    typeRows += '<tr><td>'+esc(t.type)+'</td><td>'+esc(t.dept)+'</td><td>'+t.total+'</td><td>'+t.completed+'</td></tr>';
+  });
+  let empRows = '';
+  r.employeePerformance.forEach(s=>{
+    empRows += '<tr><td>'+esc(s.name)+'</td><td>'+esc(s.dept)+'</td><td>'+s.assigned+'</td><td>'+s.completed+'</td><td>'+s.pending+'</td><td>'+s.inProgress+'</td><td>'+s.overdue+'</td></tr>';
+  });
+  return '<!doctype html><html><head><meta charset="utf-8"><title>NAS Hotel Ops — '+esc(r.label)+' Report</title>'
+    +'<style>'
+    +'body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:24px;}'
+    +'h1{font-size:20px;margin:0 0 2px;} .sub{color:#555;font-size:12px;margin-bottom:18px;}'
+    +'.cards{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:22px;}'
+    +'.card{border:1px solid #ccc;border-radius:8px;padding:10px 14px;min-width:100px;}'
+    +'.card .n{font-size:20px;font-weight:700;} .card .l{font-size:11px;color:#555;text-transform:uppercase;}'
+    +'h2{font-size:14px;margin:20px 0 6px;border-bottom:2px solid #002E6D;padding-bottom:4px;}'
+    +'table{width:100%;border-collapse:collapse;font-size:12px;} th,td{border:1px solid #ddd;padding:5px 8px;text-align:left;}'
+    +'th{background:#f2f2f2;} @media print{ body{margin:8mm;} }'
+    +'</style></head><body>'
+    +'<h1>NAS Hotel Ops — Operations Report</h1>'
+    +'<div class="sub">Period: '+esc(r.label)+' &middot; Generated '+esc(r.generatedAtLabel)+' (Saudi Arabia time)</div>'
+    +'<div class="cards">'
+      +'<div class="card"><div class="n">'+r.total+'</div><div class="l">Total Tasks</div></div>'
+      +'<div class="card"><div class="n">'+r.completed+'</div><div class="l">Completed</div></div>'
+      +'<div class="card"><div class="n">'+r.pending+'</div><div class="l">Pending</div></div>'
+      +'<div class="card"><div class="n">'+r.inprogress+'</div><div class="l">In Progress</div></div>'
+      +'<div class="card"><div class="n">'+r.overdue+'</div><div class="l">Overdue</div></div>'
+      +'<div class="card"><div class="n">'+r.urgent+'</div><div class="l">Urgent</div></div>'
+      +'<div class="card"><div class="n">'+r.completionRate+'%</div><div class="l">Completion Rate</div></div>'
+    +'</div>'
+    +'<h2>Department-wise</h2><table><tr><th>Department</th><th>Total</th><th>Completed</th><th>Pending</th><th>In Progress</th><th>Overdue</th></tr>'+(rows||'<tr><td colspan="6">No data</td></tr>')+'</table>'
+    +'<h2>Task Type-wise</h2><table><tr><th>Task Type</th><th>Department</th><th>Total</th><th>Completed</th></tr>'+(typeRows||'<tr><td colspan="4">No data</td></tr>')+'</table>'
+    +'<h2>Employee Performance</h2><table><tr><th>Name</th><th>Department</th><th>Assigned</th><th>Completed</th><th>Pending</th><th>In Progress</th><th>Overdue</th></tr>'+(empRows||'<tr><td colspan="7">No data</td></tr>')+'</table>'
+    +'</body></html>';
 }
 
 /* =========================================================
@@ -1025,9 +1077,15 @@ function renderUMResultBody(){
    derives department from role itself; whatever department a client
    sends here is ignored).
 ========================================================= */
-let AdminState = { view:'list', users:null, loading:false, error:null,
+let AdminState = { section:'hub', view:'list', users:null, loading:false, error:null,
   form:{name:'',username:'',role:'',department:''}, resultTemp:null, resultUser:null,
   roleEditId:null, roleDraft:null };
+// Cache for the newer Admin-config sections (Dashboard Management, Task
+// Type Management, Floor & Room Management) — each loaded lazily on first
+// visit, from the DB-backed /api/admin/* endpoints in config.js, so admin
+// changes reach every device instantly with no app-store release.
+let AdminConfigState = { taskTypes:null, taskTypeCategories:null, floors:null, dashboardCards:null,
+  ttForm:null, ttEditId:null, floorAddName:'', roomAddNumber:'', roomAddFloor:null, error:null };
 
 function adminRoleEditHtml(u){
   return '<div class="um-role-edit">'
@@ -1079,17 +1137,52 @@ function renderAdminResultBody(){
   html += '<button class="btn btn-primary" onclick="App.adminBackToList()">DONE</button>';
   return html;
 }
+function adminHubCardHtml(icon, title, sub, onclick, badge){
+  return '<div class="admin-hub-card" onclick="'+onclick+'">'
+    +'<div class="admin-hub-ico">'+icon+'</div>'
+    +'<div class="admin-hub-txt"><div class="admin-hub-title">'+title+(badge?' <span class="count-pill">'+badge+'</span>':'')+'</div><div class="admin-hub-sub">'+sub+'</div></div>'
+    +'<div class="admin-hub-arrow">›</div>'
+  +'</div>';
+}
+function adminBackBtn(label){
+  return '<div class="admin-back-row" onclick="App.adminGoHub()">‹ '+(label||'Admin')+'</div>';
+}
 function renderAdminScreen(){
   if(!isAdmin()){
     document.getElementById('mainArea').innerHTML = '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Admin Management is limited to Owner/Admin.</div>';
     return;
   }
-  if(AdminState.view==='add'){ document.getElementById('mainArea').innerHTML = renderAdminAddBody(); return; }
-  if(AdminState.view==='result'){ document.getElementById('mainArea').innerHTML = renderAdminResultBody(); return; }
+  if(AdminState.section==='users') return renderAdminUsersSection();
+  if(AdminState.section==='resets') return renderAdminResetsSection();
+  if(AdminState.section==='dashboard') return renderAdminDashboardSection();
+  if(AdminState.section==='taskTypes') return renderAdminTaskTypesSection();
+  if(AdminState.section==='floors') return renderAdminFloorsSection();
+
+  // ---- Hub ----
+  if(AdminState.users===null && !AdminState.loading){ App.loadAdminUsers(); }
+  const resetCount = AdminState.users ? AdminState.users.filter(u=>u.resetRequested).length : 0;
+
+  let html = '<div class="section-title" style="margin-top:4px;">Admin</div>';
+  html += '<div class="admin-hub-list">';
+  html += adminHubCardHtml('👤','User Management','Add, disable, reset password, change role','App.adminGoSection(\'users\')');
+  html += adminHubCardHtml('🔑','Password Reset Requests','Review pending staff reset requests','App.adminGoSection(\'resets\')', resetCount||null);
+  html += adminHubCardHtml('📊','Reports','Daily / Weekly / Monthly / Yearly / Custom','App.switchTab(\'reports\')');
+  html += adminHubCardHtml('🧩','Dashboard Management','Rename, show/hide, reorder home cards','App.adminGoSection(\'dashboard\')');
+  html += adminHubCardHtml('🏷️','Task Type Management','Add, edit, enable/disable task types','App.adminGoSection(\'taskTypes\')');
+  html += adminHubCardHtml('🏢','Floor & Room Management','Add, edit, enable/disable floors & rooms','App.adminGoSection(\'floors\')');
+  html += '</div>';
+
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+function renderAdminUsersSection(){
+  if(AdminState.view==='add'){ document.getElementById('mainArea').innerHTML = adminBackBtn()+renderAdminAddBody(); return; }
+  if(AdminState.view==='result'){ document.getElementById('mainArea').innerHTML = adminBackBtn()+renderAdminResultBody(); return; }
 
   if(AdminState.users===null && !AdminState.loading){ App.loadAdminUsers(); }
 
-  let html = '<div class="section-title" style="margin-top:4px;">Admin Management</div>';
+  let html = adminBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">User Management</div>';
   if(AdminState.error){ html += '<div class="banner-error">'+escapeHtml(AdminState.error)+'</div>'; }
   if(AdminState.users===null){
     if(AdminState.loading) html += '<div class="empty-state">Loading staff…</div>';
@@ -1114,6 +1207,149 @@ function renderAdminScreen(){
   document.getElementById('mainArea').innerHTML = html;
 }
 
+function renderAdminResetsSection(){
+  if(AdminState.users===null && !AdminState.loading){ App.loadAdminUsers(); }
+  let html = adminBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Password Reset Requests</div>';
+  if(AdminState.users===null){
+    if(AdminState.loading) html += '<div class="empty-state">Loading…</div>';
+    document.getElementById('mainArea').innerHTML = html;
+    return;
+  }
+  const list = AdminState.users.filter(u=>u.resetRequested);
+  if(!list.length){
+    html += '<div class="empty-state"><div class="big">✅</div>No pending password reset requests.</div>';
+  } else {
+    list.forEach(u=> html += adminCardHtml(u));
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Dashboard Management ---- */
+function renderAdminDashboardSection(){
+  if(AdminConfigState.dashboardCards===null && !AdminConfigState.loadingDash){ App.loadDashboardCardsAdmin(); }
+  let html = adminBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Dashboard Management</div>';
+  html += '<div class="assumption-note">Rename, show/hide, or reorder the Home dashboard cards. What each card counts is fixed and always calculated from live task data — Admin cannot type in a custom number here.</div>';
+  if(AdminConfigState.error){ html += '<div class="banner-error">'+escapeHtml(AdminConfigState.error)+'</div>'; }
+  const cards = AdminConfigState.dashboardCards;
+  if(!cards){
+    html += '<div class="empty-state">Loading…</div>';
+    document.getElementById('mainArea').innerHTML = html;
+    return;
+  }
+  cards.forEach((c,i)=>{
+    html += '<div class="cfg-row">'
+      +'<div class="cfg-reorder">'
+        +'<button class="cfg-arrow" '+(i===0?'disabled':'')+' onclick="App.dashCardMove('+i+',-1)">▲</button>'
+        +'<button class="cfg-arrow" '+(i===cards.length-1?'disabled':'')+' onclick="App.dashCardMove('+i+',1)">▼</button>'
+      +'</div>'
+      +'<input class="text-input cfg-name-input" style="margin:0;" value="'+escapeHtml(c.displayName)+'" oninput="App.dashCardRename('+i+',this.value)">'
+      +'<div class="toggle'+(c.visible?' on':'')+'" onclick="App.dashCardToggle('+i+')"><div class="knob"></div></div>'
+    +'</div>';
+  });
+  html += '<button class="btn btn-primary" style="margin-top:14px;" onclick="App.saveDashboardCards()">SAVE CHANGES</button>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Task Type Management ---- */
+function renderAdminTaskTypesSection(){
+  if(AdminConfigState.taskTypes===null && !AdminConfigState.loadingTT){ App.loadTaskTypesAdmin(); }
+  let html = adminBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Task Type Management</div>';
+  if(AdminConfigState.error){ html += '<div class="banner-error">'+escapeHtml(AdminConfigState.error)+'</div>'; }
+
+  const f = AdminConfigState.ttForm;
+  html += '<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;">';
+  html += '<div class="field-label" style="margin-top:0;">'+(AdminConfigState.ttEditId?'Edit Task Type':'Add Task Type')+'</div>';
+  html += '<input class="text-input" placeholder="e.g. Extra Towels" value="'+escapeHtml((f&&f.name)||'')+'" oninput="App.ttSetForm(\'name\',this.value)">';
+  html += '<div class="field-label">Category</div>';
+  html += '<div class="chip-row">'+TASK_CATEGORIES.map(c=>'<button class="chip'+((f&&f.category===c)?' selected':'')+'" onclick="App.ttSetForm(\'category\',\''+c+'\')">'+c+'</button>').join('')+'</div>';
+  html += '<button class="btn btn-primary btn-sm" style="margin-top:10px;" onclick="App.ttSubmit()">'+(AdminConfigState.ttEditId?'SAVE CHANGES':'+ ADD TASK TYPE')+'</button>';
+  if(AdminConfigState.ttEditId){ html += ' <button class="btn btn-outline btn-sm" style="margin-top:10px;" onclick="App.ttCancelEdit()">Cancel</button>'; }
+  html += '</div>';
+
+  const types = AdminConfigState.taskTypes;
+  if(!types){
+    html += '<div class="empty-state">Loading…</div>';
+    document.getElementById('mainArea').innerHTML = html;
+    return;
+  }
+  TASK_CATEGORIES.forEach(cat=>{
+    const list = types.filter(t=>t.category===cat);
+    if(!list.length) return;
+    html += '<div class="duty-dept-name" style="margin-top:16px;">'+cat.toUpperCase()+'</div>';
+    list.forEach((t,idx)=>{
+      const globalIdx = types.indexOf(t);
+      html += '<div class="cfg-row">'
+        +'<div class="cfg-reorder">'
+          +'<button class="cfg-arrow" '+(idx===0?'disabled':'')+' onclick="App.ttMove('+globalIdx+',-1)">▲</button>'
+          +'<button class="cfg-arrow" '+(idx===list.length-1?'disabled':'')+' onclick="App.ttMove('+globalIdx+',1)">▼</button>'
+        +'</div>'
+        +'<div class="cfg-name'+(t.enabled?'':' disabled')+'">'+escapeHtml(t.name)+'</div>'
+        +'<button class="um-actionbtn" onclick="App.ttStartEdit('+t.id+')">Edit</button>'
+        +(t.enabled
+          ? '<button class="um-actionbtn danger" onclick="App.ttSetEnabled('+t.id+',false)">Disable</button>'
+          : '<button class="um-actionbtn safe" onclick="App.ttSetEnabled('+t.id+',true)">Enable</button>')
+      +'</div>';
+    });
+  });
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Floor & Room Management ---- */
+function renderAdminFloorsSection(){
+  if(AdminConfigState.floors===null && !AdminConfigState.loadingFloors){ App.loadFloorsAdmin(); }
+  let html = adminBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Floor & Room Management</div>';
+  if(AdminConfigState.error){ html += '<div class="banner-error">'+escapeHtml(AdminConfigState.error)+'</div>'; }
+
+  html += '<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;">';
+  html += '<div class="field-label" style="margin-top:0;">Add Floor</div>';
+  html += '<input class="text-input" id="floorAddNameInput" placeholder="e.g. Fifth Floor" value="'+escapeHtml(AdminConfigState.floorAddName||'')+'" oninput="App.setFloorAddName(this.value)">';
+  html += '<button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="App.addFloor()">+ ADD FLOOR</button>';
+  html += '</div>';
+
+  const floors = AdminConfigState.floors;
+  if(!floors){
+    html += '<div class="empty-state">Loading…</div>';
+    document.getElementById('mainArea').innerHTML = html;
+    return;
+  }
+  floors.forEach((f,i)=>{
+    html += '<div class="cfg-floor-block" style="margin-top:14px;">';
+    html += '<div class="cfg-row">'
+      +'<div class="cfg-reorder">'
+        +'<button class="cfg-arrow" '+(i===0?'disabled':'')+' onclick="App.floorMove('+i+',-1)">▲</button>'
+        +'<button class="cfg-arrow" '+(i===floors.length-1?'disabled':'')+' onclick="App.floorMove('+i+',1)">▼</button>'
+      +'</div>';
+    if(AdminConfigState.floorEditId===f.id){
+      html += '<input class="text-input cfg-name-input" style="margin:0;" value="'+escapeHtml(f.name)+'" oninput="App.setFloorEditName(this.value)">'
+        +'<button class="um-actionbtn safe" onclick="App.saveFloorName(\''+f.id+'\')">Save</button>';
+    } else {
+      html += '<div class="cfg-name'+(f.enabled?'':' disabled')+'">'+escapeHtml(f.name)+'</div>'
+        +'<button class="um-actionbtn" onclick="App.startFloorEdit(\''+f.id+'\')">Edit</button>';
+    }
+    html += (f.enabled
+        ? '<button class="um-actionbtn danger" onclick="App.floorSetEnabled(\''+f.id+'\',false)">Disable</button>'
+        : '<button class="um-actionbtn safe" onclick="App.floorSetEnabled(\''+f.id+'\',true)">Enable</button>')
+    +'</div>';
+
+    html += '<div class="cfg-rooms">';
+    f.rooms.forEach(r=>{
+      html += '<span class="cfg-room-chip'+(r.enabled?'':' disabled')+'">'+r.number
+        +'<a onclick="App.roomSetEnabled('+r.number+','+(!r.enabled)+')">'+(r.enabled?'✕':'↺')+'</a></span>';
+    });
+    html += '</div>';
+    html += '<div class="cfg-add-room">'
+      +'<input class="text-input" style="margin:6px 0 0;" type="number" placeholder="Room number" onchange="App.setRoomAddNumber(this.value, \''+f.id+'\')">'
+      +'<button class="btn btn-outline btn-sm" style="margin-top:6px;" onclick="App.addRoom(\''+f.id+'\')">+ ADD ROOM</button>'
+    +'</div>';
+    html += '</div>'; // .cfg-floor-block
+  });
+  document.getElementById('mainArea').innerHTML = html;
+}
+
 /* =========================================================
    ROLE-BASED HOME SCREENS
 ========================================================= */
@@ -1131,14 +1367,7 @@ function renderHomeAdmin(){
   const overdueList = pending.filter(isTaskOverdue);
 
   let html = '<div class="role-tag">OWNER / ADMIN</div>';
-  html += '<div class="stat-grid">'
-    +'<div class="stat-card total"><div class="num">'+s.total+'</div><div class="lbl">Total</div></div>'
-    +'<div class="stat-card completed"><div class="num">'+s.completed+'</div><div class="lbl">Completed</div></div>'
-    +'<div class="stat-card pending"><div class="num">'+s.pending+'</div><div class="lbl">Pending</div></div>'
-    +'<div class="stat-card inprogress"><div class="num">'+s.inprogress+'</div><div class="lbl">In Progress</div></div>'
-    +'<div class="stat-card overdue"><div class="num">'+s.overdue+'</div><div class="lbl">Overdue</div></div>'
-    +'<div class="stat-card urgent"><div class="num">'+s.urgent+'</div><div class="lbl">Urgent</div></div>'
-  +'</div>';
+  html += renderDashCardGrid(s);
 
   html += renderActiveNowSection();
 
@@ -1196,14 +1425,7 @@ function renderHomeReception(){
   const completedReq = list.filter(t=>t.status==='COMPLETED').sort((a,b)=>b.completedAt-a.completedAt);
 
   let html = '<div class="role-tag">RECEPTION</div>';
-  html += '<div class="stat-grid">'
-    +'<div class="stat-card total"><div class="num">'+s.total+'</div><div class="lbl">Total</div></div>'
-    +'<div class="stat-card pending"><div class="num">'+s.pending+'</div><div class="lbl">Pending</div></div>'
-    +'<div class="stat-card overdue"><div class="num">'+s.overdue+'</div><div class="lbl">Overdue</div></div>'
-    +'<div class="stat-card urgent"><div class="num">'+s.urgent+'</div><div class="lbl">Urgent</div></div>'
-    +'<div class="stat-card inprogress"><div class="num">'+s.inprogress+'</div><div class="lbl">In Progress</div></div>'
-    +'<div class="stat-card completed"><div class="num">'+s.completed+'</div><div class="lbl">Completed</div></div>'
-  +'</div>';
+  html += renderDashCardGrid(s);
 
   html += '<div class="section-title">Pending Requests <span class="count-pill">'+pendingReq.length+'</span></div>';
   if(!pendingReq.length) html += '<div class="empty-state">No pending requests.</div>';
@@ -1468,75 +1690,50 @@ const App = {
   switchTab(tab){ State.activeTab = tab; renderMain(); document.getElementById('mainArea').scrollTop = 0; },
   closeModal(){ hideModal(); },
 
-  // ---- REPORTS ----
+  // ---- REPORTS (Owner/Admin only) ----
   async loadReport(){
     ReportState.loading = true; ReportState.error = null;
     if(State.activeTab==='reports') renderReportsScreen();
     try{
-      const qs = ReportState.date ? ('?date='+encodeURIComponent(ReportState.date)) : '';
-      const res = await api('GET','/api/reports'+qs);
+      const p = reportPeriodParamsFor(ReportState);
+      const qs = '?' + Object.keys(p).filter(k=>p[k]).map(k=>k+'='+encodeURIComponent(p[k])).join('&');
+      const res = await api('GET','/api/reports/summary'+qs);
       ReportState.data = res.report;
-      ReportState.date = res.report.date;
+      if(res.report.dateForInput){
+        if(ReportState.period==='daily' || ReportState.period==='weekly') ReportState.date = res.report.dateForInput;
+        else if(ReportState.period==='monthly') ReportState.month = res.report.dateForInput;
+        else if(ReportState.period==='yearly') ReportState.year = res.report.dateForInput;
+      }
     }catch(e){
       ReportState.error = e.message;
+      ReportState.data = null;
     }
     ReportState.loading = false;
     if(State.activeTab==='reports') renderReportsScreen();
   },
-  setReportDate(dateStr){
-    if(!dateStr) return;
-    ReportState.date = dateStr;
-    ReportState.data = null;
+  setReportPeriod(period){
+    ReportState.period = period; ReportState.data = null; ReportState.error = null; ReportState.showDetail = false;
+    if(period==='daily' || period==='weekly'){ if(!ReportState.date) ReportState.date = todayRiyadhDateStrClient(); }
+    else if(period==='monthly'){ if(!ReportState.month) ReportState.month = todayRiyadhDateStrClient().slice(0,7); }
+    else if(period==='yearly'){ if(!ReportState.year) ReportState.year = todayRiyadhDateStrClient().slice(0,4); }
+    else if(period==='custom'){ if(!ReportState.rangeStart) ReportState.rangeStart = todayRiyadhDateStrClient(); if(!ReportState.rangeEnd) ReportState.rangeEnd = todayRiyadhDateStrClient(); }
     App.loadReport();
   },
-
-  // ---- DAILY EMAIL REPORT SETTINGS (admin only) ----
-  async loadEmailSettings(){
-    EmailSettingsState.loading = true;
-    try{
-      const res = await api('GET','/api/report-settings');
-      EmailSettingsState.data = res.settings;
-      EmailSettingsState.form = { enabled: res.settings.enabled, recipientEmail: res.settings.recipientEmail, deliveryTime: res.settings.deliveryTime };
-    }catch(e){
-      EmailSettingsState.error = e.message;
-    }
-    EmailSettingsState.loading = false;
-    if(State.activeTab==='reports') renderReportsScreen();
+  setReportField(field, value){
+    if(!value) return;
+    ReportState[field] = value;
+    ReportState.data = null;
+    if(field!=='rangeStart' || ReportState.rangeEnd) App.loadReport();
+    else renderReportsScreen();
   },
-  setEmailRecipient(v){ if(EmailSettingsState.form) EmailSettingsState.form.recipientEmail = v; },
-  setEmailDeliveryTime(v){ if(EmailSettingsState.form) EmailSettingsState.form.deliveryTime = v; },
-  toggleEmailReportEnabled(){
-    if(!EmailSettingsState.form) return;
-    EmailSettingsState.form.enabled = !EmailSettingsState.form.enabled;
-    renderReportsScreen();
-  },
-  async saveEmailSettings(){
-    const f = EmailSettingsState.form;
-    if(!f) return;
-    EmailSettingsState.saving = true; EmailSettingsState.error = null; EmailSettingsState.testMsg = null; EmailSettingsState.testErr = null;
-    renderReportsScreen();
-    try{
-      const res = await api('PUT','/api/report-settings', { enabled: f.enabled, recipientEmail: f.recipientEmail, deliveryTime: f.deliveryTime });
-      EmailSettingsState.data = res.settings;
-      EmailSettingsState.form = { enabled: res.settings.enabled, recipientEmail: res.settings.recipientEmail, deliveryTime: res.settings.deliveryTime };
-      showToast('Email report settings saved');
-    }catch(e){
-      EmailSettingsState.error = e.message;
-    }
-    EmailSettingsState.saving = false;
-    renderReportsScreen();
-  },
-  async sendTestEmail(){
-    EmailSettingsState.testing = true; EmailSettingsState.testMsg = null; EmailSettingsState.testErr = null;
-    renderReportsScreen();
-    try{
-      const res = await api('POST','/api/report-settings/test');
-      EmailSettingsState.testMsg = res.message || 'Test email sent.';
-    }catch(e){
-      EmailSettingsState.testErr = e.message;
-    }
-    EmailSettingsState.testing = false;
-    renderReportsScreen();
+  viewReport(){ ReportState.showDetail = true; renderReportsScreen(); },
+  downloadReport(){
+    if(!ReportState.data){ showToast('Report not loaded yet'); return; }
+    const w = window.open('', '_blank');
+    if(!w){ showToast('Please allow pop-ups to download the report'); return; }
+    w.document.write(buildPrintableReportHtml(ReportState.data));
+    w.document.close();
+    setTimeout(()=>{ try{ w.print(); }catch(e){} }, 300);
   },
 
   // ---- LOGIN ----
@@ -1598,8 +1795,8 @@ const App = {
     State.me = null; State.tasks = []; State.staff = [];
     State.loginState = 'login'; State.loginError=''; State.loginInfo='';
     seenTaskIds = new Set(); tasksSeeded = false;
-    ReportState = { date: null, data: null, loading: false, error: null };
-    EmailSettingsState = { data: null, form: null, loading: false, saving: false, testing: false, error: null, testMsg: null, testErr: null };
+    ReportState = { period:'daily', date: null, month: null, year: null, rangeStart: null, rangeEnd: null, data: null, loading: false, error: null, showDetail: false };
+    AdminConfigState = { taskTypes: null, floors: null, dashboardCards: null, resetRequests: null };
     clearTimeout(newTaskBannerTimer);
     document.getElementById('newTaskBanner').classList.remove('show');
     hideModal();
@@ -1654,7 +1851,7 @@ const App = {
 
   // ---- NEW TASK ----
   openNewTask(){
-    if(!canCreateTasks()){ showToast('Only Reception or Admin can create tasks'); return; }
+    if(!canCreateTasks()){ showToast('You must be logged in to create tasks'); return; }
     NewTaskDraft = freshDraft();
     showModal('New Task', renderNewTaskBody());
   },
@@ -1914,6 +2111,181 @@ const App = {
       await App.loadAdminUsers();
       renderAdminScreen();
       await refreshData();
+    }catch(e){ showToast(e.message); }
+  },
+
+  // ---- ADMIN HUB NAVIGATION ----
+  adminGoHub(){ AdminState.section='hub'; AdminState.view='list'; AdminConfigState.error=null; renderAdminScreen(); },
+  adminGoSection(section){ AdminState.section=section; AdminConfigState.error=null; renderAdminScreen(); },
+
+  // ---- DASHBOARD MANAGEMENT (admin only) ----
+  async loadDashboardCardsAdmin(){
+    AdminConfigState.loadingDash = true;
+    try{
+      const res = await api('GET','/api/admin/dashboard-cards');
+      AdminConfigState.dashboardCards = res.cards;
+    }catch(e){ AdminConfigState.error = e.message; }
+    AdminConfigState.loadingDash = false;
+    if(State.activeTab==='admin') renderAdminScreen();
+  },
+  dashCardRename(i, val){ AdminConfigState.dashboardCards[i].displayName = val; },
+  dashCardToggle(i){ AdminConfigState.dashboardCards[i].visible = !AdminConfigState.dashboardCards[i].visible; renderAdminScreen(); },
+  dashCardMove(i, dir){
+    const arr = AdminConfigState.dashboardCards;
+    const j = i+dir;
+    if(j<0 || j>=arr.length) return;
+    [arr[i],arr[j]] = [arr[j],arr[i]];
+    renderAdminScreen();
+  },
+  async saveDashboardCards(){
+    try{
+      const res = await api('PUT','/api/admin/dashboard-cards', { cards: AdminConfigState.dashboardCards });
+      AdminConfigState.dashboardCards = res.cards;
+      showToast('Dashboard cards saved');
+      await loadConstants();
+      renderAdminScreen();
+    }catch(e){ AdminConfigState.error = e.message; renderAdminScreen(); }
+  },
+
+  // ---- TASK TYPE MANAGEMENT (admin only) ----
+  async loadTaskTypesAdmin(){
+    AdminConfigState.loadingTT = true;
+    try{
+      const res = await api('GET','/api/admin/task-types');
+      AdminConfigState.taskTypes = res.taskTypes;
+    }catch(e){ AdminConfigState.error = e.message; }
+    AdminConfigState.loadingTT = false;
+    if(State.activeTab==='admin') renderAdminScreen();
+  },
+  ttSetForm(key,val){
+    if(!AdminConfigState.ttForm) AdminConfigState.ttForm = {name:'',category:''};
+    AdminConfigState.ttForm[key] = val;
+    renderAdminScreen();
+  },
+  ttStartEdit(id){
+    const t = AdminConfigState.taskTypes.find(x=>x.id===id);
+    if(!t) return;
+    AdminConfigState.ttEditId = id;
+    AdminConfigState.ttForm = { name:t.name, category:t.category };
+    renderAdminScreen();
+  },
+  ttCancelEdit(){ AdminConfigState.ttEditId=null; AdminConfigState.ttForm=null; renderAdminScreen(); },
+  async ttSubmit(){
+    const f = AdminConfigState.ttForm;
+    if(!f || !f.name || !f.name.trim() || !f.category){ showToast('Enter a name and pick a category'); return; }
+    try{
+      if(AdminConfigState.ttEditId){
+        await api('PATCH','/api/admin/task-types/'+AdminConfigState.ttEditId, { name:f.name.trim(), category:f.category });
+        showToast('Task type updated');
+      } else {
+        await api('POST','/api/admin/task-types', { name:f.name.trim(), category:f.category });
+        showToast('Task type added');
+      }
+      AdminConfigState.ttEditId = null; AdminConfigState.ttForm = null;
+      await App.loadTaskTypesAdmin();
+      await loadConstants();
+      renderAdminScreen();
+    }catch(e){ AdminConfigState.error = e.message; renderAdminScreen(); }
+  },
+  async ttSetEnabled(id, enabled){
+    try{
+      await api('POST','/api/admin/task-types/'+id+'/'+(enabled?'enable':'disable'));
+      await App.loadTaskTypesAdmin();
+      await loadConstants();
+      renderAdminScreen();
+    }catch(e){ showToast(e.message); }
+  },
+  async ttMove(i, dir){
+    const arr = AdminConfigState.taskTypes;
+    const j = i+dir;
+    if(j<0 || j>=arr.length) return;
+    [arr[i],arr[j]] = [arr[j],arr[i]];
+    renderAdminScreen();
+    try{
+      await api('PUT','/api/admin/task-types/reorder', { order: arr.map(t=>t.id) });
+      await loadConstants();
+    }catch(e){ showToast(e.message); await App.loadTaskTypesAdmin(); }
+  },
+
+  // ---- FLOOR & ROOM MANAGEMENT (admin only) ----
+  async loadFloorsAdmin(){
+    AdminConfigState.loadingFloors = true;
+    try{
+      const res = await api('GET','/api/admin/floors');
+      AdminConfigState.floors = res.floors;
+    }catch(e){ AdminConfigState.error = e.message; }
+    AdminConfigState.loadingFloors = false;
+    if(State.activeTab==='admin') renderAdminScreen();
+  },
+  setFloorAddName(v){ AdminConfigState.floorAddName = v; },
+  async addFloor(){
+    const name = (AdminConfigState.floorAddName||'').trim();
+    if(!name){ showToast('Enter a floor name'); return; }
+    try{
+      await api('POST','/api/admin/floors', { name });
+      AdminConfigState.floorAddName = '';
+      await App.loadFloorsAdmin();
+      await loadConstants();
+      showToast('Floor added');
+      renderAdminScreen();
+    }catch(e){ AdminConfigState.error = e.message; renderAdminScreen(); }
+  },
+  async floorMove(i, dir){
+    const arr = AdminConfigState.floors;
+    const j = i+dir;
+    if(j<0 || j>=arr.length) return;
+    [arr[i],arr[j]] = [arr[j],arr[i]];
+    renderAdminScreen();
+    try{
+      await api('PUT','/api/admin/floors/reorder', { order: arr.map(f=>f.id) });
+      await loadConstants();
+    }catch(e){ showToast(e.message); await App.loadFloorsAdmin(); }
+  },
+  startFloorEdit(id){
+    AdminConfigState.floorEditId = id;
+    const f = AdminConfigState.floors.find(x=>x.id===id);
+    AdminConfigState.floorEditName = f ? f.name : '';
+    renderAdminScreen();
+  },
+  setFloorEditName(v){ AdminConfigState.floorEditName = v; },
+  async saveFloorName(id){
+    const name = (AdminConfigState.floorEditName||'').trim();
+    if(!name){ showToast('Enter a floor name'); return; }
+    try{
+      await api('PATCH','/api/admin/floors/'+id, { name });
+      AdminConfigState.floorEditId = null;
+      await App.loadFloorsAdmin();
+      await loadConstants();
+      renderAdminScreen();
+    }catch(e){ showToast(e.message); }
+  },
+  async floorSetEnabled(id, enabled){
+    try{
+      await api('POST','/api/admin/floors/'+id+'/'+(enabled?'enable':'disable'));
+      await App.loadFloorsAdmin();
+      await loadConstants();
+      renderAdminScreen();
+    }catch(e){ showToast(e.message); }
+  },
+  setRoomAddNumber(v, floorId){ AdminConfigState.roomAddNumber = v; AdminConfigState.roomAddFloor = floorId; },
+  async addRoom(floorId){
+    const number = Number(AdminConfigState.roomAddNumber);
+    if(!AdminConfigState.roomAddNumber || !Number.isInteger(number) || number<=0){ showToast('Enter a valid room number'); return; }
+    try{
+      await api('POST','/api/admin/rooms', { number, floorId });
+      AdminConfigState.roomAddNumber = '';
+      await App.loadFloorsAdmin();
+      await loadConstants();
+      showToast('Room added');
+      renderAdminScreen();
+    }catch(e){ AdminConfigState.error = e.message; renderAdminScreen(); }
+  },
+  async roomSetEnabled(number, enabled){
+    try{
+      await api('POST','/api/admin/rooms/'+number+'/'+(enabled?'enable':'disable'));
+      await App.loadFloorsAdmin();
+      await loadConstants();
+      renderAdminScreen();
     }catch(e){ showToast(e.message); }
   },
 };

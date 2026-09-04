@@ -363,3 +363,32 @@ input[type="date"].text-input,input[type="time"].text-input{color-scheme:dark;}
 .ntb-detail{font-size:13.5px;font-weight:600;color:var(--text);margin-top:2px;word-break:break-word;}
 .ntb-close{background:none;border:none;color:var(--text-dim);font-size:14px;cursor:pointer;padding:2px 4px;flex-shrink:0;}
 @keyframes ntb-ring{0%,100%{transform:rotate(0);}20%{transform:rotate(-15deg);}40%{transform:rotate(12deg);}60%{transform:rotate(-8deg);}80%{transform:rotate(5deg);}}
+
+/* ===================== ADMIN HUB (6-section landing) ===================== */
+.admin-hub-list{display:flex;flex-direction:column;gap:9px;margin-top:4px;}
+.admin-hub-card{display:flex;align-items:center;gap:12px;background:rgba(16,28,48,.55);backdrop-filter:blur(16px) saturate(150%);-webkit-backdrop-filter:blur(16px) saturate(150%);border:1px solid rgba(255,255,255,.10);box-shadow:0 8px 20px -8px rgba(0,0,0,.5);border-radius:13px;padding:13px 14px;cursor:pointer;}
+.admin-hub-card:active{transform:scale(.98);}
+.admin-hub-ico{font-size:20px;width:32px;text-align:center;flex-shrink:0;}
+.admin-hub-txt{flex:1;min-width:0;}
+.admin-hub-title{font-size:13.5px;font-weight:800;color:#fff;display:flex;align-items:center;gap:7px;}
+.admin-hub-sub{font-size:11px;color:var(--text-faint);margin-top:2px;line-height:1.4;}
+.admin-hub-arrow{font-size:20px;color:var(--text-faint);flex-shrink:0;}
+
+.admin-back-row{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;font-weight:700;color:var(--text-dim);padding:6px 2px;margin-top:2px;cursor:pointer;}
+.admin-back-row:active{opacity:.7;}
+
+/* Config rows shared by Dashboard Management / Task Type Management /
+   Floor & Room Management — a reorderable row with an editable name and
+   an enable/disable control. Reuses .toggle/.um-actionbtn/.text-input. */
+.cfg-row{display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:9px 10px;margin-bottom:8px;flex-wrap:wrap;}
+.cfg-reorder{display:flex;flex-direction:column;gap:2px;}
+.cfg-arrow{background:var(--surface3);border:1px solid var(--border);color:var(--text-dim);width:22px;height:18px;border-radius:5px;font-size:9px;line-height:1;padding:0;}
+.cfg-arrow:disabled{opacity:.3;}
+.cfg-name{flex:1;font-weight:700;font-size:13px;min-width:80px;}
+.cfg-name.disabled{color:var(--text-faint);text-decoration:line-through;}
+.cfg-name-input{flex:1;min-width:100px;}
+.cfg-rooms{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0 32px;}
+.cfg-room-chip{display:inline-flex;align-items:center;gap:5px;background:var(--surface2);border:1px solid var(--border);color:var(--text);font-size:11.5px;font-weight:700;padding:4px 8px;border-radius:8px;}
+.cfg-room-chip.disabled{color:var(--text-faint);text-decoration:line-through;opacity:.6;}
+.cfg-room-chip a{cursor:pointer;color:var(--text-faint);font-weight:800;}
+.cfg-add-room{margin-left:32px;max-width:200px;}
