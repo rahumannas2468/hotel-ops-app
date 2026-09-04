@@ -75,6 +75,7 @@ main{flex:1;padding:12px 14px 100px;overflow-y:auto;}
 /* ACTIVE NOW */
 .live-dot{width:8px;height:8px;border-radius:50%;background:var(--inprogress);display:inline-block;margin-right:6px;animation:pulse 1.4s infinite;}
 .active-card{background:linear-gradient(180deg,rgba(224,166,63,.10),rgba(224,166,63,.02));border:1px solid var(--inprogress);border-radius:var(--radius);padding:13px 15px;margin-bottom:10px;cursor:pointer;}
+.active-card.overdue{background:linear-gradient(180deg,rgba(255,92,92,.12),rgba(255,92,92,.02));border-color:var(--overdue);}
 .active-card:active{transform:scale(.98);}
 .active-card-top{display:flex;align-items:center;justify-content:space-between;}
 .active-card-name{font-size:15.5px;font-weight:800;}
@@ -142,6 +143,19 @@ main{flex:1;padding:12px 14px 100px;overflow-y:auto;}
 .task-wait .mins{font-weight:800;color:var(--text);}
 .task-wait.overdue-txt .mins{color:var(--overdue);}
 .badge-row{display:flex;gap:6px;flex-wrap:wrap;}
+
+/* TASK TIMER LOGIC — Assigned At / Due At / Working For / Time Remaining
+   banner shown on the task detail modal, and the shared red-overdue
+   treatment reused by task cards, the dashboard's Active Now cards, and
+   the staff home screen's Active Task hero. */
+.timer-banner{display:grid;grid-template-columns:repeat(2,1fr);gap:10px 14px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px 14px;margin-top:12px;}
+.timer-banner.overdue{background:var(--overdue-bg);border-color:var(--overdue);}
+.timer-item .lbl{font-size:9.5px;color:var(--text-faint);text-transform:uppercase;font-weight:700;letter-spacing:.4px;}
+.timer-item .val{font-size:14.5px;font-weight:800;margin-top:2px;}
+.timer-item .val.overdue-val{color:var(--overdue);}
+.overdue-txt{color:var(--overdue) !important;}
+.overdue-row{margin-top:0 !important;padding-top:0 !important;border-top:none !important;}
+.cfg-sla{font-size:11px;color:var(--text-faint);font-weight:600;}
 
 /* EMPLOYEE ROW (staff list) */
 .emp-row{display:flex;align-items:center;justify-content:space-between;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:11px 13px;margin-bottom:8px;cursor:pointer;}
@@ -334,6 +348,8 @@ input[type="date"].text-input,input[type="time"].text-input{color-scheme:dark;}
 /* ===================== ROLE HOME WIDGETS ===================== */
 .mytasks-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;}
 .active-hero{background:linear-gradient(180deg,rgba(224,166,63,.14),rgba(224,166,63,.03));border:1px solid var(--inprogress);border-radius:16px;padding:18px;margin-top:14px;}
+.active-hero.overdue{background:linear-gradient(180deg,rgba(255,92,92,.16),rgba(255,92,92,.03));border-color:var(--overdue);}
+.active-hero.overdue .lbl{color:var(--overdue);}
 .active-hero .lbl{font-size:11px;font-weight:800;color:var(--inprogress);letter-spacing:.6px;text-transform:uppercase;display:flex;align-items:center;}
 .active-hero .room{font-size:22px;font-weight:800;color:var(--accent);margin-top:10px;}
 .active-hero .job{font-size:16px;font-weight:700;margin-top:2px;}

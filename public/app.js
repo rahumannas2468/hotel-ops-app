@@ -162,16 +162,47 @@ function availabilityBadge(av){
   return '<span class="badge badge-offduty">OFF DUTY</span>';
 }
 function activeNowList(){
-  return State.tasks.filter(t => t.status==='IN_PROGRESS' && t.assignedId).slice().sort((a,b)=>a.startedAt-b.startedAt);
+  return State.tasks.filter(t => (t.status==='IN_PROGRESS' || t.status==='ACCEPTED') && t.assignedId)
+    .slice().sort((a,b)=>(a.assignedAt||a.startedAt||0)-(b.assignedAt||b.startedAt||0));
 }
 
 /* =========================================================
    TASK HELPERS
 ========================================================= */
+// Task Timer Logic (2026-09): the working timer starts the moment an
+// employee is assigned (t.assignedAt), and a task is OVERDUE once "now"
+// passes t.dueAt (assignedAt + that Task Type's Expected Completion Time,
+// snapshotted at assignment time — see server.js). Historical tasks from
+// before this feature have no assignedAt/dueAt and fall back to the old
+// creation-time + priority SLA_MIN calculation so they still display
+// sensibly instead of silently becoming "never overdue".
 function isTaskOverdue(t){
   if(t.status==='COMPLETED') return false;
+  if(t.dueAt) return State.now > t.dueAt;
   const sla = SLA_MIN[t.priority] || SLA_MIN.Normal;
   return elapsedMin(t.createdAt) > sla;
+}
+// Returns the live timer figures used across the dashboard/task cards/task
+// detail modal: how long it's been worked on, and either minutes remaining
+// or minutes overdue (never both).
+function taskTimerInfo(t){
+  const assignedAt = t.assignedAt || t.startedAt || null; // legacy fallback
+  const dueAt = t.dueAt || null;
+  const endPoint = t.completedAt || State.now;
+  const workingMin = assignedAt ? elapsedMin(assignedAt, endPoint) : null;
+  let remainingMin = null, overdueByMin = null;
+  if(dueAt && t.status!=='COMPLETED'){
+    // Classify by the raw ms difference (not a rounded minute count) so a
+    // task that is overdue by only a few seconds is never mis-rounded into
+    // "0 min remaining" — it must always agree with isTaskOverdue(), which
+    // flips the instant now() passes dueAt. Once overdue, floor to whole
+    // minutes but never show less than 1 (matches isTaskOverdue()'s stated
+    // example: overdue by any amount reads as "OVERDUE BY 1 min" at minimum).
+    const diffMs = dueAt - State.now;
+    if(diffMs > 0) remainingMin = Math.ceil(diffMs/60000);
+    else overdueByMin = Math.max(1, Math.round(Math.abs(diffMs)/60000));
+  }
+  return { assignedAt, dueAt, workingMin, remainingMin, overdueByMin };
 }
 function taskWaitingMin(t){
   if(t.status==='COMPLETED') return elapsedMin(t.createdAt, t.completedAt);
@@ -179,9 +210,11 @@ function taskWaitingMin(t){
 }
 function responseTimeMin(t){ return t.acceptedAt ? elapsedMin(t.createdAt, t.acceptedAt) : null; }
 function resolutionTimeMin(t){ return t.completedAt ? elapsedMin(t.createdAt, t.completedAt) : null; }
+// No more START WORK step — assignment itself starts the timer, so there
+// is only an ACCEPT (assign-to-me) action and a COMPLETE action now.
 function friendlyActionLabels(t){
-  if(DELIVERY_TYPES.includes(t.type)) return {accept:'ACCEPT', start:'PICKED UP', complete:'DELIVERED'};
-  return {accept:'ACCEPT TASK', start:'START WORK', complete:'COMPLETE TASK'};
+  if(DELIVERY_TYPES.includes(t.type)) return {accept:'ACCEPT', complete:'DELIVERED'};
+  return {accept:'ACCEPT TASK', complete:'COMPLETE TASK'};
 }
 function todayTasks(){ return State.tasks.filter(t => isTodayMs(t.createdAt)); }
 function computeDashStats(){
@@ -250,10 +283,14 @@ function statusBadge(t){
 function taskCardHtml(t){
   const overdue = isTaskOverdue(t);
   const wait = taskWaitingMin(t);
+  const info = taskTimerInfo(t);
   const aName = t.assignedId ? displayName(t.assignedId) : null;
   const cls = ['task-card'];
   if(t.priority==='Urgent') cls.push('urgent');
   if(overdue) cls.push('overdue');
+  const rightBlock = (overdue && info.overdueByMin!==null)
+    ? '<div class="task-wait overdue-txt">OVERDUE BY<br><span class="mins">'+info.overdueByMin+' min</span></div>'
+    : '<div class="task-wait">'+(t.status==='COMPLETED'?'Took':'Waiting')+'<br><span class="mins">'+fmtDuration(wait)+'</span></div>';
   return '<div class="'+cls.join(' ')+'" onclick="App.openTaskDetail('+t.id+')">'
     +'<div class="task-card-top">'
       +'<div><div class="task-room-lbl">ROOM</div><div class="task-room">'+t.room+'</div></div>'
@@ -266,7 +303,7 @@ function taskCardHtml(t){
     +'<div class="task-meta-row"><span class="task-dept">'+t.dept+'</span><span class="task-dept">'+getFloor(t.room)+'</span></div>'
     +'<div class="task-bottom">'
       +'<div class="task-assigned">'+(aName? 'Assigned: <b>'+aName+'</b>' : '<i>Unassigned</i>')+'</div>'
-      +'<div class="task-wait'+(overdue?' overdue-txt':'')+'">'+(t.status==='COMPLETED'?'Took':'Waiting')+'<br><span class="mins">'+fmtDuration(wait)+'</span></div>'
+      +rightBlock
     +'</div>'
   +'</div>';
 }
@@ -294,17 +331,21 @@ function empRowHtml(e){
 function activeNowCardHtml(t){
   const aName = displayName(t.assignedId);
   const aDept = (staffById(t.assignedId)||{}).dept || t.dept;
-  const mins = elapsedMin(t.startedAt);
-  return '<div class="active-card" onclick="App.openTaskDetail('+t.id+')">'
+  const info = taskTimerInfo(t);
+  const overdue = info.overdueByMin!==null;
+  return '<div class="active-card'+(overdue?' overdue':'')+'" onclick="App.openTaskDetail('+t.id+')">'
     +'<div class="active-card-top">'
       +'<div><div class="active-card-name"><span class="live-dot"></span>'+aName+'</div><div class="active-card-dept">'+aDept+'</div></div>'
-      +'<span class="badge badge-inprogress">IN PROGRESS</span>'
+      +(overdue ? '<span class="badge badge-overdue">OVERDUE</span>' : '<span class="badge badge-inprogress">IN PROGRESS</span>')
     +'</div>'
     +'<div class="active-card-job"><span class="room-tag">Room '+t.room+'</span> — '+t.type+'</div>'
     +'<div class="active-card-bottom">'
-      +'<div class="active-card-started">Started: '+fmtClock(new Date(t.startedAt))+'</div>'
-      +'<div class="active-card-duration"><div class="lbl">Working For</div><div class="val">'+fmtDuration(mins)+'</div></div>'
+      +'<div class="active-card-started">Assigned: '+(info.assignedAt?fmtClock(new Date(info.assignedAt)):'—')+'</div>'
+      +'<div class="active-card-duration"><div class="lbl">Working For</div><div class="val">'+fmtDuration(info.workingMin||0)+'</div></div>'
     +'</div>'
+    +(overdue
+      ? '<div class="active-card-bottom overdue-row"><div class="active-card-started overdue-txt">OVERDUE BY: '+info.overdueByMin+' min</div></div>'
+      : (info.remainingMin!==null ? '<div class="active-card-bottom overdue-row"><div class="active-card-started">Time Remaining: '+info.remainingMin+' min</div></div>' : ''))
   +'</div>';
 }
 function renderActiveNowSection(){
@@ -453,6 +494,21 @@ function renderTaskDetailBody(id){
     +(overdue && t.status!=='COMPLETED' ? '<span class="badge badge-overdue">OVERDUE</span>' : statusBadge(t))
   +'</div></div>';
 
+  // Task Timer Logic: while a task is assigned and not yet completed, show
+  // the live Working For / Time Remaining (or red OVERDUE BY) banner.
+  if(t.status!=='COMPLETED' && t.assignedId){
+    const info = taskTimerInfo(t);
+    const isOverdue = info.overdueByMin!==null;
+    html += '<div class="timer-banner'+(isOverdue?' overdue':'')+'">';
+    html += '<div class="timer-item"><div class="lbl">Assigned At</div><div class="val">'+(info.assignedAt?fmtClock(new Date(info.assignedAt)):'—')+'</div></div>';
+    html += '<div class="timer-item"><div class="lbl">Due At</div><div class="val">'+(info.dueAt?fmtClock(new Date(info.dueAt)):'—')+'</div></div>';
+    html += '<div class="timer-item"><div class="lbl">Working For</div><div class="val">'+(info.workingMin!==null?fmtDuration(info.workingMin):'—')+'</div></div>';
+    html += isOverdue
+      ? '<div class="timer-item"><div class="lbl">Overdue By</div><div class="val overdue-val">'+info.overdueByMin+' min</div></div>'
+      : '<div class="timer-item"><div class="lbl">Time Remaining</div><div class="val">'+(info.remainingMin!==null?info.remainingMin+' min':'—')+'</div></div>';
+    html += '</div>';
+  }
+
   html += '<div style="font-size:16px;font-weight:800;margin-top:12px;">'+t.type+'</div>';
   html += '<div class="task-meta-row"><span class="task-dept">'+t.dept+'</span></div>';
 
@@ -469,9 +525,9 @@ function renderTaskDetailBody(id){
   html += '<div class="audit-grid">';
   html += auditItem('Created', fmtClock(new Date(t.createdAt)));
   html += auditItem('Created By', creatorName || t.createdBy);
-  html += auditItem('Accepted', t.acceptedAt? fmtClock(new Date(t.acceptedAt)) : 'Pending', !t.acceptedAt);
-  html += auditItem('Accepted By', t.acceptedBy? displayName(t.acceptedBy) : '—', !t.acceptedBy);
-  html += auditItem('Work Started', t.startedAt? fmtClock(new Date(t.startedAt)) : 'Pending', !t.startedAt);
+  html += auditItem('Assigned At', t.assignedAt? fmtClock(new Date(t.assignedAt)) : (t.assignedId?'Legacy task (no timestamp)':'Not yet assigned'), !t.assignedAt);
+  html += auditItem('Expected Completion Time', t.slaMinSnapshot? (t.slaMinSnapshot+' min') : '—', !t.slaMinSnapshot);
+  html += auditItem('Due At', t.dueAt? fmtClock(new Date(t.dueAt)) : '—', !t.dueAt);
   html += auditItem('Completed', t.completedAt? fmtClock(new Date(t.completedAt)) : 'Pending', !t.completedAt);
   html += auditItem('Completed By', t.completedBy? displayName(t.completedBy) : '—', !t.completedBy);
   html += auditItem('Waiting / Took', fmtDuration(taskWaitingMin(t)));
@@ -492,12 +548,15 @@ function renderTaskDetailBody(id){
     if(t.photo){ html += '<img class="photo-preview" src="'+t.photo+'">'; }
   }
 
+  // Task Timer Logic: no more separate START WORK step — accepting an
+  // unassigned (NEW) task assigns it AND starts its timer in one action,
+  // going straight to IN_PROGRESS. ACCEPTED is only ever seen on legacy
+  // rows created before this change, and is treated the same as
+  // IN_PROGRESS for completing here.
   const canAct = isAdmin() || (State.me && State.me.dept === t.dept);
   if(canAct && t.status==='NEW'){
     html += '<button class="btn btn-accept" onclick="App.acceptTask('+t.id+')">'+labels.accept+'</button>';
-  } else if(canAct && t.status==='ACCEPTED' && (t.assignedId===State.me.id || isAdmin())){
-    html += '<button class="btn btn-start" onclick="App.startTask('+t.id+')">'+labels.start+'</button>';
-  } else if(canAct && t.status==='IN_PROGRESS' && (t.assignedId===State.me.id || isAdmin())){
+  } else if(canAct && (t.status==='IN_PROGRESS' || t.status==='ACCEPTED') && (t.assignedId===State.me.id || isAdmin())){
     if(t.type==='Checkout Check'){
       html += '<button class="btn btn-complete" onclick="App.openChecklist('+t.id+')">RUN CHECKOUT CHECKLIST</button>';
     } else {
@@ -1265,6 +1324,8 @@ function renderAdminTaskTypesSection(){
   html += '<input class="text-input" placeholder="e.g. Extra Towels" value="'+escapeHtml((f&&f.name)||'')+'" oninput="App.ttSetForm(\'name\',this.value)">';
   html += '<div class="field-label">Category</div>';
   html += '<div class="chip-row">'+TASK_CATEGORIES.map(c=>'<button class="chip'+((f&&f.category===c)?' selected':'')+'" onclick="App.ttSetForm(\'category\',\''+c+'\')">'+c+'</button>').join('')+'</div>';
+  html += '<div class="field-label">Expected Completion Time (minutes)</div>';
+  html += '<input class="text-input" id="ttSlaMinInput" type="number" min="1" step="1" placeholder="e.g. 20" value="'+escapeHtml((f&&f.slaMin!=null)?String(f.slaMin):'')+'" oninput="App.ttSetForm(\'slaMin\',this.value)">';
   html += '<button class="btn btn-primary btn-sm" style="margin-top:10px;" onclick="App.ttSubmit()">'+(AdminConfigState.ttEditId?'SAVE CHANGES':'+ ADD TASK TYPE')+'</button>';
   if(AdminConfigState.ttEditId){ html += ' <button class="btn btn-outline btn-sm" style="margin-top:10px;" onclick="App.ttCancelEdit()">Cancel</button>'; }
   html += '</div>';
@@ -1286,7 +1347,7 @@ function renderAdminTaskTypesSection(){
           +'<button class="cfg-arrow" '+(idx===0?'disabled':'')+' onclick="App.ttMove('+globalIdx+',-1)">▲</button>'
           +'<button class="cfg-arrow" '+(idx===list.length-1?'disabled':'')+' onclick="App.ttMove('+globalIdx+',1)">▼</button>'
         +'</div>'
-        +'<div class="cfg-name'+(t.enabled?'':' disabled')+'">'+escapeHtml(t.name)+'</div>'
+        +'<div class="cfg-name'+(t.enabled?'':' disabled')+'">'+escapeHtml(t.name)+' <span class="cfg-sla">— '+t.slaMin+' min</span></div>'
         +'<button class="um-actionbtn" onclick="App.ttStartEdit('+t.id+')">Edit</button>'
         +(t.enabled
           ? '<button class="um-actionbtn danger" onclick="App.ttSetEnabled('+t.id+',false)">Disable</button>'
@@ -1476,14 +1537,18 @@ function renderHomeStaff(){
   +'</div>';
 
   if(myActive){
-    const mins = elapsedMin(myActive.startedAt);
+    const info = taskTimerInfo(myActive);
+    const overdue = info.overdueByMin!==null;
     const labels = friendlyActionLabels(myActive);
-    html += '<div class="active-hero" onclick="App.openTaskDetail('+myActive.id+')">'
-      +'<div class="lbl"><span class="live-dot"></span>ACTIVE NOW</div>'
+    html += '<div class="active-hero'+(overdue?' overdue':'')+'" onclick="App.openTaskDetail('+myActive.id+')">'
+      +'<div class="lbl"><span class="live-dot"></span>'+(overdue?'OVERDUE':'ACTIVE NOW')+'</div>'
       +'<div class="room">Room '+myActive.room+'</div>'
       +'<div class="job">'+myActive.type+'</div>'
-      +'<div class="meta-row"><div class="started">Started: '+fmtClock(new Date(myActive.startedAt))+'</div>'
-      +'<div class="working"><div class="lbl2">Working For</div><div class="val">'+fmtDuration(mins)+'</div></div></div>'
+      +'<div class="meta-row"><div class="started">Assigned: '+(info.assignedAt?fmtClock(new Date(info.assignedAt)):'—')+'</div>'
+      +'<div class="working"><div class="lbl2">Working For</div><div class="val">'+fmtDuration(info.workingMin||0)+'</div></div></div>'
+      +(overdue
+        ? '<div class="meta-row"><div class="started overdue-txt">OVERDUE BY: '+info.overdueByMin+' min</div></div>'
+        : (info.remainingMin!==null ? '<div class="meta-row"><div class="started">Time Remaining: '+info.remainingMin+' min</div></div>' : ''))
     +'</div>';
     if(myActive.type==='Checkout Check'){
       html += '<button class="btn btn-complete" onclick="event.stopPropagation();App.openChecklist('+myActive.id+')">RUN CHECKOUT CHECKLIST</button>';
@@ -1885,18 +1950,12 @@ const App = {
 
   // ---- TASK DETAIL / WORKFLOW ----
   openTaskDetail(id){ showModal('Task Details', renderTaskDetailBody(id)); },
+  // Assigns the task to me (if unassigned) and starts its working timer
+  // immediately — there is no separate START WORK step anymore.
   async acceptTask(id){
     try{
       await api('POST','/api/tasks/'+id+'/accept');
-      showToast('Task accepted');
-      await refreshData();
-      refreshModalBody(renderTaskDetailBody(id));
-    }catch(e){ showToast(e.message); }
-  },
-  async startTask(id){
-    try{
-      await api('POST','/api/tasks/'+id+'/start');
-      showToast('Work started');
+      showToast('Task assigned — timer started');
       await refreshData();
       refreshModalBody(renderTaskDetailBody(id));
     }catch(e){ showToast(e.message); }
@@ -2158,27 +2217,34 @@ const App = {
     if(State.activeTab==='admin') renderAdminScreen();
   },
   ttSetForm(key,val){
-    if(!AdminConfigState.ttForm) AdminConfigState.ttForm = {name:'',category:''};
+    if(!AdminConfigState.ttForm) AdminConfigState.ttForm = {name:'',category:'',slaMin:30};
     AdminConfigState.ttForm[key] = val;
+    // Re-rendering the whole screen on every keystroke would steal focus
+    // from the SLA-minutes number input, so patch it in place instead
+    // (same treatment the name input doesn't need since it isn't touched
+    // here) — only re-render when something other than typing changed.
+    if(key==='slaMin') return;
     renderAdminScreen();
   },
   ttStartEdit(id){
     const t = AdminConfigState.taskTypes.find(x=>x.id===id);
     if(!t) return;
     AdminConfigState.ttEditId = id;
-    AdminConfigState.ttForm = { name:t.name, category:t.category };
+    AdminConfigState.ttForm = { name:t.name, category:t.category, slaMin:t.slaMin };
     renderAdminScreen();
   },
   ttCancelEdit(){ AdminConfigState.ttEditId=null; AdminConfigState.ttForm=null; renderAdminScreen(); },
   async ttSubmit(){
     const f = AdminConfigState.ttForm;
     if(!f || !f.name || !f.name.trim() || !f.category){ showToast('Enter a name and pick a category'); return; }
+    const slaMin = Number(f.slaMin);
+    if(!slaMin || slaMin<=0){ showToast('Enter a valid Expected Completion Time (minutes)'); return; }
     try{
       if(AdminConfigState.ttEditId){
-        await api('PATCH','/api/admin/task-types/'+AdminConfigState.ttEditId, { name:f.name.trim(), category:f.category });
+        await api('PATCH','/api/admin/task-types/'+AdminConfigState.ttEditId, { name:f.name.trim(), category:f.category, slaMin });
         showToast('Task type updated');
       } else {
-        await api('POST','/api/admin/task-types', { name:f.name.trim(), category:f.category });
+        await api('POST','/api/admin/task-types', { name:f.name.trim(), category:f.category, slaMin });
         showToast('Task type added');
       }
       AdminConfigState.ttEditId = null; AdminConfigState.ttForm = null;
