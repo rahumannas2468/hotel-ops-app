@@ -1,0 +1,59 @@
+name: Promote to Production (Play Store + App Store)
+
+# Manual-only. Never triggered by a push. Promotes an already-uploaded
+# Internal Testing (Android) / TestFlight (iOS) build to the public
+# store. Gated by the `production-release` GitHub Environment, which
+# must be configured (one-time, in repo Settings -> Environments) with
+# "Required reviewers" set to the app owner's GitHub account — the run
+# pauses at "Waiting for review" until that person approves it here.
+#
+# IMPORTANT: this environment-approval gate is OUR OWN internal control
+# on whether we even attempt a production submission. It does not
+# replace, shortcut, or bypass Apple's App Review or Google's Play
+# publishing review — both still run in full after this workflow submits,
+# exactly as they would for any developer. See
+# /root/.claude/plans/snappy-painting-fern.md, section 3.7.
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Which store to promote'
+        type: choice
+        options: [android, ios, both]
+        default: both
+      build_number:
+        description: 'The build number (github.run_number from the mobile-release run) to promote. Must already be live in Internal Testing / TestFlight.'
+        required: true
+        type: string
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    environment: production-release   # <- the required-reviewer approval gate
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Fastlane
+        run: gem install fastlane --no-document
+
+      - name: Promote Android build to Play Store production track
+        if: ${{ inputs.platform == 'android' || inputs.platform == 'both' }}
+        working-directory: mobile
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: fastlane android promote_to_production
+
+      - name: Submit iOS build for App Store Review
+        if: ${{ inputs.platform == 'ios' || inputs.platform == 'both' }}
+        working-directory: mobile
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: fastlane ios submit_for_review
+        # This step submits to Apple's own App Review queue — it does
+        # NOT itself release the app. Apple's human/automated review is
+        # a separate, mandatory step that this workflow never bypasses.

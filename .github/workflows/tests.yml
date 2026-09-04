@@ -1,0 +1,48 @@
+name: Tests
+
+# Regression safety net — runs on every push, regardless of what changed.
+# This is deliberately separate from mobile-release.yml: an ordinary
+# content/business-logic change (shared-data.js, server.js, public/**)
+# should be verified here and then ship via Railway's own existing
+# auto-deploy — it must NOT trigger a mobile build. See mobile-release.yml
+# and /root/.claude/plans/snappy-painting-fern.md for the full rationale.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call: {}   # reusable so mobile-release.yml can depend on the same job
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          # No `cache: npm` — the app has no package-lock.json (zero
+          # runtime dependencies today), so there's no lockfile to key a
+          # cache off of.
+
+      - name: Install app dependencies
+        run: npm install
+
+      # Playwright is deliberately NOT listed in the app's own
+      # package.json — this repo's root package.json is also what
+      # Railway's production build installs from, and a devDependency
+      # there could pull Playwright (and its ~300MB browser download)
+      # into every production deploy. Install it here, test-only,
+      # instead. See tests/README.md.
+      - name: Install Playwright (test-only, not a project dependency)
+        run: npm install --no-save playwright@1.56.0
+
+      - name: Install Playwright's Chromium browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run automated regression suite
+        run: node tests/run-all.js
+        env:
+          PORT: 8080

@@ -1,0 +1,215 @@
+name: Mobile Release (Android + iOS)
+
+# Triggers ONLY on changes under mobile/ — the native wrapper. Ordinary
+# content/config/business-logic changes (shared-data.js, server.js,
+# public/**) never touch this file, so they never trigger a mobile
+# build; they ship instantly via Railway's existing auto-deploy instead.
+# See mobile/README.md and /root/.claude/plans/snappy-painting-fern.md.
+#
+# Flow: tests -> version/build-number -> build+sign (Android & iOS in
+# parallel) -> deploy automatically to Internal Testing / TestFlight
+# Internal group. Promotion to public Production is a SEPARATE,
+# manually-triggered workflow (promote-production.yml) gated by a
+# required-reviewer GitHub Environment — this workflow never publishes
+# to Production on its own.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile-release.yml'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run — build and sign for real, but only log what would be uploaded instead of actually deploying to Internal/Beta (use before real Apple/Google accounts exist, or to validate the pipeline structurally).'
+        type: boolean
+        default: true
+
+concurrency:
+  group: mobile-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/tests.yml
+
+  determine-build-context:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      marketingVersion: ${{ steps.ver.outputs.marketingVersion }}
+      buildNumber: ${{ github.run_number }}
+      dryRun: ${{ steps.ver.outputs.dryRun }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          echo "marketingVersion=$(tr -d '[:space:]' < mobile/VERSION)" >> "$GITHUB_OUTPUT"
+          # workflow_dispatch lets a human choose dry_run explicitly; an
+          # ordinary push-triggered run always does a REAL build+deploy
+          # (dry_run only makes sense for structural validation runs).
+          echo "dryRun=${{ github.event.inputs.dry_run || 'false' }}" >> "$GITHUB_OUTPUT"
+
+  android-build:
+    needs: [test, determine-build-context]
+    runs-on: ubuntu-latest
+    env:
+      MARKETING_VERSION: ${{ needs.determine-build-context.outputs.marketingVersion }}
+      BUILD_NUMBER: ${{ needs.determine-build-context.outputs.buildNumber }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm install
+
+      - name: Generate Android native project (idempotent)
+        working-directory: mobile
+        run: |
+          if [ ! -d android ]; then npx cap add android; fi
+          npx cap sync android
+
+      - name: Decode signing keystore
+        working-directory: mobile
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/release.keystore
+
+      - name: Build signed release .aab
+        working-directory: mobile/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew bundleRelease \
+            -PversionName="$MARKETING_VERSION" \
+            -PversionCode="$BUILD_NUMBER" \
+            -Pandroid.injected.signing.store.file=release.keystore \
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+
+      - name: Remove decoded keystore from the runner
+        if: always()
+        working-directory: mobile
+        run: rm -f android/release.keystore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release-aab
+          path: mobile/android/app/build/outputs/bundle/release/*.aab
+          retention-days: 14
+
+  ios-build:
+    needs: [test, determine-build-context]
+    runs-on: macos-latest
+    env:
+      MARKETING_VERSION: ${{ needs.determine-build-context.outputs.marketingVersion }}
+      BUILD_NUMBER: ${{ needs.determine-build-context.outputs.buildNumber }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm install
+
+      - name: Generate iOS native project (idempotent)
+        working-directory: mobile
+        run: |
+          if [ ! -d ios ]; then npx cap add ios; fi
+          npx cap sync ios
+
+      - name: Set marketing version + build number
+        working-directory: mobile/ios/App
+        run: |
+          agvtool new-marketing-version "$MARKETING_VERSION"
+          agvtool new-version -all "$BUILD_NUMBER"
+
+      - name: Install Fastlane
+        run: gem install fastlane --no-document
+
+      - name: Build + sign with App Store Connect API key (Fastlane automatic signing)
+        working-directory: mobile
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
+        run: |
+          # mobile/fastlane/Fastfile (shared across platforms, kept
+          # outside android/ and ios/ so `cap add` never overwrites it)
+          # wires these env vars into app_store_connect_api_key +
+          # automatic signing, then runs `gym` to archive and export a
+          # signed .ipa. See mobile/README.md.
+          fastlane ios build_release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-release-ipa
+          path: mobile/ios/App/build/*.ipa
+          retention-days: 14
+
+  deploy-android-internal:
+    needs: [android-build, determine-build-context]
+    runs-on: ubuntu-latest
+    if: needs.determine-build-context.outputs.dryRun != 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release-aab
+          path: mobile/android/app/build/outputs/bundle/release
+      - name: Install Fastlane
+        run: gem install fastlane --no-document
+      - name: Upload to Play Console — Internal Testing track
+        working-directory: mobile
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: fastlane android deploy_internal
+
+  deploy-android-internal-dry-run:
+    needs: [android-build, determine-build-context]
+    runs-on: ubuntu-latest
+    if: needs.determine-build-context.outputs.dryRun == 'true'
+    steps:
+      - run: echo "DRY RUN — would upload the signed .aab to Play Console Internal Testing here. No real upload performed."
+
+  deploy-ios-testflight:
+    needs: [ios-build, determine-build-context]
+    runs-on: macos-latest
+    if: needs.determine-build-context.outputs.dryRun != 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-release-ipa
+          path: mobile/ios/App/build
+      - name: Install Fastlane
+        run: gem install fastlane --no-document
+      - name: Upload to TestFlight — Internal group
+        working-directory: mobile
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
+        run: fastlane ios deploy_testflight
+
+  deploy-ios-testflight-dry-run:
+    needs: [ios-build, determine-build-context]
+    runs-on: ubuntu-latest
+    if: needs.determine-build-context.outputs.dryRun == 'true'
+    steps:
+      - run: echo "DRY RUN — would upload the signed .ipa to TestFlight (Internal group) here. No real upload performed."
