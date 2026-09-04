@@ -1,0 +1,23 @@
+# Shared Fastlane Appfile for both platforms. Kept under mobile/fastlane/
+# (NOT inside mobile/android/ or mobile/ios/) so it survives `npx cap add
+# android` / `npx cap add ios` regenerating those directories fresh in CI.
+#
+# Run Fastlane from the `mobile/` directory (all workflow steps do this
+# via `working-directory: mobile`) so it finds this fastlane/ folder.
+
+# Must match capacitor.config.ts's `appId` exactly — this is the Android
+# package name / iOS bundle ID reserved in Play Console / App Store
+# Connect during Phase 0. Update in both places together if it ever
+# changes (before the first store release only — it cannot change after).
+package_name('com.nashotelops.app')       # Android
+app_identifier('com.nashotelops.app')     # iOS
+
+# iOS: App Store Connect API key auth (no Apple ID/password, no 2FA
+# prompts in CI) — every value comes from a GitHub secret, never
+# committed. See mobile/README.md and the Secrets Inventory in
+# /root/.claude/plans/snappy-painting-fern.md.
+apple_info = {
+  key_id: ENV['APP_STORE_CONNECT_API_KEY_ID'],
+  issuer_id: ENV['APP_STORE_CONNECT_API_ISSUER_ID'],
+  key_content: ENV['APP_STORE_CONNECT_API_KEY_CONTENT'],
+}
