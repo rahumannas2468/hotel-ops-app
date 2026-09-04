@@ -30,12 +30,13 @@ async function api(method, path, body){
 /* =========================================================
    REFERENCE DATA (fetched from /api/constants once)
 ========================================================= */
-let FLOORS = [], DEPARTMENTS = [], TASK_TYPES = [], DELIVERY_TYPES = [];
+let FLOORS = [], DEPARTMENTS = [], TASK_TYPES = [], DELIVERY_TYPES = [], TASK_CATEGORIES = [];
 let DAY_NAMES = [], DAY_NAMES_FULL = [], ROLES = [], SLA_MIN = { Urgent:15, Normal:30 };
 
 async function loadConstants(){
   const c = await api('GET', '/api/constants');
   FLOORS = c.floors; DEPARTMENTS = c.departments; TASK_TYPES = c.taskTypes; DELIVERY_TYPES = c.deliveryTypes;
+  TASK_CATEGORIES = c.taskCategories || ['Reception','Housekeeping','Maintenance','Coffee Shop'];
   DAY_NAMES = c.dayNames; DAY_NAMES_FULL = c.dayNamesFull; ROLES = c.roles; SLA_MIN = c.slaMin;
 }
 
@@ -56,7 +57,7 @@ const State = {
 
 function isAdmin(){ return !!(State.me && State.me.role === 'Owner / Admin'); }
 function isReception(){ return !!(State.me && State.me.dept === 'Reception'); }
-function isOpsStaff(){ return !!(State.me && (State.me.dept === 'Housekeeping' || State.me.dept === 'Maintenance')); }
+function isOpsStaff(){ return !!(State.me && (State.me.dept === 'Housekeeping' || State.me.dept === 'Maintenance' || State.me.dept === 'Coffee Shop')); }
 function canCreateTasks(){ return isAdmin() || isReception(); }
 function staffById(id){ return State.staff.find(e => e.id === id); }
 function displayName(id){ if(!id) return null; const e = staffById(id); return escapeHtml(e ? e.name : id); }
@@ -328,7 +329,7 @@ function showToast(msg){
    NEW TASK MODAL
 ========================================================= */
 let NewTaskDraft = null;
-function freshDraft(){ return {floorTab:(FLOORS[0]||{}).id, room:null, type:null, dept:null, priority:'Normal', description:'', assignedId:null}; }
+function freshDraft(){ return {floorTab:(FLOORS[0]||{}).id, room:null, category:null, type:null, dept:null, priority:'Normal', description:'', assignedId:null}; }
 
 function renderNewTaskBody(){
   const d = NewTaskDraft;
@@ -347,19 +348,27 @@ function renderNewTaskBody(){
   html += '</div>';
   if(d.room){ html += '<div class="chosen-room">Room '+d.room+' <span class="fl">— '+getFloor(d.room)+'</span></div>'; }
 
-  html += '<div class="field-label">2. Task Type</div>';
-  html += '<div class="type-grid">';
-  TASK_TYPES.forEach(tt=>{
-    html += '<button class="type-btn'+(d.type===tt.name?' selected':'')+'" onclick="App.selectDraftType(\''+tt.name.replace(/'/g,"\\'")+'\')">'+tt.name+'</button>';
+  // Step 2: pick one of the 4 main categories first — this fixes the
+  // task's department in the same click, so there is no separate manual
+  // Department step anymore. Step 3 (Task Type) only lists types that
+  // belong to whichever category was picked here.
+  html += '<div class="field-label">2. Type of Task</div>';
+  html += '<div class="chip-row">';
+  TASK_CATEGORIES.forEach(cat=>{
+    html += '<button class="chip'+(d.category===cat?' selected':'')+'" onclick="App.selectDraftCategory(\''+cat+'\')">'+cat.toUpperCase()+'</button>';
   });
   html += '</div>';
 
-  html += '<div class="field-label">3. Department</div>';
-  html += '<div class="chip-row">';
-  DEPARTMENTS.filter(dp=>dp!=='Accounts'&&dp!=='Management').forEach(dp=>{
-    html += '<button class="chip'+(d.dept===dp?' selected':'')+'" onclick="App.selectDraftDept(\''+dp+'\')">'+dp+'</button>';
-  });
-  html += '</div>';
+  html += '<div class="field-label">3. Task Type</div>';
+  if(!d.category){
+    html += '<div style="font-size:12px;color:var(--text-faint);">Select a category above to see its task types.</div>';
+  } else {
+    html += '<div class="type-grid">';
+    TASK_TYPES.filter(tt=>tt.dept===d.category).forEach(tt=>{
+      html += '<button class="type-btn'+(d.type===tt.name?' selected':'')+'" onclick="App.selectDraftType(\''+tt.name.replace(/'/g,"\\'")+'\')">'+tt.name+'</button>';
+    });
+    html += '</div>';
+  }
 
   html += '<div class="field-label">4. Priority</div>';
   html += '<div class="chip-row">';
@@ -372,7 +381,7 @@ function renderNewTaskBody(){
 
   html += '<div class="field-label">6. Assign Employee <span style="opacity:.6;font-weight:600;">(optional)</span></div>';
   if(!d.dept){
-    html += '<div style="font-size:12px;color:var(--text-faint);">Select a department to see available staff.</div>';
+    html += '<div style="font-size:12px;color:var(--text-faint);">Select a category to see available staff.</div>';
   } else {
     const list = State.staff.filter(e=>e.dept===d.dept && e.status==='ACTIVE').slice().sort((a,b)=>{
       const ao = dutyStatus(a).status==='ON DUTY'?0:1, bo = dutyStatus(b).status==='ON DUTY'?0:1;
@@ -608,7 +617,7 @@ function renderRoomActivityBody(room){
 ========================================================= */
 function renderStaffScreen(){
   let html = '<div class="section-title" style="margin-top:4px;">Staff Directory</div>';
-  const order = ['Reception','Housekeeping','Maintenance','Accounts','Management'];
+  const order = ['Reception','Housekeeping','Maintenance','Coffee Shop','Accounts','Management'];
   order.forEach(dept=>{
     const list = State.staff.filter(e=>e.dept===dept);
     if(!list.length) return;
@@ -678,14 +687,14 @@ function renderTasksScreen(){
 function renderShiftsScreen(){
   let html = '<div class="section-title" style="margin-top:4px;">Shifts</div>';
   html += '<div class="filter-scroll">';
-  ['ALL','Reception','Housekeeping','Maintenance'].forEach(d=>{
+  ['ALL','Reception','Housekeeping','Maintenance','Coffee Shop'].forEach(d=>{
     html += '<button class="filter-chip'+(State.shiftDeptFilter===d?' active':'')+'" onclick="App.setShiftDeptFilter(\''+d+'\')">'+(d==='ALL'?'All':d)+'</button>';
   });
   html += '</div>';
 
   const now = new Date(State.now);
   html += '<div class="section-title">Today — '+DAY_NAMES_FULL[now.getDay()]+', '+fmtClock(now)+'</div>';
-  let depts = State.shiftDeptFilter==='ALL' ? ['Reception','Housekeeping','Maintenance'] : [State.shiftDeptFilter];
+  let depts = State.shiftDeptFilter==='ALL' ? ['Reception','Housekeeping','Maintenance','Coffee Shop'] : [State.shiftDeptFilter];
   depts.forEach(dept=>{
     const list = State.staff.filter(e=>e.dept===dept);
     if(!list.length) return;
@@ -872,7 +881,7 @@ let EditShiftDraft = null;
 function renderEditShiftBody(empId){
   const e = staffById(empId);
   const d = EditShiftDraft;
-  const restricted = (e.dept==='Housekeeping' || e.dept==='Maintenance');
+  const restricted = (e.dept==='Housekeeping' || e.dept==='Maintenance' || e.dept==='Coffee Shop');
   let html = '<div style="font-size:13px;color:var(--text-dim);margin-bottom:8px;">'+escapeHtml(e.name)+' — '+e.dept+'</div>';
   html += '<div id="shiftSaveError"></div>';
   DAY_NAMES_FULL.forEach((dn,i)=>{
@@ -933,7 +942,6 @@ function renderAccountBody(){
     html += '<input class="text-input" type="email" id="accEmailInput" placeholder="you@example.com" value="'+escapeHtml(AccountEmailDraft)+'" oninput="App.setAccountEmailDraft(this.value)">';
     html += '<div id="accEmailMsg"></div>';
     html += '<button class="btn btn-secondary" onclick="App.saveAccountEmail()">SAVE EMAIL</button>';
-    html += '<button class="btn btn-secondary" onclick="App.openUserManagement()">User Management</button>';
   }
   html += '<button class="btn btn-danger" onclick="App.logout()">LOG OUT</button>';
   return html;
@@ -949,7 +957,7 @@ function renderUMBody(){
   if(UM.view==='result') return renderUMResultBody();
 
   let html = '<button class="btn btn-primary" onclick="App.umStartAdd()">+ ADD EMPLOYEE LOGIN</button>';
-  const order = ['Management','Reception','Housekeeping','Maintenance','Accounts'];
+  const order = ['Management','Reception','Housekeeping','Maintenance','Coffee Shop','Accounts'];
   order.forEach(dept=>{
     const list = UM.users.filter(u=>u.dept===dept);
     if(!list.length) return;
@@ -1006,6 +1014,104 @@ function renderUMResultBody(){
   html += '<div class="temp-pass-box"><div class="k">Temporary Password</div><div class="v">'+UM.resultTemp+'</div><div class="hint">Valid for first login only</div></div>';
   html += '<button class="btn btn-primary" onclick="App.umBackToList()">DONE</button>';
   return html;
+}
+
+/* =========================================================
+   ADMIN MANAGEMENT (dedicated Owner/Admin tab)
+   Uses the same GET/POST/PATCH /api/users* endpoints as the older
+   Account > User Management modal above (kept in place, just no longer
+   linked to from Account) — this is a full-tab, card-based presentation
+   of the identical, already-hardened server-side logic (the server
+   derives department from role itself; whatever department a client
+   sends here is ignored).
+========================================================= */
+let AdminState = { view:'list', users:null, loading:false, error:null,
+  form:{name:'',username:'',role:'',department:''}, resultTemp:null, resultUser:null,
+  roleEditId:null, roleDraft:null };
+
+function adminRoleEditHtml(u){
+  return '<div class="um-role-edit">'
+    +'<div class="chip-row">'+ROLES.map(r=>'<button class="chip'+(AdminState.roleDraft===r?' selected':'')+'" onclick="App.adminPickRole(\''+r+'\')">'+r+'</button>').join('')+'</div>'
+    +(AdminState.roleDraft ? '<div style="font-size:11px;color:var(--text-faint);margin-top:8px;">Department will be set to <b>'+roleToDept(AdminState.roleDraft)+'</b> automatically.</div>' : '')
+    +'<button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="App.adminSaveRole(\''+u.id+'\')">Save Role</button> '
+    +'<button class="btn btn-outline btn-sm" style="margin-top:8px;" onclick="App.adminCancelRoleChange()">Cancel</button>'
+  +'</div>';
+}
+function adminCardHtml(u){
+  let html = '<div class="um-card'+(u.resetRequested?' flagged':'')+'">';
+  html += '<div class="um-top">'
+    +'<div><div class="um-name">'+escapeHtml(u.name)+'</div><div class="um-user">@'+escapeHtml(u.username)+'</div></div>'
+    +'<div class="um-status '+(u.status==='ACTIVE'?'active':'disabled')+'">'+(u.status==='ACTIVE'?'ACTIVE':'DISABLED')+'</div>'
+  +'</div>';
+  html += '<div class="um-meta">'+u.role+'<span class="sep">&middot;</span>'+(u.lastLogin ? 'Last login '+escapeHtml(new Date(u.lastLogin).toLocaleString()) : 'Never logged in')+'</div>';
+  if(u.resetRequested) html += '<div class="um-reset-badge">Reset Requested</div>';
+  html += '<div class="um-actions">'
+    +'<button class="um-actionbtn safe" onclick="App.adminResetPassword(\''+u.id+'\')">Reset Password</button>'
+    +(u.status==='ACTIVE'
+        ? (u.id!==State.me.id ? '<button class="um-actionbtn danger" onclick="App.adminDisable(\''+u.id+'\')">Disable</button>' : '')
+        : '<button class="um-actionbtn safe" onclick="App.adminEnable(\''+u.id+'\')">Enable</button>')
+    +'<button class="um-actionbtn" onclick="App.adminStartRoleChange(\''+u.id+'\')">Change Role</button>'
+  +'</div>';
+  if(AdminState.roleEditId===u.id) html += adminRoleEditHtml(u);
+  html += '</div>';
+  return html;
+}
+function renderAdminAddBody(){
+  const f = AdminState.form;
+  let html = '<div class="section-title" style="margin-top:4px;">Add Employee Login</div>';
+  html += '<div id="adminAddError"></div>';
+  html += '<div class="field-label" style="margin-top:0;">Full Name</div>';
+  html += '<input class="text-input" id="adminFormName" value="'+escapeHtml(f.name||'')+'" placeholder="e.g. Fatima Noor" oninput="App.adminSetForm(\'name\',this.value)">';
+  html += '<div class="field-label">Username</div>';
+  html += '<input class="text-input" id="adminFormUsername" value="'+escapeHtml(f.username||'')+'" placeholder="lowercase, no spaces" oninput="App.adminSetForm(\'username\',this.value)">';
+  html += '<div class="field-label">Role</div>';
+  html += '<div class="chip-row">'+ROLES.map(r=>'<button class="chip'+(f.role===r?' selected':'')+'" onclick="App.adminSetForm(\'role\',\''+r+'\')">'+r+'</button>').join('')+'</div>';
+  if(f.role){ html += '<div style="font-size:11px;color:var(--text-faint);margin-top:8px;">Department will be set to <b>'+roleToDept(f.role)+'</b> automatically.</div>'; }
+  const ready = f.name && f.name.trim() && f.username && f.username.trim() && f.role;
+  html += '<button class="btn btn-primary" '+(ready?'':'disabled')+' onclick="App.adminSubmitAdd()">CREATE LOGIN</button>';
+  html += '<button class="btn btn-outline" onclick="App.adminCancelAdd()">Cancel</button>';
+  return html;
+}
+function renderAdminResultBody(){
+  let html = '<div class="section-title" style="margin-top:4px;">Login Created</div>';
+  html += '<div style="font-size:13.5px;color:var(--text-dim);">Share this temporary password with <b>'+escapeHtml(AdminState.resultUser.name)+'</b> (@'+escapeHtml(AdminState.resultUser.username)+') directly — it will not be shown again. They must set a new password on first login.</div>';
+  html += '<div class="temp-pass-box"><div class="k">Temporary Password</div><div class="v">'+escapeHtml(AdminState.resultTemp)+'</div><div class="hint">Valid for first login only</div></div>';
+  html += '<button class="btn btn-primary" onclick="App.adminBackToList()">DONE</button>';
+  return html;
+}
+function renderAdminScreen(){
+  if(!isAdmin()){
+    document.getElementById('mainArea').innerHTML = '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Admin Management is limited to Owner/Admin.</div>';
+    return;
+  }
+  if(AdminState.view==='add'){ document.getElementById('mainArea').innerHTML = renderAdminAddBody(); return; }
+  if(AdminState.view==='result'){ document.getElementById('mainArea').innerHTML = renderAdminResultBody(); return; }
+
+  if(AdminState.users===null && !AdminState.loading){ App.loadAdminUsers(); }
+
+  let html = '<div class="section-title" style="margin-top:4px;">Admin Management</div>';
+  if(AdminState.error){ html += '<div class="banner-error">'+escapeHtml(AdminState.error)+'</div>'; }
+  if(AdminState.users===null){
+    if(AdminState.loading) html += '<div class="empty-state">Loading staff…</div>';
+    document.getElementById('mainArea').innerHTML = html;
+    return;
+  }
+
+  const resetCount = AdminState.users.filter(u=>u.resetRequested).length;
+  if(resetCount){
+    html += '<div class="admin-alert"><div class="ico">🔑</div><div class="txt"><b>'+resetCount+' password reset request'+(resetCount===1?'':'s')+'</b> pending below.</div></div>';
+  }
+  html += '<button class="admin-add-btn" onclick="App.adminStartAdd()">+ ADD EMPLOYEE LOGIN</button>';
+
+  const order = ['Management','Reception','Housekeeping','Maintenance','Coffee Shop','Accounts'];
+  order.forEach(dept=>{
+    const list = AdminState.users.filter(u=>u.dept===dept);
+    if(!list.length) return;
+    html += '<div class="duty-dept-name" style="margin-top:16px;">'+dept.toUpperCase()+'</div>';
+    list.forEach(u=> html += adminCardHtml(u));
+  });
+
+  document.getElementById('mainArea').innerHTML = html;
 }
 
 /* =========================================================
@@ -1068,7 +1174,7 @@ function renderHomeAdmin(){
   }
 
   html += '<div class="section-title">Staff Workload Today</div>';
-  ['Housekeeping','Maintenance','Reception'].forEach(dept=>{
+  ['Housekeeping','Maintenance','Coffee Shop','Reception'].forEach(dept=>{
     html += '<div class="duty-dept-name" style="margin-top:10px;">'+dept.toUpperCase()+'</div>';
     State.staff.filter(e=>e.dept===dept).forEach(e=>{
       const st = computeEmpStats(e.id,'today');
@@ -1250,11 +1356,13 @@ function renderMain(){
   document.querySelectorAll('.nav-btn').forEach(b=> b.classList.toggle('active', b.dataset.tab===State.activeTab));
   document.getElementById('fabNewTask').style.display = canCreateTasks() ? 'flex' : 'none';
   document.getElementById('navReports').style.display = isAdmin() ? 'flex' : 'none';
+  document.getElementById('navAdminBtn').style.display = isAdmin() ? 'flex' : 'none';
   if(State.activeTab==='home') renderHome();
   else if(State.activeTab==='tasks') renderTasksScreen();
   else if(State.activeTab==='staff') renderStaffScreen();
   else if(State.activeTab==='shifts') renderShiftsScreen();
   else if(State.activeTab==='reports') renderReportsScreen();
+  else if(State.activeTab==='admin') renderAdminScreen();
 }
 
 /* =========================================================
@@ -1552,8 +1660,12 @@ const App = {
   },
   setDraftFloorTab(id){ NewTaskDraft.floorTab = id; refreshModalBody(renderNewTaskBody()); },
   selectDraftRoom(r){ NewTaskDraft.room = r; refreshModalBody(renderNewTaskBody()); },
-  selectDraftType(name){ NewTaskDraft.type = name; NewTaskDraft.dept = taskTypeDept(name); refreshModalBody(renderNewTaskBody()); },
-  selectDraftDept(d){ NewTaskDraft.dept = d; NewTaskDraft.assignedId=null; refreshModalBody(renderNewTaskBody()); },
+  // Picking a category fixes the department for this task and clears
+  // whatever task type / assignment may have been chosen under a
+  // previous category, so the form can't end up with a type from one
+  // category paired with the department of another.
+  selectDraftCategory(cat){ NewTaskDraft.category = cat; NewTaskDraft.dept = cat; NewTaskDraft.type = null; NewTaskDraft.assignedId = null; refreshModalBody(renderNewTaskBody()); },
+  selectDraftType(name){ NewTaskDraft.type = name; refreshModalBody(renderNewTaskBody()); },
   selectDraftPriority(p){ NewTaskDraft.priority = p; refreshModalBody(renderNewTaskBody()); },
   setDraftDesc(v){ NewTaskDraft.description = v; },
   selectDraftEmployee(id){ NewTaskDraft.assignedId = (NewTaskDraft.assignedId===id? null : id); refreshModalBody(renderNewTaskBody()); },
@@ -1744,6 +1856,63 @@ const App = {
       UM.roleEditId=null;
       await App.umRefreshList();
       refreshModalBody(renderUMBody());
+      await refreshData();
+    }catch(e){ showToast(e.message); }
+  },
+
+  // ---- ADMIN MANAGEMENT (dedicated tab — see renderAdminScreen) ----
+  async loadAdminUsers(){
+    AdminState.loading = true; AdminState.error = null;
+    try{
+      const res = await api('GET','/api/users');
+      AdminState.users = res.users;
+    }catch(e){ AdminState.error = e.message; }
+    AdminState.loading = false;
+    if(State.activeTab==='admin') renderAdminScreen();
+  },
+  adminStartAdd(){ AdminState.view='add'; AdminState.form={name:'',username:'',role:'',department:''}; renderAdminScreen(); },
+  adminCancelAdd(){ AdminState.view='list'; renderAdminScreen(); },
+  adminSetForm(key,val){ AdminState.form[key]=val; if(key==='role'){ renderAdminScreen(); } },
+  async adminSubmitAdd(){
+    const f = AdminState.form;
+    try{
+      const res = await api('POST','/api/users', { name:f.name, username:f.username.toLowerCase(), role:f.role, department: roleToDept(f.role) });
+      AdminState.resultTemp = res.tempPassword; AdminState.resultUser = res.user; AdminState.view='result';
+      await App.loadAdminUsers();
+      renderAdminScreen();
+    }catch(e){
+      AdminState.view='add';
+      renderAdminScreen();
+      const el = document.getElementById('adminAddError'); if(el) el.innerHTML = '<div class="banner-error">'+escapeHtml(e.message)+'</div>';
+    }
+  },
+  adminBackToList(){ AdminState.view='list'; renderAdminScreen(); },
+  async adminResetPassword(id){
+    try{
+      const res = await api('POST','/api/users/'+id+'/reset-password');
+      AdminState.resultTemp = res.tempPassword; AdminState.resultUser = res.user; AdminState.view='result';
+      await App.loadAdminUsers();
+      renderAdminScreen();
+    }catch(e){ showToast(e.message); }
+  },
+  async adminDisable(id){
+    try{ await api('POST','/api/users/'+id+'/disable'); showToast('Account disabled'); await App.loadAdminUsers(); renderAdminScreen(); await refreshData(); }
+    catch(e){ showToast(e.message); }
+  },
+  async adminEnable(id){
+    try{ await api('POST','/api/users/'+id+'/enable'); showToast('Account enabled'); await App.loadAdminUsers(); renderAdminScreen(); await refreshData(); }
+    catch(e){ showToast(e.message); }
+  },
+  adminStartRoleChange(id){ AdminState.roleEditId=id; const u=AdminState.users.find(x=>x.id===id); AdminState.roleDraft=u?u.role:null; renderAdminScreen(); },
+  adminPickRole(role){ AdminState.roleDraft = role; renderAdminScreen(); },
+  adminCancelRoleChange(){ AdminState.roleEditId=null; renderAdminScreen(); },
+  async adminSaveRole(id){
+    try{
+      await api('PATCH','/api/users/'+id+'/role', {role:AdminState.roleDraft, department: roleToDept(AdminState.roleDraft)});
+      showToast('Role updated');
+      AdminState.roleEditId=null;
+      await App.loadAdminUsers();
+      renderAdminScreen();
       await refreshData();
     }catch(e){ showToast(e.message); }
   },

@@ -18,7 +18,7 @@
 <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png?v=1">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=1">
 <link rel="manifest" href="/manifest.json?v=1">
-<meta name="theme-color" content="#0f1420">
+<meta name="theme-color" content="#070C16">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="NAS Hotel Ops">
@@ -38,6 +38,12 @@
 
 <!-- MAIN APP (hidden until authenticated) -->
 <div id="appShell" class="hidden">
+  <!-- NAS Hotel building photo, fixed behind the whole app (not the login
+       screen). A separate position:fixed layer rather than a CSS
+       background-attachment:fixed on the body — the latter is unreliable on
+       mobile Safari and can jump or scroll when it shouldn't. -->
+  <div class="bg-photo" id="bgPhoto"></div>
+
   <div class="new-task-banner" id="newTaskBanner" onclick="App.dismissNewTaskBanner(true)">
     <div class="ntb-icon">🔔</div>
     <div class="ntb-body">
@@ -86,9 +92,23 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
           SHIFTS
         </button>
+        <!-- Owner/Admin only. Visibility is toggled by app.js (isAdmin()
+             check, not a CSS class) — the real access control is
+             server-side: every /api/reports* endpoint independently
+             rejects non-admins, so hiding this button is not what makes
+             the feature private. -->
         <button class="nav-btn" data-tab="reports" id="navReports" onclick="App.switchTab('reports')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M9.5 13h5M9.5 16.5h5"/></svg>
           REPORTS
+        </button>
+        <!-- Owner/Admin only. Visibility is toggled by app.js (isAdmin()
+             check, not a CSS class) — the real access control is
+             server-side: every /api/users/* endpoint independently
+             rejects non-admins, so hiding this button is not what makes
+             the feature private. -->
+        <button class="nav-btn" data-tab="admin" id="navAdminBtn" onclick="App.switchTab('admin')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/></svg>
+          ADMIN
         </button>
       </div>
     </nav>
