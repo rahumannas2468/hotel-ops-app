@@ -8,7 +8,8 @@
   },
   "scripts": {
     "start": "node server.js",
-    "backup": "node scripts/backup.js"
+    "backup": "node scripts/backup.js",
+    "test": "node tests/run-all.js"
   },
   "dependencies": {},
   "license": "UNLICENSED"
