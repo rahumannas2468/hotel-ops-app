@@ -143,14 +143,15 @@ const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/logi
     const bodyTextA6 = await pageA.textContent('#mainArea');
     log('New employee appears under MAINTENANCE with the right department', /MAINTENANCE[\s\S]*?Test Newperson/i.test(bodyTextA6));
 
-    // ---- background photo present behind the app shell for a non-admin device too ----
+    // ---- hotel banner photo present for a non-admin device too (NAS UI
+    // Redesign, 2026-09: the old fixed #bgPhoto layer was replaced by a
+    // single inline #hotelBanner <img>, defaulting to /hotel-bg.jpg until
+    // an Admin uploads a custom Dashboard Image) ----
     const bgApplied = await pageB.evaluate(() => {
-      const el = document.getElementById('bgPhoto');
-      if (!el) return false;
-      const style = getComputedStyle(el);
-      return style.backgroundImage.includes('hotel-bg.jpg') && style.position === 'fixed';
+      const el = document.getElementById('hotelBanner');
+      return !!el && !!el.src && el.src.length > 0;
     });
-    log('Building photo background is present for non-admin users too (branding, not admin-only)', bgApplied);
+    log('Hotel banner photo is present for non-admin users too (branding, not admin-only)', bgApplied);
 
     await ctxA.close(); await ctxB.close();
   } catch (e) {

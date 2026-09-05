@@ -142,11 +142,11 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     const fc1m = await pageMobile.locator('#fcPass1').isVisible().catch(() => false);
     if (fc1m) { await pageMobile.fill('#fcPass1', 'RegTest123'); await pageMobile.fill('#fcPass2', 'RegTest123'); await pageMobile.click('button:has-text("SET PASSWORD")'); await pageMobile.waitForTimeout(700); }
     log('Mobile viewport: login + forced password change works', await pageMobile.locator('#appShell').isVisible());
-    const bgVisibleMobile = await pageMobile.evaluate(() => {
-      const el = document.getElementById('bgPhoto');
-      return !!el && getComputedStyle(el).position === 'fixed';
-    });
-    log('Mobile viewport: hotel background photo layer present', bgVisibleMobile);
+    // NAS UI Redesign (2026-09): the old fixed full-screen #bgPhoto layer
+    // was removed in favor of a single inline, rounded-corner hotel photo
+    // (#hotelBanner) sitting in normal document flow under the header.
+    const bannerVisibleMobile = await pageMobile.locator('#hotelBanner').isVisible().catch(() => false);
+    log('Mobile viewport: hotel banner photo renders', bannerVisibleMobile);
 
     await ctxRecep.close(); await ctxMaint.close(); await ctxAdmin.close(); await ctxMobile.close();
   } catch (e) {

@@ -17,7 +17,7 @@ const path = require('path');
 const http = require('http');
 
 const REPO_ROOT = path.join(__dirname, '..');
-const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js', 'task-timer.spec.js'];
+const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js', 'task-timer.spec.js', 'dashboard-image.spec.js'];
 const PORT = process.env.PORT || 8080;
 const BASE_URL = process.env.HOTEL_BASE_URL || `http://localhost:${PORT}`;
 
@@ -61,9 +61,14 @@ async function runSpec(specName, index) {
     }
 
     console.log(`\n=== Running ${specName} (fresh DB: ${dbPath}) ===`);
+    // HOTEL_DB_PATH/HOTEL_REPO_ROOT/HOTEL_PORT are only consumed by
+    // dashboard-image.spec.js, which needs to spawn a SECOND, independent
+    // server process against this exact same database file (on a
+    // different port) to prove the Dashboard Image survives a real
+    // process restart — not just an in-memory cache within one process.
     const result = spawnSync(process.execPath, [path.join(__dirname, specName)], {
       stdio: 'inherit',
-      env: { ...process.env, HOTEL_BASE_URL: BASE_URL, HOTEL_SERVER_LOG: logPath },
+      env: { ...process.env, HOTEL_BASE_URL: BASE_URL, HOTEL_SERVER_LOG: logPath, HOTEL_DB_PATH: dbPath, HOTEL_REPO_ROOT: REPO_ROOT, HOTEL_PORT: String(PORT) },
     });
     exitCode = result.status;
   } catch (e) {
