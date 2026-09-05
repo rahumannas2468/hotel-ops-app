@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Hotel Ops — Staff Task Manager</title>
+<title>NAS Hotel Ops — Staff Task Manager</title>
 <link rel="stylesheet" href="/style.css">
 
 <!-- Branding: favicon, PWA/home-screen icons, manifest.
@@ -18,9 +18,9 @@
 <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png?v=1">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=1">
 <link rel="manifest" href="/manifest.json?v=1">
-<meta name="theme-color" content="#070C16">
+<meta name="theme-color" content="#FFFFFF">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="NAS Hotel Ops">
 </head>
 <body>
@@ -28,8 +28,8 @@
 <!-- LOGIN SCREEN -->
 <div id="loginScreen">
   <div class="login-brand">
-    <div class="emoji">🏨</div>
-    <div class="name">Hotel Ops</div>
+    <img src="/logo.png" alt="NAS Hotel Ops" class="login-logo">
+    <div class="name">NAS Hotel Ops</div>
     <div class="sub">Staff Sign In</div>
   </div>
   <div class="login-card" id="loginCard"></div>
@@ -38,12 +38,6 @@
 
 <!-- MAIN APP (hidden until authenticated) -->
 <div id="appShell" class="hidden">
-  <!-- NAS Hotel building photo, fixed behind the whole app (not the login
-       screen). A separate position:fixed layer rather than a CSS
-       background-attachment:fixed on the body — the latter is unreliable on
-       mobile Safari and can jump or scroll when it shouldn't. -->
-  <div class="bg-photo" id="bgPhoto"></div>
-
   <div class="new-task-banner" id="newTaskBanner" onclick="App.dismissNewTaskBanner(true)">
     <div class="ntb-icon">🔔</div>
     <div class="ntb-body">
@@ -57,13 +51,40 @@
       <div class="brand">
         <div class="brand-row">
           <img src="/logo.png" alt="NAS Hotel Ops" class="brand-logo">
-          <div class="brand-name">NAS Hotel Ops</div>
+          <div class="brand-textblock">
+            <div class="brand-name">NAS Hotel Ops</div>
+            <div class="brand-sub">Hotel Operations Made Simple</div>
+          </div>
         </div>
-        <div class="brand-sub" id="dateHeader">—</div>
       </div>
-      <div class="user-chip" onclick="App.openAccount()">
-        <div class="dot"></div>
-        <div class="user-chip-text" id="userChipText">—</div>
+      <div class="topbar-right">
+        <button class="bell-btn" id="bellBtn" onclick="App.openNotifications()" aria-label="Notifications">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
+          <span class="bell-badge hidden" id="bellBadge">0</span>
+        </button>
+        <div class="user-chip" onclick="App.openAccount()">
+          <div class="user-chip-avatar" id="userChipAvatar">—</div>
+          <div class="user-chip-text" id="userChipText">—</div>
+          <svg class="user-chip-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6"/></svg>
+        </div>
+      </div>
+    </div>
+
+    <!-- Home-only hero: single full-width hotel photo (no split panel, no
+         text overlay) + the Riyadh-time greeting row. Shown only on the
+         Home tab (toggled in app.js renderMain()) so Tasks/Staff/Shifts/
+         Reports/Admin get the full screen for their own content instead of
+         repeating this on every tab. Falls back to the bundled
+         /hotel-bg.jpg until the Admin-controlled image
+         (App.loadDashboardImagePublic()) loads, and again if that call
+         fails, so this is never blank. -->
+    <div id="homeHero">
+      <div class="hotel-banner-wrap">
+        <img src="/hotel-bg.jpg" alt="NAS Hotel" class="hotel-banner-img" id="hotelBanner">
+      </div>
+      <div class="greeting-row">
+        <div class="greeting-left" id="greetingLeft">—</div>
+        <div class="greeting-right" id="greetingRight">—</div>
       </div>
     </div>
 

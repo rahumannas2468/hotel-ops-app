@@ -49,6 +49,7 @@ const State = {
   me: null,
   tasks: [],
   staff: [],
+  dashboardImage: null,
   activeTab: 'home',
   taskFilter: 'ALL', taskFloorFilter: 'ALL', taskDeptFilter: 'ALL', taskEmpFilter: 'ALL',
   shiftDeptFilter: 'ALL',
@@ -78,6 +79,28 @@ function escapeHtml(s){
 }
 
 function pad(n){ return n<10 ? '0'+n : ''+n; }
+// Fixed-offset Saudi Arabia / Riyadh time (UTC+3, no DST) — same trick
+// reports.js uses server-side (RIYADH_OFFSET_MS), so the Home screen
+// greeting always reflects the HOTEL's local time, not the viewing
+// device's timezone (a staff member checking in from abroad still sees
+// Riyadh time here).
+const RIYADH_OFFSET_MS_CLIENT = 3 * 60 * 60 * 1000;
+const MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function riyadhNowClient(){ return new Date(Date.now() + RIYADH_OFFSET_MS_CLIENT); }
+function greetingWordFor(hour){
+  if(hour < 12) return 'Good Morning';
+  if(hour < 17) return 'Good Afternoon';
+  return 'Good Evening';
+}
+function riyadhGreetingParts(){
+  const s = riyadhNowClient();
+  const dayName = (DAY_NAMES_FULL && DAY_NAMES_FULL.length) ? DAY_NAMES_FULL[s.getUTCDay()] : '';
+  const dateStr = (dayName?dayName+', ':'') + s.getUTCDate()+' '+MONTHS_SHORT[s.getUTCMonth()]+' '+s.getUTCFullYear();
+  let h = s.getUTCHours(), m = s.getUTCMinutes();
+  const ap = h>=12?'PM':'AM';
+  let h12 = h%12; if(h12===0) h12=12;
+  return { greeting: greetingWordFor(s.getUTCHours()), dateStr, timeStr: h12+':'+pad(m)+' '+ap };
+}
 function fmtClock(d){
   let h=d.getHours(), m=d.getMinutes();
   const ap = h>=12?'PM':'AM';
@@ -228,6 +251,14 @@ function computeDashStats(){
     urgent:list.filter(t=>t.priority==='Urgent' && t.status!=='COMPLETED').length,
   };
 }
+// Drives the header bell's badge count — every currently-overdue task
+// visible to this account (the same /api/tasks scoping the server already
+// applies: Admin/Reception see all, ops staff see their own + their dept's
+// unassigned queue). Purely a read of existing data; no separate
+// notifications table/feature.
+function notificationCount(){
+  return State.tasks.filter(t => t.status!=='COMPLETED' && isTaskOverdue(t)).length;
+}
 function empTasksInRange(empId, range){
   return State.tasks.filter(t=>{
     if(t.assignedId!==empId) return false;
@@ -256,6 +287,13 @@ function computeEmpStats(empId, range){
 // the number shown for each card always comes straight from `stats`
 // (computeDashStats() — always real, live task data). Admin can rename,
 // hide, and reorder cards but can never change what a card counts.
+// Icon glyph shown in each stat card's colored icon square. Purely
+// decorative labeling of the existing fixed keys — does not affect what a
+// card counts (that's still driven entirely by `stats`, computed from live
+// task data in computeDashStats()).
+const STAT_CARD_ICONS = {
+  total:'📋', completed:'✅', pending:'⏳', inprogress:'🔄', overdue:'⚠️', urgent:'🔥',
+};
 function renderDashCardGrid(stats){
   const order = (DASHBOARD_CARDS && DASHBOARD_CARDS.length) ? DASHBOARD_CARDS : [
     {key:'total',displayName:'Total'},{key:'completed',displayName:'Completed'},
@@ -265,7 +303,9 @@ function renderDashCardGrid(stats){
   let html = '<div class="stat-grid">';
   order.forEach(c=>{
     if(!(c.key in stats)) return;
-    html += '<div class="stat-card '+c.key+'"><div class="num">'+stats[c.key]+'</div><div class="lbl">'+escapeHtml(c.displayName)+'</div></div>';
+    html += '<div class="stat-card '+c.key+'">'
+      +'<div class="stat-card-ico">'+(STAT_CARD_ICONS[c.key]||'📌')+'</div>'
+      +'<div class="num">'+stats[c.key]+'</div><div class="lbl">'+escapeHtml(c.displayName)+'</div></div>';
   });
   html += '</div>';
   return html;
@@ -280,6 +320,21 @@ function statusBadge(t){
 /* =========================================================
    SHARED CARD / ROW RENDERERS
 ========================================================= */
+// Colored initial-letter avatar circle used on Active Now cards and staff
+// rows. Color is derived deterministically from the name (a small fixed
+// palette, cycled by a simple hash) purely for visual variety/scannability
+// — it carries no meaning and never affects any business logic.
+const AVATAR_PALETTE = ['#002E6D','#DBA5AB','#2F8F6E','#B8863B','#5B5FC7','#C0567A','#3A8DBF','#8A6D3B'];
+function avatarColorFor(name){
+  const s = String(name||'?');
+  let h = 0;
+  for(let i=0;i<s.length;i++) h = (h*31 + s.charCodeAt(i)) >>> 0;
+  return AVATAR_PALETTE[h % AVATAR_PALETTE.length];
+}
+function avatarCircleHtml(name){
+  const initial = name ? String(name).trim().charAt(0).toUpperCase() : '?';
+  return '<div class="avatar-circle" style="background:'+avatarColorFor(name)+';">'+escapeHtml(initial)+'</div>';
+}
 function taskCardHtml(t){
   const overdue = isTaskOverdue(t);
   const wait = taskWaitingMin(t);
@@ -321,6 +376,7 @@ function empRowHtml(e){
   const stats = computeEmpStats(e.id,'today');
   const clickable = canViewEmployeeDetail(e.id);
   return '<div class="emp-row"'+(clickable?' onclick="App.openEmployeeDetail(\''+e.id+'\')"':' style="cursor:default;"')+'>'
+    +avatarCircleHtml(e.name)
     +'<div class="emp-left">'
       +'<div class="emp-name">'+escapeHtml(e.name)+(e.title?(' <span style="color:var(--text-faint);font-weight:500;font-size:11px;">— '+escapeHtml(e.title)+'</span>'):'')+'</div>'
       +'<div class="emp-work">Completed: <b>'+stats.completed+'</b> &nbsp; Pending: <b>'+stats.pending+'</b> &nbsp; In Progress: <b>'+stats.inprogress+'</b></div>'
@@ -335,7 +391,7 @@ function activeNowCardHtml(t){
   const overdue = info.overdueByMin!==null;
   return '<div class="active-card'+(overdue?' overdue':'')+'" onclick="App.openTaskDetail('+t.id+')">'
     +'<div class="active-card-top">'
-      +'<div><div class="active-card-name"><span class="live-dot"></span>'+aName+'</div><div class="active-card-dept">'+aDept+'</div></div>'
+      +'<div class="active-card-id">'+avatarCircleHtml(aName)+'<div><div class="active-card-name">'+aName+'</div><div class="active-card-dept">'+aDept+'</div></div></div>'
       +(overdue ? '<span class="badge badge-overdue">OVERDUE</span>' : '<span class="badge badge-inprogress">IN PROGRESS</span>')
     +'</div>'
     +'<div class="active-card-job"><span class="room-tag">Room '+t.room+'</span> — '+t.type+'</div>'
@@ -1144,7 +1200,8 @@ let AdminState = { section:'hub', view:'list', users:null, loading:false, error:
 // visit, from the DB-backed /api/admin/* endpoints in config.js, so admin
 // changes reach every device instantly with no app-store release.
 let AdminConfigState = { taskTypes:null, taskTypeCategories:null, floors:null, dashboardCards:null,
-  ttForm:null, ttEditId:null, floorAddName:'', roomAddNumber:'', roomAddFloor:null, error:null };
+  ttForm:null, ttEditId:null, floorAddName:'', roomAddNumber:'', roomAddFloor:null, error:null,
+  dashboardImage:undefined, dashboardImagePreview:null, savingImg:false };
 
 function adminRoleEditHtml(u){
   return '<div class="um-role-edit">'
@@ -1216,6 +1273,7 @@ function renderAdminScreen(){
   if(AdminState.section==='dashboard') return renderAdminDashboardSection();
   if(AdminState.section==='taskTypes') return renderAdminTaskTypesSection();
   if(AdminState.section==='floors') return renderAdminFloorsSection();
+  if(AdminState.section==='dashboardImage') return renderAdminDashboardImageSection();
 
   // ---- Hub ----
   if(AdminState.users===null && !AdminState.loading){ App.loadAdminUsers(); }
@@ -1229,8 +1287,43 @@ function renderAdminScreen(){
   html += adminHubCardHtml('🧩','Dashboard Management','Rename, show/hide, reorder home cards','App.adminGoSection(\'dashboard\')');
   html += adminHubCardHtml('🏷️','Task Type Management','Add, edit, enable/disable task types','App.adminGoSection(\'taskTypes\')');
   html += adminHubCardHtml('🏢','Floor & Room Management','Add, edit, enable/disable floors & rooms','App.adminGoSection(\'floors\')');
+  html += adminHubCardHtml('🖼️','Dashboard Image','Change the Home screen hotel photo','App.adminGoSection(\'dashboardImage\')');
   html += '</div>';
 
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Dashboard Image Management ---- */
+function renderAdminDashboardImageSection(){
+  if(AdminConfigState.dashboardImage===undefined && !AdminConfigState.loadingImg){ App.loadDashboardImageAdmin(); }
+  let html = adminBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Dashboard Image</div>';
+  html += '<div class="assumption-note">This photo appears on the Home screen for every staff member. Only Owner/Admin can change it. JPG or PNG, up to about 4MB.</div>';
+  if(AdminConfigState.error){ html += '<div class="banner-error">'+escapeHtml(AdminConfigState.error)+'</div>'; }
+
+  const current = AdminConfigState.dashboardImage;
+  const preview = AdminConfigState.dashboardImagePreview;
+  html += '<div class="field-label" style="margin-top:0;">'+(preview?'New Photo (Preview)':'Current Photo')+'</div>';
+  html += '<div class="dash-img-preview-wrap">';
+  if(preview){
+    html += '<img class="dash-img-preview" src="'+preview+'" alt="Preview">';
+  } else if(current && current.dataUri){
+    html += '<img class="dash-img-preview" src="'+current.dataUri+'" alt="Current dashboard image">';
+  } else {
+    html += '<img class="dash-img-preview" src="/hotel-bg.jpg" alt="Default dashboard image">';
+    html += '<div class="dash-img-default-note">Using the default hotel photo — no custom image uploaded yet.</div>';
+  }
+  html += '</div>';
+
+  html += '<input type="file" id="dashImgFileInput" accept="image/jpeg,image/jpg,image/png" style="display:none;" onchange="App.onDashboardImageFileSelected(this)">';
+  html += '<button class="btn btn-outline" onclick="document.getElementById(\'dashImgFileInput\').click()">CHOOSE PHOTO</button>';
+  if(preview){
+    html += '<button class="btn btn-primary" '+(AdminConfigState.savingImg?'disabled':'')+' onclick="App.saveDashboardImage()">'+(AdminConfigState.savingImg?'SAVING…':'SAVE & PUBLISH TO ALL STAFF')+'</button>';
+    html += '<button class="btn btn-outline" onclick="App.cancelDashboardImagePreview()">Cancel</button>';
+  }
+  if(current && current.updatedAt){
+    html += '<div class="dash-img-meta">Last changed '+escapeHtml(new Date(current.updatedAt).toLocaleString())+(current.updatedBy?' by '+escapeHtml(current.updatedBy):'')+'</div>';
+  }
   document.getElementById('mainArea').innerHTML = html;
 }
 
@@ -1638,9 +1731,22 @@ function renderLogin(){
    MAIN RENDER DISPATCH
 ========================================================= */
 function renderMain(){
-  document.getElementById('dateHeader').textContent = DAY_NAMES_FULL[new Date(State.now).getDay()]+', '+fmtClock(new Date(State.now));
-  document.getElementById('userChipText').textContent = State.me ? State.me.name : '—';
+  const empName = State.me ? State.me.name : '';
+  const g = riyadhGreetingParts();
+  document.getElementById('greetingLeft').textContent = g.greeting + (empName ? ', '+empName : '');
+  document.getElementById('greetingRight').textContent = g.dateStr+' • '+g.timeStr;
+  document.getElementById('userChipText').textContent = empName || '—';
+  const avatarEl = document.getElementById('userChipAvatar');
+  if(avatarEl) avatarEl.textContent = empName ? empName.charAt(0).toUpperCase() : '—';
+  const notifCount = notificationCount();
+  const badgeEl = document.getElementById('bellBadge');
+  if(badgeEl){ badgeEl.textContent = notifCount>99?'99+':String(notifCount); badgeEl.classList.toggle('hidden', notifCount===0); }
   document.querySelectorAll('.nav-btn').forEach(b=> b.classList.toggle('active', b.dataset.tab===State.activeTab));
+  // The hotel photo + greeting hero is Home-only (per the NAS redesign
+  // reference) — every other tab gets the full screen for its own content
+  // instead of repeating a large photo on Tasks/Staff/Shifts/Reports/Admin.
+  const heroEl = document.getElementById('homeHero');
+  if(heroEl) heroEl.style.display = (State.activeTab==='home') ? '' : 'none';
   document.getElementById('fabNewTask').style.display = canCreateTasks() ? 'flex' : 'none';
   document.getElementById('navReports').style.display = isAdmin() ? 'flex' : 'none';
   document.getElementById('navAdminBtn').style.display = isAdmin() ? 'flex' : 'none';
@@ -1753,6 +1859,12 @@ function stopPolling(){
 const App = {
   // ---- Navigation ----
   switchTab(tab){ State.activeTab = tab; renderMain(); document.getElementById('mainArea').scrollTop = 0; },
+  openNotifications(){
+    const n = notificationCount();
+    if(!n){ showToast('No new notifications'); return; }
+    if(State.taskFilter !== 'OVERDUE') State.taskFilter = 'OVERDUE';
+    App.switchTab('tasks');
+  },
   closeModal(){ hideModal(); },
 
   // ---- REPORTS (Owner/Admin only) ----
@@ -2354,6 +2466,63 @@ const App = {
       renderAdminScreen();
     }catch(e){ showToast(e.message); }
   },
+
+  // ---- DASHBOARD IMAGE (admin only — read is separate, in loadDashboardImagePublic) ----
+  async loadDashboardImageAdmin(){
+    AdminConfigState.loadingImg = true;
+    try{
+      const res = await api('GET','/api/dashboard-image');
+      AdminConfigState.dashboardImage = res.image;
+    }catch(e){ AdminConfigState.error = e.message; }
+    AdminConfigState.loadingImg = false;
+    if(State.activeTab==='admin') renderAdminScreen();
+  },
+  onDashboardImageFileSelected(input){
+    const file = input.files && input.files[0];
+    if(!file) return;
+    const okTypes = ['image/jpeg','image/jpg','image/png'];
+    if(!okTypes.includes(file.type)){ showToast('Only JPG and PNG images are allowed'); input.value=''; return; }
+    if(file.size > 5*1024*1024){ showToast('Image is too large (max ~4-5MB)'); input.value=''; return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      AdminConfigState.dashboardImagePreview = reader.result;
+      renderAdminScreen();
+    };
+    reader.onerror = () => showToast('Could not read that file');
+    reader.readAsDataURL(file);
+  },
+  cancelDashboardImagePreview(){
+    AdminConfigState.dashboardImagePreview = null;
+    const el = document.getElementById('dashImgFileInput'); if(el) el.value='';
+    renderAdminScreen();
+  },
+  async saveDashboardImage(){
+    if(!AdminConfigState.dashboardImagePreview) return;
+    AdminConfigState.savingImg = true;
+    renderAdminScreen();
+    try{
+      const res = await api('PUT','/api/admin/dashboard-image', { dataUri: AdminConfigState.dashboardImagePreview });
+      AdminConfigState.dashboardImage = res.image;
+      AdminConfigState.dashboardImagePreview = null;
+      AdminConfigState.savingImg = false;
+      showToast('Dashboard image updated for all staff');
+      renderAdminScreen();
+      await App.loadDashboardImagePublic(); // refresh the live Home banner for this session too
+    }catch(e){
+      AdminConfigState.savingImg = false;
+      AdminConfigState.error = e.message;
+      renderAdminScreen();
+    }
+  },
+  // ---- DASHBOARD IMAGE (public — every logged-in user, read-only) ----
+  async loadDashboardImagePublic(){
+    try{
+      const res = await api('GET','/api/dashboard-image');
+      State.dashboardImage = res.image;
+      const el = document.getElementById('hotelBanner');
+      if(el) el.src = (State.dashboardImage && State.dashboardImage.dataUri) ? State.dashboardImage.dataUri : '/hotel-bg.jpg';
+    }catch(e){ /* keep whatever banner is already showing */ }
+  },
 };
 
 /* =========================================================
@@ -2367,6 +2536,7 @@ async function bootAppAfterAuth(){
   State.activeTab = 'home';
   renderMain();
   startPolling();
+  App.loadDashboardImagePublic(); // sets #hotelBanner's src; falls back to /hotel-bg.jpg on any error
 }
 
 async function init(){
