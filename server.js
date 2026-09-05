@@ -683,6 +683,18 @@ function requireAdmin(auth, res){
   return true;
 }
 
+// Task Type Management is the one Admin capability also granted to the
+// Housekeeping role (2026-09 permission change) — every other /api/admin/*
+// route stays gated by requireAdmin() above, unchanged.
+function requireTaskTypeAccess(auth, res){
+  if(!auth) { sendJSON(res, 401, { error:'Not authenticated.' }); return false; }
+  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Housekeeping'){
+    sendJSON(res, 403, { error:'Task Type Management access required.' });
+    return false;
+  }
+  return true;
+}
+
 route('GET', /^\/api\/users$/, async (req,res) => {
   const auth = authenticate(req);
   if(!requireAdmin(auth, res)) return;
@@ -859,14 +871,16 @@ route('PUT', /^\/api\/admin\/dashboard-cards$/, async (req,res) => {
 });
 
 // ---- Admin: Task Type Management ----
+// Also reachable by the Housekeeping role (2026-09 permission change) — see
+// requireTaskTypeAccess() above. No other /api/admin/* route is affected.
 route('GET', /^\/api\/admin\/task-types$/, async (req,res) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requireTaskTypeAccess(auth, res)) return;
   sendJSON(res, 200, { taskTypes: CONFIG.listTaskTypesAdmin(), categories: SHARED.TASK_CATEGORIES });
 });
 route('POST', /^\/api\/admin\/task-types$/, async (req,res) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requireTaskTypeAccess(auth, res)) return;
   const body = await readBody(req);
   const result = CONFIG.addTaskType(body.name, body.category, body.slaMin);
   if(result.error) return sendJSON(res, 400, { error: result.error });
@@ -874,7 +888,7 @@ route('POST', /^\/api\/admin\/task-types$/, async (req,res) => {
 });
 route('PATCH', /^\/api\/admin\/task-types\/(\d+)$/, async (req,res,params) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requireTaskTypeAccess(auth, res)) return;
   const body = await readBody(req);
   const result = CONFIG.updateTaskType(Number(params[0]), { name: body.name, category: body.category, slaMin: body.slaMin });
   if(result.error) return sendJSON(res, 400, { error: result.error });
@@ -882,14 +896,14 @@ route('PATCH', /^\/api\/admin\/task-types\/(\d+)$/, async (req,res,params) => {
 });
 route('POST', /^\/api\/admin\/task-types\/(\d+)\/(enable|disable)$/, async (req,res,params) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requireTaskTypeAccess(auth, res)) return;
   const row = CONFIG.setTaskTypeEnabled(Number(params[0]), params[1]==='enable');
   if(!row) return sendJSON(res, 404, { error:'Task type not found.' });
   sendJSON(res, 200, { taskTypes: CONFIG.listTaskTypesAdmin() });
 });
 route('PUT', /^\/api\/admin\/task-types\/reorder$/, async (req,res) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requireTaskTypeAccess(auth, res)) return;
   const body = await readBody(req);
   const ok = CONFIG.reorderTaskTypes(body.order);
   if(!ok) return sendJSON(res, 400, { error:'Invalid reorder list.' });
