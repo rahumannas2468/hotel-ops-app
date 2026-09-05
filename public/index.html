@@ -122,11 +122,14 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M9.5 13h5M9.5 16.5h5"/></svg>
           REPORTS
         </button>
-        <!-- Owner/Admin only. Visibility is toggled by app.js (isAdmin()
-             check, not a CSS class) — the real access control is
-             server-side: every /api/users/* endpoint independently
-             rejects non-admins, so hiding this button is not what makes
-             the feature private. -->
+        <!-- Owner/Admin, plus Housekeeping for Task Type Management only
+             (2026-09 permission change). Visibility is toggled by app.js
+             (canManageTaskTypes() check, not a CSS class) — the real
+             access control is server-side: every /api/users/* endpoint
+             still rejects non-admins outright, and the /api/admin/task-types*
+             endpoints independently accept only Owner/Admin or Housekeeping
+             (see requireTaskTypeAccess() in server.js), so hiding/showing
+             this button is not what makes any of it private. -->
         <button class="nav-btn" data-tab="admin" id="navAdminBtn" onclick="App.switchTab('admin')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/></svg>
           ADMIN

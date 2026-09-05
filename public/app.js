@@ -61,6 +61,11 @@ const State = {
 function isAdmin(){ return !!(State.me && State.me.role === 'Owner / Admin'); }
 function isReception(){ return !!(State.me && State.me.dept === 'Reception'); }
 function isOpsStaff(){ return !!(State.me && (State.me.dept === 'Housekeeping' || State.me.dept === 'Maintenance' || State.me.dept === 'Coffee Shop')); }
+function isHousekeeping(){ return !!(State.me && State.me.dept === 'Housekeeping'); }
+// Housekeeping gets exactly one Admin capability — Task Type Management —
+// and nothing else in the Admin hub (see renderAdminScreen()). Owner/Admin
+// keeps every existing admin permission unchanged.
+function canManageTaskTypes(){ return isAdmin() || isHousekeeping(); }
 function canCreateTasks(){ return !!State.me; } // all active staff — disabled accounts are rejected by backend auth before State.me is ever set
 function staffById(id){ return State.staff.find(e => e.id === id); }
 function displayName(id){ if(!id) return null; const e = staffById(id); return escapeHtml(e ? e.name : id); }
@@ -1264,10 +1269,15 @@ function adminBackBtn(label){
   return '<div class="admin-back-row" onclick="App.adminGoHub()">‹ '+(label||'Admin')+'</div>';
 }
 function renderAdminScreen(){
-  if(!isAdmin()){
+  if(!canManageTaskTypes()){
     document.getElementById('mainArea').innerHTML = '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Admin Management is limited to Owner/Admin.</div>';
     return;
   }
+  // Housekeeping has exactly one Admin capability — Task Type Management —
+  // so it always renders that section directly, ignoring AdminState.section
+  // entirely (no hub, no path to any other admin section) and with no
+  // "back to hub" link, since there is no hub for this role to return to.
+  if(!isAdmin()) return renderAdminTaskTypesSection(true);
   if(AdminState.section==='users') return renderAdminUsersSection();
   if(AdminState.section==='resets') return renderAdminResetsSection();
   if(AdminState.section==='dashboard') return renderAdminDashboardSection();
@@ -1405,9 +1415,9 @@ function renderAdminDashboardSection(){
 }
 
 /* ---- Task Type Management ---- */
-function renderAdminTaskTypesSection(){
+function renderAdminTaskTypesSection(restricted){
   if(AdminConfigState.taskTypes===null && !AdminConfigState.loadingTT){ App.loadTaskTypesAdmin(); }
-  let html = adminBackBtn();
+  let html = restricted ? '' : adminBackBtn();
   html += '<div class="section-title" style="margin-top:4px;">Task Type Management</div>';
   if(AdminConfigState.error){ html += '<div class="banner-error">'+escapeHtml(AdminConfigState.error)+'</div>'; }
 
@@ -1749,7 +1759,10 @@ function renderMain(){
   if(heroEl) heroEl.style.display = (State.activeTab==='home') ? '' : 'none';
   document.getElementById('fabNewTask').style.display = canCreateTasks() ? 'flex' : 'none';
   document.getElementById('navReports').style.display = isAdmin() ? 'flex' : 'none';
-  document.getElementById('navAdminBtn').style.display = isAdmin() ? 'flex' : 'none';
+  // Housekeeping also gets the ADMIN tab — but only to reach Task Type
+  // Management (see canManageTaskTypes() / renderAdminScreen()). Reports
+  // stays Owner/Admin only.
+  document.getElementById('navAdminBtn').style.display = canManageTaskTypes() ? 'flex' : 'none';
   if(State.activeTab==='home') renderHome();
   else if(State.activeTab==='tasks') renderTasksScreen();
   else if(State.activeTab==='staff') renderStaffScreen();
