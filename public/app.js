@@ -1424,7 +1424,7 @@ function renderAdminTaskTypesSection(restricted){
   const f = AdminConfigState.ttForm;
   html += '<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;">';
   html += '<div class="field-label" style="margin-top:0;">'+(AdminConfigState.ttEditId?'Edit Task Type':'Add Task Type')+'</div>';
-  html += '<input class="text-input" placeholder="e.g. Extra Towels" value="'+escapeHtml((f&&f.name)||'')+'" oninput="App.ttSetForm(\'name\',this.value)">';
+  html += '<input class="text-input" id="ttNameInput" placeholder="e.g. Extra Towels" value="'+escapeHtml((f&&f.name)||'')+'" oninput="App.ttSetForm(\'name\',this.value)">';
   html += '<div class="field-label">Category</div>';
   html += '<div class="chip-row">'+TASK_CATEGORIES.map(c=>'<button class="chip'+((f&&f.category===c)?' selected':'')+'" onclick="App.ttSetForm(\'category\',\''+c+'\')">'+c+'</button>').join('')+'</div>';
   html += '<div class="field-label">Expected Completion Time (minutes)</div>';
@@ -1445,7 +1445,7 @@ function renderAdminTaskTypesSection(restricted){
     html += '<div class="duty-dept-name" style="margin-top:16px;">'+cat.toUpperCase()+'</div>';
     list.forEach((t,idx)=>{
       const globalIdx = types.indexOf(t);
-      html += '<div class="cfg-row">'
+      html += '<div class="cfg-row" data-tt-id="'+t.id+'">'
         +'<div class="cfg-reorder">'
           +'<button class="cfg-arrow" '+(idx===0?'disabled':'')+' onclick="App.ttMove('+globalIdx+',-1)">▲</button>'
           +'<button class="cfg-arrow" '+(idx===list.length-1?'disabled':'')+' onclick="App.ttMove('+globalIdx+',1)">▼</button>'
@@ -1856,7 +1856,16 @@ async function refreshData(){
     if(e.status===401 || e.status===403){ App.logout(true); return; }
   }
   State.now = Date.now();
-  if(!document.getElementById('appShell').classList.contains('hidden')) renderMain();
+  // Data is refreshed into State either way, but skip the actual re-render
+  // while the user is mid-keystroke inside Task Type Management's Name/SLA
+  // fields — this 8s background poll would otherwise do the same
+  // innerHTML rebuild that ttSetForm() now deliberately avoids, silently
+  // stealing focus (and closing the mobile keyboard) on a slow typist even
+  // after that per-keystroke fix. The next real render (Save, Cancel, or
+  // the following poll once the field isn't focused) picks up the fetch.
+  const activeId = document.activeElement && document.activeElement.id;
+  const typingInTaskTypeForm = activeId === 'ttNameInput' || activeId === 'ttSlaMinInput';
+  if(!document.getElementById('appShell').classList.contains('hidden') && !typingInTaskTypeForm) renderMain();
 }
 function startPolling(){
   if(pollTimer) return;
@@ -2344,11 +2353,17 @@ const App = {
   ttSetForm(key,val){
     if(!AdminConfigState.ttForm) AdminConfigState.ttForm = {name:'',category:'',slaMin:30};
     AdminConfigState.ttForm[key] = val;
-    // Re-rendering the whole screen on every keystroke would steal focus
-    // from the SLA-minutes number input, so patch it in place instead
-    // (same treatment the name input doesn't need since it isn't touched
-    // here) — only re-render when something other than typing changed.
-    if(key==='slaMin') return;
+    // Root cause of the 2026-09 "keyboard closes after every character"
+    // bug: renderAdminScreen() does a full `#mainArea.innerHTML = ...`
+    // rebuild, which destroys and recreates every DOM node in Task Type
+    // Management, including whichever <input> the user is actively typing
+    // into. That drops focus immediately, which is exactly what closes
+    // the mobile/PWA virtual keyboard after a single keystroke. The name
+    // and SLA-minutes fields are plain, uncontrolled inputs — the browser
+    // already shows what was typed without any re-render — so both must
+    // skip it. Only re-render for changes that need a visual update the
+    // input itself can't show, like the selected category chip.
+    if(key==='name' || key==='slaMin') return;
     renderAdminScreen();
   },
   ttStartEdit(id){
