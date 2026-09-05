@@ -962,6 +962,27 @@ route('POST', /^\/api\/admin\/rooms\/(\d+)\/(enable|disable)$/, async (req,res,p
   sendJSON(res, 200, { floors: CONFIG.listFloorsAdmin() });
 });
 
+// ---- Dashboard Image (NAS UI Redesign, 2026-09) ----
+// GET is available to every authenticated user (read-only) — the Home
+// screen's hero banner for ALL staff, not just Admin. PUT is Owner/Admin
+// only via requireAdmin(), which returns 403 to anyone else — this is
+// enforced here on the server, not just hidden in the UI, so a non-admin
+// calling this endpoint directly still gets 403 (see config.js
+// setDashboardImage() for the actual validation of file type/size).
+route('GET', /^\/api\/dashboard-image$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  sendJSON(res, 200, { image: CONFIG.getDashboardImage() });
+});
+route('PUT', /^\/api\/admin\/dashboard-image$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = CONFIG.setDashboardImage(body.dataUri, auth.user.id);
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  sendJSON(res, 200, { image: result.image });
+});
+
 /* ---------------------------------------------------------
    Server
 --------------------------------------------------------- */

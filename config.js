@@ -51,6 +51,21 @@ CREATE TABLE IF NOT EXISTS dashboard_cards (
   visible INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL
 );
+-- Single-row table (id is always 1) holding the Admin-uploaded Home/Dashboard
+-- hero photo (NAS UI Redesign, 2026-09). Stored as a base64 data: URI
+-- directly in SQLite — the exact same proven pattern already used for task
+-- completion photos (tasks.photo) — so it lives on the same persistent
+-- Railway volume as the rest of the database (HOTEL_DB_PATH) and survives a
+-- redeploy/restart with zero new infrastructure. Absent/NULL means "no
+-- Admin-uploaded image yet" — the frontend then falls back to the bundled
+-- default /hotel-bg.jpg shipped in public/, never an empty screen.
+CREATE TABLE IF NOT EXISTS dashboard_image (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  data_uri TEXT,
+  mime TEXT,
+  updated_at INTEGER,
+  updated_by TEXT
+);
 `);
 
 // task_types.sla_min: added via guarded ALTER TABLE (Task Timer Logic,
@@ -106,6 +121,11 @@ const DASHBOARD_CARD_KEYS = DASHBOARD_CARD_DEFAULTS.map(c => c.key);
     DASHBOARD_CARD_DEFAULTS.forEach((c, i) => ins.run(c.key, c.displayName, i));
   });
 })();
+
+// Ensures the single row (id=1) exists so later UPDATEs always have a row
+// to target — mirrors the report_settings "INSERT OR IGNORE" pattern in
+// db.js. Leaves data_uri NULL until an Admin actually uploads an image.
+db.prepare('INSERT OR IGNORE INTO dashboard_image (id, data_uri, mime, updated_at, updated_by) VALUES (1, NULL, NULL, NULL, NULL)').run();
 
 /* ---------------------------------------------------------
    Floors & Rooms
@@ -313,6 +333,37 @@ function saveDashboardCards(cards){
   return { cards: listDashboardCardsAdmin() };
 }
 
+/* ---------------------------------------------------------
+   Dashboard Image (Admin-controlled Home hero photo)
+   Read by every authenticated user (staff are read-only); written only
+   through the Owner/Admin-gated PUT route in server.js. See the
+   CREATE TABLE comment above for why this uses the base64-in-SQLite
+   pattern instead of localStorage or a filesystem/volume path.
+--------------------------------------------------------- */
+const DASHBOARD_IMAGE_ALLOWED_MIME = ['image/jpeg', 'image/jpg', 'image/png'];
+const DASHBOARD_IMAGE_MAX_CHARS = 6_000_000; // ~4.5MB binary — generous for a hero photo, well under the 8MB request body cap
+
+function getDashboardImage(){
+  const row = db.prepare('SELECT data_uri, mime, updated_at, updated_by FROM dashboard_image WHERE id=1').get();
+  if(!row || !row.data_uri) return null;
+  return { dataUri: row.data_uri, mime: row.mime, updatedAt: row.updated_at, updatedBy: row.updated_by };
+}
+// Validates the data: URI's declared mime type and overall size before
+// ever writing it — an oversized or wrong-type upload is rejected outright
+// (400) rather than silently truncated, since truncating an image (unlike
+// truncating a task-completion photo) would just corrupt it.
+function setDashboardImage(dataUri, updatedBy){
+  if(typeof dataUri !== 'string' || !dataUri) return { error:'No image data received.' };
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,/.exec(dataUri);
+  if(!m) return { error:'Invalid image data.' };
+  const mime = m[1].toLowerCase();
+  if(!DASHBOARD_IMAGE_ALLOWED_MIME.includes(mime)) return { error:'Only JPG and PNG images are allowed.' };
+  if(dataUri.length > DASHBOARD_IMAGE_MAX_CHARS) return { error:'Image is too large. Please choose a smaller file (max ~4MB).' };
+  const now = Date.now();
+  db.prepare('UPDATE dashboard_image SET data_uri=?, mime=?, updated_at=?, updated_by=? WHERE id=1').run(dataUri, mime, now, updatedBy);
+  return { image: getDashboardImage() };
+}
+
 module.exports = {
   DASHBOARD_CARD_KEYS,
   listFloorsPublic, listAllEnabledRoomNumbers, isValidRoom, listFloorsAdmin,
@@ -321,4 +372,5 @@ module.exports = {
   listTaskTypesPublic, findEnabledTaskType, listTaskTypesAdmin,
   addTaskType, updateTaskType, setTaskTypeEnabled, reorderTaskTypes,
   listDashboardCardsPublic, listDashboardCardsAdmin, saveDashboardCards,
+  getDashboardImage, setDashboardImage,
 };
