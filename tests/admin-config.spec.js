@@ -188,6 +188,86 @@ const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/logi
     const typesAfterDisable = await pageA.evaluate(async () => (await api('GET', '/api/constants')).taskTypes);
     log('Disabled task type no longer appears in the public New Task list', !typesAfterDisable.some(t => t.name === 'Extra Test Type'));
 
+    // ---- Root-cause regression: typing a Task Type name character-by-
+    // character must never lose focus / close the keyboard (2026-09 bug:
+    // every oninput keystroke fully rebuilt #mainArea via innerHTML,
+    // destroying and recreating the input the user was typing into).
+    // NOTE: this must use real per-character keystrokes (pressSequentially),
+    // not .fill() — .fill() sets the whole value in one shot and would not
+    // have caught this bug, which is why earlier tests above (using .fill)
+    // never surfaced it.
+    const nameInput = pageA.locator('#ttNameInput');
+    await nameInput.click();
+    // Mark the actual DOM node: a full innerHTML rebuild creates a brand
+    // new <input>, which would NOT carry this expando property forward,
+    // so its survival proves the node itself was never replaced.
+    await nameInput.evaluate(el => { el._focusMarker = 'stable'; });
+    await nameInput.pressSequentially('Extra Towel', { delay: 40 });
+    const typedName = await nameInput.inputValue();
+    log('Add Task Type: typing "Extra Towel" character-by-character produces the full string uninterrupted', typedName === 'Extra Towel', 'got=' + JSON.stringify(typedName));
+    const nameMarkerSurvived = await nameInput.evaluate(el => el._focusMarker === 'stable').catch(() => false);
+    log('Add Task Type: the Name input DOM node is never replaced while typing', nameMarkerSurvived);
+    let stillFocused = await pageA.evaluate(() => document.activeElement && document.activeElement.id === 'ttNameInput');
+    log('Add Task Type: the Name input still has keyboard focus after typing the full name', stillFocused);
+
+    const slaInput = pageA.locator('#ttSlaMinInput');
+    await slaInput.click();
+    await slaInput.evaluate(el => { el._focusMarker = 'stable'; });
+    await slaInput.pressSequentially('45', { delay: 40 });
+    const typedSla = await slaInput.inputValue();
+    log('Add Task Type: typing SLA minutes character-by-character produces the full value uninterrupted', typedSla === '45', 'got=' + JSON.stringify(typedSla));
+    const slaMarkerSurvived = await slaInput.evaluate(el => el._focusMarker === 'stable').catch(() => false);
+    log('Add Task Type: the SLA-minutes input DOM node is never replaced while typing', slaMarkerSurvived);
+
+    await pageA.click('.chip:has-text("Housekeeping")');
+    await pageA.click('button:has-text("+ ADD TASK TYPE")');
+    await pageA.waitForTimeout(500);
+    const savedAfterTyping = await pageA.evaluate(async () => (await api('GET', '/api/admin/task-types')).taskTypes);
+    const extraTowel = savedAfterTyping.find(t => t.name === 'Extra Towel');
+    log('The character-by-character typed name and SLA persist correctly on Save', !!extraTowel && extraTowel.category === 'Housekeeping' && extraTowel.slaMin === 45, JSON.stringify(extraTowel));
+
+    // Same check for Edit Task Type — clear the field and retype a new name.
+    // Select the row by its exact id (not text) — the seed data already
+    // includes "Extra Towels" (plural), which a text-based selector for
+    // "Extra Towel" would also match.
+    await pageA.click(`.cfg-row[data-tt-id="${extraTowel.id}"] >> button:has-text("Edit")`);
+    await pageA.waitForTimeout(300);
+    const editNameInput = pageA.locator('#ttNameInput');
+    await editNameInput.click();
+    await editNameInput.selectText();
+    await editNameInput.evaluate(el => { el._focusMarker = 'stable'; });
+    await editNameInput.pressSequentially('Fresh Linen Set', { delay: 40 });
+    const editedName = await editNameInput.inputValue();
+    log('Edit Task Type: typing a replacement name character-by-character produces the full string uninterrupted', editedName === 'Fresh Linen Set', 'got=' + JSON.stringify(editedName));
+    const editMarkerSurvived = await editNameInput.evaluate(el => el._focusMarker === 'stable').catch(() => false);
+    log('Edit Task Type: the Name input DOM node is never replaced while typing', editMarkerSurvived);
+    stillFocused = await pageA.evaluate(() => document.activeElement && document.activeElement.id === 'ttNameInput');
+    log('Edit Task Type: the Name input still has keyboard focus after typing the full name', stillFocused);
+    await pageA.click('button:has-text("SAVE CHANGES")');
+    // ttSubmit chains three sequential network round-trips (PATCH, then a
+    // reload of task-types + constants) before its own re-render, so give
+    // it more headroom than a single-request action needs.
+    await pageA.waitForTimeout(1000);
+    const savedAfterEdit = await pageA.evaluate(async () => (await api('GET', '/api/admin/task-types')).taskTypes);
+    const renamedRow = savedAfterEdit.find(t => t.id === extraTowel.id);
+    log('Edit Task Type: the character-by-character retyped name persists correctly on Save', !!renamedRow && renamedRow.name === 'Fresh Linen Set', JSON.stringify(renamedRow));
+
+    // The 8s background poll must also not steal focus mid-edit: start a
+    // fresh edit, focus the SLA field, simulate the poll directly, and
+    // confirm the node survives (the save above already reset the form
+    // back to "Add Task Type" mode, so re-enter Edit first).
+    await pageA.click(`.cfg-row[data-tt-id="${extraTowel.id}"] >> button:has-text("Edit")`);
+    await pageA.waitForTimeout(300);
+    const slaEditInput = pageA.locator('#ttSlaMinInput');
+    await slaEditInput.click();
+    await slaEditInput.evaluate(el => { el._focusMarker = 'stable'; });
+    await pageA.evaluate(() => refreshData());
+    await pageA.waitForTimeout(300);
+    const survivedPoll = await slaEditInput.evaluate(el => el._focusMarker === 'stable').catch(() => false);
+    log('A background data refresh while editing does not rebuild/replace the focused Task Type input', survivedPoll);
+    await pageA.click('button:has-text("Cancel")');
+    await pageA.waitForTimeout(300);
+
     // ---- Floor & Room Management: add floor, add room, disable/enable ----
     await pageA.click('.admin-back-row');
     await pageA.waitForTimeout(300);
