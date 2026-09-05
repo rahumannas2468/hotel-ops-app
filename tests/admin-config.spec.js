@@ -43,6 +43,46 @@ const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/logi
       log(`Non-admin GET ${path} is blocked with 403`, status === 403, 'got=' + status);
     }
 
+    // ---- Housekeeping gets exactly one Admin capability — Task Type
+    // Management — and nothing else (2026-09 permission change) ----
+    const ctxH = await browser.newContext();
+    const pageH = await ctxH.newPage();
+    await login(pageH, 'abdulhalim', readSeedPassword('abdulhalim'), 'CfgTest123');
+    const adminTabVisibleForHousekeeping = await pageH.locator('#navAdminBtn').isVisible().catch(() => false);
+    log('Housekeeping sees the ADMIN tab (needed to reach Task Type Management)', adminTabVisibleForHousekeeping);
+    const reportsTabVisibleForHousekeeping = await pageH.locator('#navReports').isVisible().catch(() => false);
+    log('Housekeeping does NOT see the REPORTS tab (still Owner/Admin only)', !reportsTabVisibleForHousekeeping);
+
+    await pageH.click('[data-tab="admin"]');
+    await pageH.waitForTimeout(400);
+    const hkAdminBody = await pageH.textContent('#mainArea');
+    log('Housekeeping\'s Admin tab opens directly on Task Type Management (no hub)', /Task Type Management/.test(hkAdminBody));
+    log('Housekeeping\'s Admin tab shows none of the other admin features', !/User Management/.test(hkAdminBody) && !/Dashboard Management/.test(hkAdminBody) && !/Floor & Room Management/.test(hkAdminBody) && !/Dashboard Image/.test(hkAdminBody) && !/Password Reset Requests/.test(hkAdminBody));
+    const hkBackButtonCount = await pageH.locator('.admin-back-row').count();
+    log('Housekeeping\'s Task Type Management has no "back to hub" link (there is no hub for this role)', hkBackButtonCount === 0);
+
+    // Housekeeping can actually use Task Type Management end-to-end, not just see it
+    await pageH.fill('.text-input >> nth=0', 'Housekeeping Test Type');
+    await pageH.click('.chip:has-text("Housekeeping")');
+    await pageH.click('button:has-text("+ ADD TASK TYPE")');
+    await pageH.waitForTimeout(500);
+    const hkTypesAfterAdd = await pageH.evaluate(async () => (await api('GET', '/api/admin/task-types')).taskTypes);
+    log('Housekeeping can add a new task type via Task Type Management', hkTypesAfterAdd.some(t => t.name === 'Housekeeping Test Type'));
+
+    // But Housekeeping is still blocked (403) from every OTHER admin endpoint — backend-enforced, not just hidden UI
+    const housekeepingBlockedEndpoints = [
+      ['GET', '/api/admin/dashboard-cards'],
+      ['GET', '/api/admin/floors'],
+      ['GET', '/api/users'],
+      ['GET', '/api/reports/summary?period=daily'],
+    ];
+    for (const [method, path] of housekeepingBlockedEndpoints) {
+      const status = await pageH.evaluate(async ([m, p]) => {
+        try { await api(m, p); return 'allowed'; } catch (e) { return e.status; }
+      }, [method, path]);
+      log(`Housekeeping ${method} ${path} is still blocked with 403 (no broader admin access)`, status === 403, 'got=' + status);
+    }
+
     // ---- All active staff can create a task (Maintenance: sumon) ----
     const ctxM = await browser.newContext();
     const pageM = await ctxM.newPage();
@@ -170,7 +210,7 @@ const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/logi
     const f4Again = floorsAfterRoom.find(f => f.name === 'Fourth Floor');
     log('Fourth Floor (401-406) is unaffected by the new Floor/Room management activity', f4Again && JSON.stringify(f4Again.rooms) === JSON.stringify([401,402,403,404,405,406]));
 
-    await ctxA.close(); await ctxS.close(); await ctxM.close();
+    await ctxA.close(); await ctxS.close(); await ctxM.close(); await ctxH.close();
   } catch (e) {
     log('UNEXPECTED ERROR', false, e.stack || e.message);
   }
