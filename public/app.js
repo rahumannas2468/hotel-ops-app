@@ -33,6 +33,7 @@ async function api(method, path, body){
 let FLOORS = [], DEPARTMENTS = [], TASK_TYPES = [], DELIVERY_TYPES = [], TASK_CATEGORIES = [];
 let DAY_NAMES = [], DAY_NAMES_FULL = [], ROLES = [], SLA_MIN = { Urgent:15, Normal:30 };
 let DASHBOARD_CARDS = [];
+let LEAVE_TYPES = [], LEAVE_REQUESTER_ROLES = [];
 
 async function loadConstants(){
   const c = await api('GET', '/api/constants');
@@ -40,6 +41,7 @@ async function loadConstants(){
   TASK_CATEGORIES = c.taskCategories || ['Reception','Housekeeping','Maintenance','Coffee Shop'];
   DAY_NAMES = c.dayNames; DAY_NAMES_FULL = c.dayNamesFull; ROLES = c.roles; SLA_MIN = c.slaMin;
   DASHBOARD_CARDS = c.dashboardCards || [];
+  LEAVE_TYPES = c.leaveTypes || []; LEAVE_REQUESTER_ROLES = c.leaveRequesterRoles || [];
 }
 
 /* =========================================================
@@ -67,6 +69,22 @@ function isHousekeeping(){ return !!(State.me && State.me.dept === 'Housekeeping
 // keeps every existing admin permission unchanged.
 function canManageTaskTypes(){ return isAdmin() || isHousekeeping(); }
 function canCreateTasks(){ return !!State.me; } // all active staff — disabled accounts are rejected by backend auth before State.me is ever set
+
+// ---- Leave Management (2026-09) ----
+// Who can submit a Leave Request — the 5 operational roles the feature
+// spec lists (server.js independently enforces the same list; this is
+// purely for what the UI shows).
+function isLeaveRequester(){ return !!(State.me && LEAVE_REQUESTER_ROLES.includes(State.me.role)); }
+// Who can act on at least one of the 3 approval stages.
+function isLeaveApprover(){ return !!(State.me && (State.me.role==='Accounts' || State.me.role==='Manager' || State.me.role==='Owner / Admin')); }
+// Which single stage THIS user's role approves, or null.
+function myApprovalStage(){
+  if(!State.me) return null;
+  if(State.me.role==='Accounts') return 'accounts';
+  if(State.me.role==='Manager') return 'manager';
+  if(State.me.role==='Owner / Admin') return 'owner';
+  return null;
+}
 function staffById(id){ return State.staff.find(e => e.id === id); }
 function displayName(id){ if(!id) return null; const e = staffById(id); return escapeHtml(e ? e.name : id); }
 function canViewEmployeeDetail(targetId){ return isAdmin() || (State.me && State.me.id === targetId); }
@@ -1763,12 +1781,24 @@ function renderMain(){
   // Management (see canManageTaskTypes() / renderAdminScreen()). Reports
   // stays Owner/Admin only.
   document.getElementById('navAdminBtn').style.display = canManageTaskTypes() ? 'flex' : 'none';
+  // LEAVE tab: visible to every logged-in user — requester roles submit
+  // requests from it, approver roles (Accounts/Manager/Owner-Admin) see
+  // their approval queue in it, and Owner/Admin additionally gets the
+  // full Leave Management + Reports view inside it. Nobody is excluded
+  // outright the way Reports/Admin are, so no display-toggle is needed.
+  const leaveBadgeEl = document.getElementById('leaveBadge');
+  if(leaveBadgeEl){
+    const n = LeaveState.unread || 0;
+    leaveBadgeEl.textContent = n>99?'99+':String(n);
+    leaveBadgeEl.classList.toggle('hidden', n===0);
+  }
   if(State.activeTab==='home') renderHome();
   else if(State.activeTab==='tasks') renderTasksScreen();
   else if(State.activeTab==='staff') renderStaffScreen();
   else if(State.activeTab==='shifts') renderShiftsScreen();
   else if(State.activeTab==='reports') renderReportsScreen();
   else if(State.activeTab==='admin') renderAdminScreen();
+  else if(State.activeTab==='leave') renderLeaveScreen();
 }
 
 /* =========================================================
@@ -1865,7 +1895,10 @@ async function refreshData(){
   // the following poll once the field isn't focused) picks up the fetch.
   const activeId = document.activeElement && document.activeElement.id;
   const typingInTaskTypeForm = activeId === 'ttNameInput' || activeId === 'ttSlaMinInput';
-  if(!document.getElementById('appShell').classList.contains('hidden') && !typingInTaskTypeForm) renderMain();
+  // Same class of bug, same fix, for the Leave Request / Reject-reason
+  // forms added 2026-09 — see the comment above.
+  const typingInLeaveForm = activeId === 'leaveReasonInput' || activeId === 'leaveNotesInput' || activeId === 'leaveRejectReasonInput' || activeId === 'leaveTypeNameInput';
+  if(!document.getElementById('appShell').classList.contains('hidden') && !typingInTaskTypeForm && !typingInLeaveForm) renderMain();
 }
 function startPolling(){
   if(pollTimer) return;
@@ -2554,6 +2587,507 @@ const App = {
 };
 
 /* =========================================================
+   LEAVE MANAGEMENT (added 2026-09)
+   Self-contained section: its own state object, its own render
+   functions, and its own App methods (added via Object.assign below so
+   the huge existing `App` object literal above never has to be touched).
+   Mirrors the same conventions used everywhere else in this file
+   (State-driven render*Screen functions, chip-row pickers, .btn/.text-input
+   classes, adminBackBtn()-style back links) so it looks and behaves like
+   a native part of the app rather than a bolted-on feature.
+========================================================= */
+const LeaveState = {
+  view: 'hub', // 'hub' | 'request' | 'mine' | 'approvals' | 'detail' | 'adminList' | 'adminTypes' | 'reports'
+  returnTo: 'hub', // where the back-link on the detail screen goes
+  form: { leaveType:'', fromDate:'', toDate:'', reason:'', notes:'' }, formError:null, formSubmitting:false,
+  mine:null, mineLoading:false, mineError:null,
+  approvals:null, approvalsLoading:false, approvalsError:null,
+  detailId:null, detail:null, detailLoading:false, detailError:null,
+  rejectOpen:false, rejectReason:'', rejectSubmitting:false, rejectError:null,
+  unread:0,
+  admin:{ requests:null, onLeaveToday:[], upcoming:[], loading:false, error:null, filters:{ status:'', department:'' } },
+  types:{ list:null, loading:false, newName:'', error:null },
+  reports:{ kind:'department', fromDate:'', toDate:'', month:'', year:'', employeeId:'', data:null, loading:false, error:null },
+};
+
+// Own back-button (not adminBackBtn(), whose onclick is hardcoded to the
+// ADMIN tab's hub) — same visual style (.admin-back-row), but routes back
+// within the Leave tab: from the detail screen it returns to wherever the
+// user came from (My Requests / Approvals / All Requests / Reports),
+// from every other Leave sub-screen it returns to the Leave hub.
+function leaveBackBtn(){
+  return '<div class="admin-back-row" onclick="App.leaveGoBack()">‹ Leave</div>';
+}
+function leaveDaysPreview(from, to){
+  if(!from || !to) return null;
+  const a = new Date(from+'T12:00:00Z'), b = new Date(to+'T12:00:00Z');
+  if(isNaN(a.getTime()) || isNaN(b.getTime()) || b < a) return null;
+  return Math.round((b-a)/86400000) + 1;
+}
+function leaveOverallLabel(s){
+  return { PENDING:'PENDING APPROVAL', IN_REVIEW:'IN REVIEW', APPROVED:'APPROVED', REJECTED:'REJECTED', CANCELLED:'CANCELLED' }[s] || s;
+}
+function leaveOverallPillClass(s){
+  return { PENDING:'leave-pill-new', IN_REVIEW:'leave-pill-inprogress', APPROVED:'leave-pill-completed', REJECTED:'leave-pill-overdue', CANCELLED:'leave-pill-cancelled' }[s] || '';
+}
+function leaveStageRowHtml(label, stage){
+  const s = stage.status;
+  const icon = s==='APPROVED' ? '✓' : s==='REJECTED' ? '✗' : '⏳';
+  const cls = s==='APPROVED' ? 'ok' : s==='REJECTED' ? 'bad' : 'pending';
+  let line = '<div class="leave-stage-row '+cls+'"><span class="leave-stage-label">'+label+'</span><span class="leave-stage-val">'+icon+' '+s+'</span></div>';
+  if(s!=='PENDING' && stage.by){
+    line += '<div class="leave-stage-meta">by '+displayName(stage.by)+' &middot; '+new Date(stage.at).toLocaleString()+(stage.note?' &middot; "'+escapeHtml(stage.note)+'"':'')+'</div>';
+  }
+  return line;
+}
+// Client-side mirror of leave.js currentStage() — which stage (if any) is
+// currently awaiting action. Only meaningful while status is PENDING/IN_REVIEW.
+function leaveCurrentStage(row){
+  if(row.status!=='PENDING' && row.status!=='IN_REVIEW') return null;
+  if(row.accounts.status==='PENDING') return 'accounts';
+  if(row.manager.status==='PENDING') return 'manager';
+  if(row.owner.status==='PENDING') return 'owner';
+  return null;
+}
+
+function leaveCardHtml(row, opts){
+  opts = opts || {};
+  let html = '<div class="leave-card" onclick="App.leaveOpenDetail('+row.id+', \''+(opts.from||'hub')+'\')">';
+  html += '<div class="leave-card-top">';
+  if(opts.showEmployee) html += '<div class="leave-card-emp">'+displayName(row.userId)+' <span class="leave-card-dept">&middot; '+escapeHtml(row.department)+'</span></div>';
+  html += '<span class="leave-pill '+leaveOverallPillClass(row.status)+'">'+leaveOverallLabel(row.status)+'</span>';
+  html += '</div>';
+  html += '<div class="leave-card-type">'+escapeHtml(row.leaveType)+'</div>';
+  html += '<div class="leave-card-dates">'+row.fromDate+' &rarr; '+row.toDate+' <span class="leave-card-days">('+row.days+' Day'+(row.days===1?'':'s')+')</span></div>';
+  html += '</div>';
+  return html;
+}
+
+function renderLeaveScreen(){
+  if(LeaveState.view==='request') return renderLeaveRequestForm();
+  if(LeaveState.view==='mine') return renderLeaveMine();
+  if(LeaveState.view==='approvals') return renderLeaveApprovals();
+  if(LeaveState.view==='detail') return renderLeaveDetail();
+  if(LeaveState.view==='adminList') return renderLeaveAdminList();
+  if(LeaveState.view==='adminTypes') return renderLeaveTypesAdmin();
+  if(LeaveState.view==='reports') return renderLeaveReports();
+  return renderLeaveHub();
+}
+function renderLeaveHub(){
+  let html = '<div class="section-title" style="margin-top:4px;">Leave</div>';
+  html += '<div class="admin-hub-list">';
+  if(isLeaveRequester()){
+    html += adminHubCardHtml('📝','Request Leave','Submit a new leave request','App.leaveOpenRequestForm()');
+    html += adminHubCardHtml('📋','My Requests','Track the status of your own requests','App.leaveOpenMine()');
+  }
+  if(isLeaveApprover()){
+    html += adminHubCardHtml('✅','Approvals','Requests waiting for your approval','App.leaveOpenApprovals()', (LeaveState.approvals&&LeaveState.approvals.length)||null);
+  }
+  if(isAdmin()){
+    html += adminHubCardHtml('🗂️','All Leave Requests','Every request — filter by employee, department, status','App.leaveOpenAdmin()');
+    html += adminHubCardHtml('🏷️','Leave Types','Add or disable leave types','App.leaveOpenTypesAdmin()');
+    html += adminHubCardHtml('📊','Leave Reports','Department / Monthly / Annual / Employee summaries','App.leaveOpenReports()');
+  }
+  html += '</div>';
+  if(!isLeaveRequester() && !isLeaveApprover() && !isAdmin()){
+    html += '<div class="empty-state" style="padding:40px 16px;"><div class="big">🌴</div>Leave Management is not available for your role.</div>';
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Request Leave ---- */
+function renderLeaveRequestForm(){
+  if(!isLeaveRequester()){
+    document.getElementById('mainArea').innerHTML = '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Your role cannot submit a Leave Request.</div>';
+    return;
+  }
+  const f = LeaveState.form;
+  let html = leaveBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Request Leave</div>';
+  if(LeaveState.formError) html += '<div class="banner-error">'+escapeHtml(LeaveState.formError)+'</div>';
+  html += '<div class="field-label" style="margin-top:0;">Leave Type</div>';
+  html += '<div class="chip-row">'+LEAVE_TYPES.map(t=>'<button class="chip'+(f.leaveType===t?' selected':'')+'" onclick="App.leaveSetForm(\'leaveType\',\''+t+'\')">'+escapeHtml(t)+'</button>').join('')+'</div>';
+  html += '<div class="field-label">From Date</div>';
+  html += '<input type="date" class="text-input" value="'+(f.fromDate||'')+'" onchange="App.leaveSetForm(\'fromDate\',this.value)">';
+  html += '<div class="field-label">To Date</div>';
+  html += '<input type="date" class="text-input" value="'+(f.toDate||'')+'" onchange="App.leaveSetForm(\'toDate\',this.value)">';
+  const days = leaveDaysPreview(f.fromDate, f.toDate);
+  if(f.fromDate && f.toDate){
+    html += days===null
+      ? '<div class="banner-error" style="margin-top:8px;">To Date cannot be before From Date.</div>'
+      : '<div class="chosen-room" style="margin-top:8px;">'+days+' Day'+(days===1?'':'s')+'</div>';
+  }
+  html += '<div class="field-label">Reason</div>';
+  html += '<textarea id="leaveReasonInput" placeholder="e.g. Family event back home" oninput="App.leaveSetForm(\'reason\',this.value)">'+escapeHtml(f.reason||'')+'</textarea>';
+  html += '<div class="field-label">Notes (optional)</div>';
+  html += '<textarea id="leaveNotesInput" placeholder="Anything else your approver should know" oninput="App.leaveSetForm(\'notes\',this.value)">'+escapeHtml(f.notes||'')+'</textarea>';
+  const ready = f.leaveType && f.fromDate && f.toDate && days!==null && f.reason && f.reason.trim();
+  html += '<button class="btn btn-primary" id="leaveSubmitBtn" '+(ready && !LeaveState.formSubmitting?'':'disabled')+' onclick="App.leaveSubmitRequest()">'+(LeaveState.formSubmitting?'SUBMITTING…':'SUBMIT REQUEST')+'</button>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- My Requests ---- */
+function renderLeaveMine(){
+  let html = leaveBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">My Requests</div>';
+  if(LeaveState.mineError) html += '<div class="banner-error">'+escapeHtml(LeaveState.mineError)+'</div>';
+  if(LeaveState.mineLoading) html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  else if(!LeaveState.mine || !LeaveState.mine.length) html += '<div class="empty-state" style="padding:40px 16px;"><div class="big">🌴</div>No leave requests yet.</div>';
+  else html += LeaveState.mine.map(r=>leaveCardHtml(r, {from:'mine'})).join('');
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Approvals queue ---- */
+function renderLeaveApprovals(){
+  let html = leaveBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Approvals</div>';
+  if(LeaveState.approvalsError) html += '<div class="banner-error">'+escapeHtml(LeaveState.approvalsError)+'</div>';
+  if(LeaveState.approvalsLoading) html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  else if(!LeaveState.approvals || !LeaveState.approvals.length) html += '<div class="empty-state" style="padding:40px 16px;"><div class="big">✅</div>Nothing waiting for your approval.</div>';
+  else html += LeaveState.approvals.map(r=>leaveCardHtml(r, {from:'approvals', showEmployee:true})).join('');
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Detail (shared by My Requests / Approvals / Admin list) ---- */
+function renderLeaveDetail(){
+  let html = leaveBackBtn();
+  if(LeaveState.detailLoading || !LeaveState.detail){
+    html += '<div class="empty-state" style="padding:24px 16px;">'+(LeaveState.detailError?escapeHtml(LeaveState.detailError):'Loading…')+'</div>';
+    document.getElementById('mainArea').innerHTML = html; return;
+  }
+  const r = LeaveState.detail;
+  html += '<div class="section-title" style="margin-top:4px;">'+escapeHtml(r.leaveType)+'</div>';
+  if(isAdmin() || isLeaveApprover()) html += '<div style="font-size:13px;color:var(--text-dim);margin-bottom:6px;">'+displayName(r.userId)+' &middot; '+escapeHtml(r.department)+'</div>';
+  html += '<div class="leave-detail-dates">'+r.fromDate+' &rarr; '+r.toDate+' <span class="leave-card-days">('+r.days+' Day'+(r.days===1?'':'s')+')</span></div>';
+  html += '<div style="margin:8px 0;"><span class="leave-pill '+leaveOverallPillClass(r.status)+'">'+leaveOverallLabel(r.status)+'</span></div>';
+  html += '<div class="field-label" style="margin-top:14px;">Reason</div><div class="leave-detail-text">'+escapeHtml(r.reason)+'</div>';
+  if(r.notes) html += '<div class="field-label">Notes</div><div class="leave-detail-text">'+escapeHtml(r.notes)+'</div>';
+  html += '<div class="field-label" style="margin-top:14px;">Approval Progress</div>';
+  html += '<div class="leave-stage-box">';
+  html += leaveStageRowHtml('Accounts', r.accounts);
+  html += leaveStageRowHtml('Manager', r.manager);
+  html += leaveStageRowHtml('Owner', r.owner);
+  html += '</div>';
+  if(r.status==='REJECTED'){
+    html += '<div class="banner-error" style="margin-top:10px;"><b>Rejected</b><br>By: '+displayName(r.rejectedBy)+'<br>Reason: '+escapeHtml(r.rejectedReason)+'<br>'+new Date(r.rejectedAt).toLocaleString()+'</div>';
+  }
+  if(r.status==='CANCELLED'){
+    html += '<div class="empty-state" style="padding:10px 0;">Cancelled by '+displayName(r.cancelledBy)+' on '+new Date(r.cancelledAt).toLocaleString()+'</div>';
+  }
+
+  // ---- Actions ----
+  const myTurn = leaveCurrentStage(r);
+  const iAmApproverForThisStage = myTurn && myApprovalStage()===myTurn && r.userId!==State.me.id;
+  if(iAmApproverForThisStage){
+    html += '<div class="leave-action-row">';
+    html += '<button class="btn btn-primary" onclick="App.leaveApprove('+r.id+')">APPROVE</button>';
+    html += '<button class="btn btn-outline" style="border-color:var(--overdue);color:var(--overdue);" onclick="App.leaveOpenRejectDialog('+r.id+')">REJECT</button>';
+    html += '</div>';
+  }
+  const iAmOwnerAndCancellable = r.userId===State.me.id && (r.status==='PENDING' || r.status==='IN_REVIEW');
+  if(iAmOwnerAndCancellable){
+    html += '<button class="btn btn-outline" onclick="App.leaveCancelConfirm('+r.id+')">CANCEL REQUEST</button>';
+  }
+
+  if(LeaveState.rejectOpen && LeaveState.rejectId===r.id){
+    html += '<div class="field-label" style="margin-top:16px;">Rejection Reason</div>';
+    if(LeaveState.rejectError) html += '<div class="banner-error">'+escapeHtml(LeaveState.rejectError)+'</div>';
+    html += '<textarea id="leaveRejectReasonInput" placeholder="Explain why this request is being rejected" oninput="App.leaveSetRejectReason(this.value)">'+escapeHtml(LeaveState.rejectReason||'')+'</textarea>';
+    html += '<button class="btn btn-primary" id="leaveRejectSubmitBtn" style="background:var(--overdue);" '+(LeaveState.rejectReason&&LeaveState.rejectReason.trim()&&!LeaveState.rejectSubmitting?'':'disabled')+' onclick="App.leaveSubmitReject()">'+(LeaveState.rejectSubmitting?'SUBMITTING…':'CONFIRM REJECT')+'</button>';
+    html += '<button class="btn btn-outline" onclick="App.leaveCloseRejectDialog()">Cancel</button>';
+  }
+
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Admin: All Leave Requests ---- */
+function renderLeaveAdminList(){
+  let html = leaveBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">All Leave Requests</div>';
+  const fl = LeaveState.admin.filters;
+  html += '<div class="field-label" style="margin-top:0;">Status</div>';
+  html += '<div class="chip-row">'+['','PENDING','IN_REVIEW','APPROVED','REJECTED','CANCELLED'].map(s=>'<button class="chip'+(fl.status===s?' selected':'')+'" onclick="App.leaveSetAdminFilter(\'status\',\''+s+'\')">'+(s?leaveOverallLabel(s):'All')+'</button>').join('')+'</div>';
+  html += '<div class="field-label">Department</div>';
+  html += '<div class="chip-row">'+[''].concat(DEPARTMENTS).map(d=>'<button class="chip'+(fl.department===d?' selected':'')+'" onclick="App.leaveSetAdminFilter(\'department\',\''+d+'\')">'+(d||'All')+'</button>').join('')+'</div>';
+  if(LeaveState.admin.error) html += '<div class="banner-error">'+escapeHtml(LeaveState.admin.error)+'</div>';
+
+  if(LeaveState.admin.onLeaveToday && LeaveState.admin.onLeaveToday.length){
+    html += '<div class="field-label" style="margin-top:16px;">On Leave Today</div>';
+    html += LeaveState.admin.onLeaveToday.map(r=>leaveCardHtml(r,{from:'adminList',showEmployee:true})).join('');
+  }
+  if(LeaveState.admin.upcoming && LeaveState.admin.upcoming.length){
+    html += '<div class="field-label" style="margin-top:16px;">Upcoming Leave</div>';
+    html += LeaveState.admin.upcoming.slice(0,5).map(r=>leaveCardHtml(r,{from:'adminList',showEmployee:true})).join('');
+  }
+  html += '<div class="field-label" style="margin-top:16px;">All Requests</div>';
+  if(LeaveState.admin.loading) html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  else if(!LeaveState.admin.requests || !LeaveState.admin.requests.length) html += '<div class="empty-state" style="padding:24px 16px;">No requests match these filters.</div>';
+  else html += LeaveState.admin.requests.map(r=>leaveCardHtml(r,{from:'adminList',showEmployee:true})).join('');
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Admin: Leave Types ---- */
+function renderLeaveTypesAdmin(){
+  let html = leaveBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Leave Types</div>';
+  if(LeaveState.types.error) html += '<div class="banner-error">'+escapeHtml(LeaveState.types.error)+'</div>';
+  if(LeaveState.types.loading || !LeaveState.types.list) html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  else {
+    html += LeaveState.types.list.map(t=>(
+      '<div class="um-card"><div class="um-name">'+escapeHtml(t.name)+(t.enabled?'':' <span class="role-tag">DISABLED</span>')+'</div>'
+      +'<div class="um-actions">'+(t.enabled
+        ? '<button class="um-actionbtn danger" onclick="App.leaveToggleType('+t.id+',false)">Disable</button>'
+        : '<button class="um-actionbtn safe" onclick="App.leaveToggleType('+t.id+',true)">Enable</button>')+'</div></div>'
+    )).join('');
+  }
+  html += '<div class="field-label" style="margin-top:16px;">Add Leave Type</div>';
+  html += '<input class="text-input" id="leaveTypeNameInput" value="'+escapeHtml(LeaveState.types.newName||'')+'" placeholder="e.g. Hajj Leave" oninput="App.leaveSetNewTypeName(this.value)">';
+  html += '<button class="btn btn-primary" id="leaveAddTypeBtn" '+(LeaveState.types.newName&&LeaveState.types.newName.trim()?'':'disabled')+' onclick="App.leaveAddType()">ADD LEAVE TYPE</button>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Admin: Reports ---- */
+function renderLeaveReports(){
+  let html = leaveBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Leave Reports</div>';
+  const rp = LeaveState.reports;
+  html += '<div class="chip-row">'+[['department','Department'],['monthly','Monthly'],['annual','Annual'],['employee','Employee']].map(([k,label])=>'<button class="chip'+(rp.kind===k?' selected':'')+'" onclick="App.leaveSetReportKind(\''+k+'\')">'+label+'</button>').join('')+'</div>';
+  if(rp.kind==='department'){
+    html += '<div class="field-label">From Date</div><input type="date" class="text-input" value="'+(rp.fromDate||'')+'" onchange="App.leaveSetReportField(\'fromDate\',this.value)">';
+    html += '<div class="field-label">To Date</div><input type="date" class="text-input" value="'+(rp.toDate||'')+'" onchange="App.leaveSetReportField(\'toDate\',this.value)">';
+  } else if(rp.kind==='monthly'){
+    html += '<div class="field-label">Month</div><input type="month" class="text-input" value="'+(rp.month||'')+'" onchange="App.leaveSetReportField(\'month\',this.value)">';
+  } else if(rp.kind==='annual'){
+    html += '<div class="field-label">Year</div><input type="number" class="text-input" placeholder="e.g. 2026" value="'+(rp.year||'')+'" onchange="App.leaveSetReportField(\'year\',this.value)">';
+  } else if(rp.kind==='employee'){
+    html += '<div class="field-label">Employee</div><div class="chip-row">'+State.staff.map(e=>'<button class="chip'+(rp.employeeId===e.id?' selected':'')+'" onclick="App.leaveSetReportField(\'employeeId\',\''+e.id+'\')">'+escapeHtml(e.name)+'</button>').join('')+'</div>';
+  }
+  if(rp.error) html += '<div class="banner-error">'+escapeHtml(rp.error)+'</div>';
+  if(rp.loading) html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  else if(rp.data){
+    if(rp.kind==='department' || rp.kind==='monthly' || rp.kind==='annual'){
+      const rows = rp.data.department || rp.data.monthly || rp.data.annual || [];
+      if(!rows.length) html += '<div class="empty-state" style="padding:24px 16px;">No leave data for this period.</div>';
+      else html += '<div class="leave-report-table">' + rows.map(row=>(
+        '<div class="leave-report-row"><span>'+escapeHtml(row.department)+(row.leave_type?' &middot; '+escapeHtml(row.leave_type):'')+'</span><span>'+row.requests+' requests, '+(row.approvedDays||0)+' approved days</span></div>'
+      )).join('') + '</div>';
+    } else if(rp.kind==='employee'){
+      const rows = rp.data.employee || [];
+      if(!rows.length) html += '<div class="empty-state" style="padding:24px 16px;">No leave history for this employee.</div>';
+      else html += rows.map(r=>leaveCardHtml(r,{from:'reports'})).join('');
+    }
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- App controller methods for Leave (merged into the existing App
+   object rather than edited in-place, to keep this whole feature as one
+   self-contained, low-risk diff against the existing 2000+-line App
+   object literal above). Called exactly like any other App.xxx() method
+   from onclick="" attributes in the HTML built above. ---- */
+// Captured before Object.assign below overrides App.switchTab — the
+// override just adds "also refresh the Leave badge count when the Leave
+// tab is opened" on top of the existing behavior, without touching the
+// original ~2000-line App object literal above.
+const _origSwitchTab = App.switchTab;
+Object.assign(App, {
+  switchTab(tab){ _origSwitchTab(tab); if(tab==='leave') App.leaveLoadNotifications(); },
+  leaveGoHub(){ LeaveState.view='hub'; App.switchTab('leave'); },
+  leaveGoBack(){
+    if(LeaveState.view==='detail'){
+      if(LeaveState.returnTo==='mine') return App.leaveOpenMine();
+      if(LeaveState.returnTo==='approvals') return App.leaveOpenApprovals();
+      if(LeaveState.returnTo==='adminList') return App.leaveOpenAdmin();
+      if(LeaveState.returnTo==='reports') return App.leaveOpenReports();
+    }
+    return App.leaveGoHub();
+  },
+  leaveOpenRequestForm(){
+    LeaveState.form = { leaveType:'', fromDate:'', toDate:'', reason:'', notes:'' };
+    LeaveState.formError = null;
+    LeaveState.view='request'; renderLeaveScreen();
+  },
+  // 'reason'/'notes' are free-text fields typed character-by-character —
+  // a full renderLeaveScreen() on every keystroke would rebuild the
+  // textarea's DOM node and steal focus / close the mobile keyboard after
+  // every character, exactly the bug already root-caused and fixed for
+  // Task Type Management's Name field (see refreshData()'s
+  // typingInLeaveForm guard above for the matching background-poll half
+  // of that same fix). So here: update state, then patch just the submit
+  // button's disabled attribute directly — never rebuild the DOM while
+  // this field is focused. 'leaveType' (chip) and the date fields
+  // (onchange, not oninput) don't have this problem, so they still take
+  // the normal full-render path.
+  leaveSetForm(key,val){
+    LeaveState.form[key]=val; LeaveState.formError=null;
+    if(key==='reason' || key==='notes'){
+      const f = LeaveState.form;
+      const days = leaveDaysPreview(f.fromDate, f.toDate);
+      const ready = f.leaveType && f.fromDate && f.toDate && days!==null && f.reason && f.reason.trim();
+      const btn = document.getElementById('leaveSubmitBtn');
+      if(btn) btn.disabled = !ready;
+      return;
+    }
+    renderLeaveScreen();
+  },
+  async leaveSubmitRequest(){
+    const f = LeaveState.form;
+    LeaveState.formSubmitting = true; renderLeaveScreen();
+    try{
+      await api('POST','/api/leave/requests', { leaveType:f.leaveType, fromDate:f.fromDate, toDate:f.toDate, reason:f.reason, notes:f.notes });
+      LeaveState.formSubmitting = false;
+      showToast('Leave request submitted');
+      await App.leaveOpenMine();
+    }catch(e){
+      LeaveState.formSubmitting = false;
+      LeaveState.formError = e.message;
+      renderLeaveScreen();
+    }
+  },
+  async leaveOpenMine(){
+    LeaveState.view='mine'; LeaveState.mineLoading=true; LeaveState.mineError=null; renderLeaveScreen();
+    try{
+      const res = await api('GET','/api/leave/requests/mine');
+      LeaveState.mine = res.leaveRequests;
+    }catch(e){ LeaveState.mineError = e.message; }
+    LeaveState.mineLoading = false; renderLeaveScreen();
+  },
+  async leaveOpenApprovals(){
+    LeaveState.view='approvals'; LeaveState.approvalsLoading=true; LeaveState.approvalsError=null; renderLeaveScreen();
+    try{
+      const res = await api('GET','/api/leave/approvals');
+      LeaveState.approvals = res.leaveRequests;
+      LeaveState.approvalsBadge = res.leaveRequests.length || null;
+    }catch(e){ LeaveState.approvalsError = e.message; }
+    LeaveState.approvalsLoading = false; renderLeaveScreen();
+  },
+  async leaveOpenDetail(id, from){
+    LeaveState.view='detail'; LeaveState.returnTo = from || 'hub'; LeaveState.detail=null; LeaveState.detailLoading=true; LeaveState.detailError=null;
+    LeaveState.rejectOpen=false; LeaveState.rejectReason='';
+    renderLeaveScreen();
+    try{
+      const res = await api('GET','/api/leave/requests/'+id);
+      LeaveState.detail = res.leaveRequest;
+      LeaveState.detailId = id;
+    }catch(e){ LeaveState.detailError = e.message; }
+    LeaveState.detailLoading = false; renderLeaveScreen();
+  },
+  async leaveApprove(id){
+    try{
+      await api('POST','/api/leave/requests/'+id+'/approve', {});
+      showToast('Approved');
+      if(LeaveState.returnTo==='approvals') await App.leaveOpenApprovals();
+      else await App.leaveOpenDetail(id, LeaveState.returnTo);
+    }catch(e){ showToast(e.message); }
+  },
+  leaveOpenRejectDialog(id){ LeaveState.rejectOpen=true; LeaveState.rejectId=id; LeaveState.rejectReason=''; LeaveState.rejectError=null; renderLeaveScreen(); },
+  leaveCloseRejectDialog(){ LeaveState.rejectOpen=false; renderLeaveScreen(); },
+  // Same DOM-patch-not-full-render fix as leaveSetForm's reason/notes branch.
+  leaveSetRejectReason(val){
+    LeaveState.rejectReason=val;
+    const btn = document.getElementById('leaveRejectSubmitBtn');
+    if(btn) btn.disabled = !(val && val.trim());
+  },
+  async leaveSubmitReject(){
+    LeaveState.rejectSubmitting = true; renderLeaveScreen();
+    try{
+      await api('POST','/api/leave/requests/'+LeaveState.rejectId+'/reject', { reason: LeaveState.rejectReason });
+      LeaveState.rejectSubmitting = false; LeaveState.rejectOpen = false;
+      showToast('Rejected');
+      if(LeaveState.returnTo==='approvals') await App.leaveOpenApprovals();
+      else await App.leaveOpenDetail(LeaveState.rejectId, LeaveState.returnTo);
+    }catch(e){
+      LeaveState.rejectSubmitting = false;
+      LeaveState.rejectError = e.message;
+      renderLeaveScreen();
+    }
+  },
+  leaveCancelConfirm(id){
+    if(!confirm('Cancel this leave request?')) return;
+    App.leaveCancel(id);
+  },
+  async leaveCancel(id){
+    try{
+      await api('POST','/api/leave/requests/'+id+'/cancel', {});
+      showToast('Leave request cancelled');
+      await App.leaveOpenDetail(id, LeaveState.returnTo);
+    }catch(e){ showToast(e.message); }
+  },
+  async leaveOpenAdmin(){
+    LeaveState.view='adminList'; renderLeaveScreen();
+    await App.leaveLoadAdmin();
+  },
+  async leaveLoadAdmin(){
+    LeaveState.admin.loading=true; LeaveState.admin.error=null; renderLeaveScreen();
+    try{
+      const fl = LeaveState.admin.filters;
+      const qs = Object.keys(fl).filter(k=>fl[k]).map(k=>k+'='+encodeURIComponent(fl[k])).join('&');
+      const res = await api('GET','/api/leave/admin'+(qs?'?'+qs:''));
+      LeaveState.admin.requests = res.leaveRequests;
+      LeaveState.admin.onLeaveToday = res.onLeaveToday;
+      LeaveState.admin.upcoming = res.upcoming;
+    }catch(e){ LeaveState.admin.error = e.message; }
+    LeaveState.admin.loading = false; renderLeaveScreen();
+  },
+  leaveSetAdminFilter(key,val){ LeaveState.admin.filters[key]=val; App.leaveLoadAdmin(); },
+  async leaveOpenTypesAdmin(){
+    LeaveState.view='adminTypes'; renderLeaveScreen();
+    await App.leaveLoadTypes();
+  },
+  async leaveLoadTypes(){
+    LeaveState.types.loading=true; LeaveState.types.error=null; renderLeaveScreen();
+    try{ const res = await api('GET','/api/admin/leave-types'); LeaveState.types.list = res.leaveTypes; }
+    catch(e){ LeaveState.types.error = e.message; }
+    LeaveState.types.loading=false; renderLeaveScreen();
+  },
+  // Same DOM-patch-not-full-render fix as leaveSetForm's reason/notes branch.
+  leaveSetNewTypeName(val){
+    LeaveState.types.newName=val;
+    const btn = document.getElementById('leaveAddTypeBtn');
+    if(btn) btn.disabled = !(val && val.trim());
+  },
+  async leaveAddType(){
+    const name = (LeaveState.types.newName||'').trim();
+    if(!name) return;
+    try{
+      await api('POST','/api/admin/leave-types', { name });
+      LeaveState.types.newName='';
+      showToast('Leave type added');
+      await App.leaveLoadTypes();
+      await loadConstants(); // refresh LEAVE_TYPES so the Request form sees it immediately
+    }catch(e){ LeaveState.types.error = e.message; renderLeaveScreen(); }
+  },
+  async leaveToggleType(id, enabled){
+    try{ await api('POST','/api/admin/leave-types/'+id+'/'+(enabled?'enable':'disable'), {}); await App.leaveLoadTypes(); await loadConstants(); }
+    catch(e){ showToast(e.message); }
+  },
+  async leaveOpenReports(){ LeaveState.view='reports'; renderLeaveScreen(); await App.leaveLoadReports(); },
+  leaveSetReportKind(kind){ LeaveState.reports.kind=kind; LeaveState.reports.data=null; App.leaveLoadReports(); },
+  leaveSetReportField(key,val){ LeaveState.reports[key]=val; LeaveState.reports.data=null; App.leaveLoadReports(); },
+  async leaveLoadReports(){
+    const rp = LeaveState.reports;
+    if(rp.kind==='monthly' && !rp.month) return renderLeaveScreen();
+    if(rp.kind==='annual' && !rp.year) return renderLeaveScreen();
+    if(rp.kind==='employee' && !rp.employeeId) return renderLeaveScreen();
+    rp.loading=true; rp.error=null; renderLeaveScreen();
+    try{
+      const params = { kind: rp.kind };
+      if(rp.kind==='department'){ if(rp.fromDate) params.fromDate=rp.fromDate; if(rp.toDate) params.toDate=rp.toDate; }
+      if(rp.kind==='monthly') params.month = rp.month;
+      if(rp.kind==='annual') params.year = rp.year;
+      if(rp.kind==='employee') params.userId = rp.employeeId;
+      const qs = Object.keys(params).map(k=>k+'='+encodeURIComponent(params[k])).join('&');
+      rp.data = await api('GET','/api/leave/reports?'+qs);
+    }catch(e){ rp.error = e.message; }
+    rp.loading=false; renderLeaveScreen();
+  },
+  async leaveLoadNotifications(){
+    try{ const res = await api('GET','/api/leave/notifications'); LeaveState.unread = res.unread; renderMain(); }
+    catch(e){ /* non-fatal — badge just stays whatever it was */ }
+  },
+});
+
+/* =========================================================
    BOOTSTRAP
 ========================================================= */
 async function bootAppAfterAuth(){
@@ -2565,6 +3099,7 @@ async function bootAppAfterAuth(){
   renderMain();
   startPolling();
   App.loadDashboardImagePublic(); // sets #hotelBanner's src; falls back to /hotel-bg.jpg on any error
+  App.leaveLoadNotifications(); // populates the LEAVE nav tab's badge count on boot, not just on first visit
 }
 
 async function init(){

@@ -134,6 +134,19 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/></svg>
           ADMIN
         </button>
+        <!-- Leave Management (2026-09). Visible to everyone signed in —
+             requester roles use it to submit/track their own requests,
+             Accounts/Manager/Owner-Admin also see an Approvals queue in
+             it, and Owner/Admin additionally gets full Leave Management +
+             Reports inside it (see renderLeaveHub() in app.js). The badge
+             mirrors #bellBadge's pattern but counts unread Leave
+             notifications specifically — it never touches the existing
+             overdue-tasks bell. -->
+        <button class="nav-btn" data-tab="leave" id="navLeaveBtn" onclick="App.switchTab('leave')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-4.5-9.5-9A5.5 5.5 0 0 1 12 6a5.5 5.5 0 0 1 9.5 6c-2.5 4.5-9.5 9-9.5 9z"/><path d="M9 12l2 2 4-4"/></svg>
+          LEAVE
+          <span class="nav-badge hidden" id="leaveBadge">0</span>
+        </button>
       </div>
     </nav>
   </div>

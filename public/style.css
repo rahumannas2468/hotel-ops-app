@@ -436,3 +436,49 @@ input[type="date"].text-input,input[type="time"].text-input{color-scheme:light;}
 .dash-img-preview{display:block;width:100%;max-height:200px;object-fit:cover;border-radius:14px;border:1px solid var(--border);background:var(--surface3);}
 .dash-img-default-note{font-size:11px;color:var(--text-faint);margin-top:6px;text-align:center;}
 .dash-img-meta{font-size:11px;color:var(--text-faint);margin-top:12px;text-align:center;}
+
+/* ===================== LEAVE MANAGEMENT (2026-09) =====================
+   Reuses existing tokens/components throughout (NAS Navy/Crepe via
+   --nas-blue/--nas-crepe, the same status color pairs the task screens
+   already use, .um-card/.chip/.text-input/.banner-error/.empty-state) so
+   this feature matches the rest of the app rather than introducing a
+   second visual language. */
+#navLeaveBtn{position:relative;}
+.nav-badge{position:absolute;top:2px;right:calc(50% - 20px);background:var(--overdue);color:#fff;font-size:9px;font-weight:800;min-width:15px;height:15px;padding:0 3px;border-radius:9px;display:flex;align-items:center;justify-content:center;border:1.5px solid var(--surface);}
+.nav-badge.hidden{display:none;}
+
+.leave-card{background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow-sm);border-radius:13px;padding:12px 13px;margin-bottom:10px;cursor:pointer;}
+.leave-card:active{transform:scale(.98);}
+.leave-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;}
+.leave-card-emp{font-size:13.5px;font-weight:800;color:var(--text);}
+.leave-card-dept{color:var(--text-faint);font-weight:600;font-size:11.5px;}
+.leave-card-type{font-size:13px;font-weight:700;color:var(--nas-blue);margin-top:6px;}
+.leave-card-dates{font-size:12px;color:var(--text-dim);margin-top:2px;}
+.leave-card-days{color:var(--text-faint);}
+.leave-detail-dates{font-size:14px;font-weight:700;color:var(--text);margin-top:2px;}
+.leave-detail-text{background:var(--surface2);border-radius:10px;padding:10px 12px;font-size:13px;color:var(--text);margin-top:4px;white-space:pre-wrap;word-break:break-word;}
+
+/* Status pills — reuse the exact same semantic colors as task statuses
+   (new=amber/pending, inprogress=blue/in review, completed=green/approved,
+   overdue=red/rejected) instead of inventing a new palette. */
+.leave-pill{display:inline-block;font-size:10.5px;font-weight:800;letter-spacing:.3px;padding:4px 10px;border-radius:20px;text-transform:uppercase;}
+.leave-pill-new{background:var(--new-bg);color:var(--new);}
+.leave-pill-inprogress{background:var(--inprogress-bg);color:var(--inprogress);}
+.leave-pill-completed{background:var(--completed-bg);color:var(--completed);}
+.leave-pill-overdue{background:var(--overdue-bg);color:var(--overdue);}
+.leave-pill-cancelled{background:var(--surface3);color:var(--text-faint);}
+
+.leave-stage-box{background:var(--surface2);border-radius:12px;padding:10px 13px;margin-top:6px;}
+.leave-stage-row{display:flex;align-items:center;justify-content:space-between;padding:7px 0;font-size:13px;font-weight:700;color:var(--text);border-top:1px solid var(--border);}
+.leave-stage-row:first-child{border-top:none;}
+.leave-stage-row.ok .leave-stage-val{color:var(--completed);}
+.leave-stage-row.bad .leave-stage-val{color:var(--overdue);}
+.leave-stage-row.pending .leave-stage-val{color:var(--new);}
+.leave-stage-meta{font-size:10.5px;color:var(--text-faint);padding-bottom:6px;margin-top:-4px;}
+.leave-action-row{display:flex;gap:8px;margin-top:16px;}
+.leave-action-row .btn{margin-top:0;}
+
+.leave-report-table{margin-top:8px;}
+.leave-report-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:7px;font-size:12.5px;}
+.leave-report-row span:first-child{font-weight:700;color:var(--text);}
+.leave-report-row span:last-child{color:var(--text-dim);}
