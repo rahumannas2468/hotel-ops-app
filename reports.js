@@ -216,18 +216,41 @@ function buildReport(db, bounds){
   const taskTypeWise = Array.from(typeMap.values()).sort((a,b) => b.total - a.total);
 
   // ---- Employee performance (Reception/Housekeeping/Maintenance/Coffee Shop) ----
+  // Housekeeping Multi-Staff Task Assignment (2026-09): a multi-staff task
+  // has assigned_id=NULL (no single owner — see task_assignees), so the
+  // plain `t.assignedToId === u.id` filter below only ever catches
+  // single-assignee tasks, exactly as before this feature. Each employee's
+  // OWN contribution to a multi-staff task is attributed separately here,
+  // straight from THEIR OWN task_assignees row status (not the overall task
+  // status — one teammate finishing first must count as "completed" in
+  // their own personal stats even while the task itself is still
+  // IN_PROGRESS waiting on someone else). This only ever grows per-employee
+  // personal totals; department-wise/task-type-wise/overall totals above
+  // are still purely per-task and completely unaffected.
+  const taskIds = rows.map(r => r.id);
+  const assigneeRows = taskIds.length
+    ? db.prepare(`SELECT * FROM task_assignees WHERE task_id IN (${taskIds.map(()=>'?').join(',')})`).all(...taskIds)
+    : [];
+  const taskById = new Map(tasks.map(t => [t.id, t]));
   const employeePerformance = users
     .filter(u => OPERATIONAL_DEPTS.includes(u.department))
     .sort((a,b) => a.department.localeCompare(b.department) || a.name.localeCompare(b.name))
     .map(u => {
       const mine = tasks.filter(t => t.assignedToId === u.id);
+      const myAssigneeRows = assigneeRows.filter(a => a.user_id === u.id);
+      const myMulti = myAssigneeRows.map(a => {
+        const t = taskById.get(a.task_id);
+        if(!t) return null;
+        const personalStatus = a.status === 'COMPLETED' ? 'COMPLETED' : (a.status === 'ACCEPTED' ? 'IN_PROGRESS' : 'NEW');
+        return { status: personalStatus, overdue: personalStatus !== 'COMPLETED' && t.overdue };
+      }).filter(Boolean);
       return {
         id: u.id, name: u.name, dept: u.department,
-        assigned: mine.length,
-        completed: mine.filter(t => t.status==='COMPLETED').length,
-        pending: mine.filter(t => t.status==='NEW').length,
-        inProgress: mine.filter(t => t.status==='ACCEPTED'||t.status==='IN_PROGRESS').length,
-        overdue: mine.filter(t => t.overdue).length,
+        assigned: mine.length + myMulti.length,
+        completed: mine.filter(t => t.status==='COMPLETED').length + myMulti.filter(x=>x.status==='COMPLETED').length,
+        pending: mine.filter(t => t.status==='NEW').length + myMulti.filter(x=>x.status==='NEW').length,
+        inProgress: mine.filter(t => t.status==='ACCEPTED'||t.status==='IN_PROGRESS').length + myMulti.filter(x=>x.status==='IN_PROGRESS').length,
+        overdue: mine.filter(t => t.overdue).length + myMulti.filter(x=>x.overdue).length,
       };
     });
 

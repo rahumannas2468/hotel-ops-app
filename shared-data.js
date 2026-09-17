@@ -80,6 +80,16 @@ const LEAVE_TYPES_DEFAULT = ['Annual Leave','Sick Leave','Emergency Leave','Unpa
 const LEAVE_APPROVAL_STAGES = ['accounts','manager','owner'];
 const LEAVE_STAGE_ROLE = { accounts:'Accounts', manager:'Manager', owner:'Owner / Admin' };
 
+// Housekeeping Multi-Staff Task Assignment (2026-09). Departments listed
+// here can have a task assigned to 2+ employees at once (see POST
+// /api/tasks in server.js), each tracked with their own
+// Assigned/Accepted/Completed status in the task_assignees table. Shipped
+// for Housekeeping first per the feature spec; adding another department
+// (e.g. Maintenance) later is exactly one line here plus its own tests —
+// nothing about the schema, endpoints, or single-assignee path needs to
+// change.
+const MULTI_STAFF_DEPTS = ['Housekeeping'];
+
 function getFloor(room){
   const f = Math.floor(Number(room)/100);
   return {1:'First Floor',2:'Second Floor',3:'Third Floor',4:'Fourth Floor'}[f] || 'Unknown';
@@ -111,4 +121,5 @@ module.exports = {
   DAY_NAMES, DAY_NAMES_FULL, ROLES, SLA_MIN, getFloor, taskTypeDept,
   ROLE_DEPARTMENT, departmentForRole,
   LEAVE_REQUESTER_ROLES, LEAVE_TYPES_DEFAULT, LEAVE_APPROVAL_STAGES, LEAVE_STAGE_ROLE,
+  MULTI_STAFF_DEPTS,
 };

@@ -132,7 +132,32 @@ function taskObj(r){
     completionNote:r.completion_note || '', photo:r.photo || null,
     checklist:r.checklist ? JSON.parse(r.checklist) : null,
     checklistResult:r.checklist_result || null,
+    // Housekeeping Multi-Staff Task Assignment (2026-09): empty array for
+    // every existing/legacy single-assignee task (nothing about those rows
+    // changes at all — they keep using assignedId/status above exactly as
+    // before). Only tasks explicitly created/staffed with 2+ employees have
+    // entries here, one per assigned employee, each with its OWN
+    // Assigned -> Accepted -> Completed lifecycle. See task_assignees in
+    // db.js and the /api/tasks/:id/assignees/* routes below.
+    assignees: getAssigneesForTask(r.id),
   };
+}
+function assigneeObj(r){
+  const u = getUserById(r.user_id);
+  return {
+    userId:r.user_id, name: u ? u.name : r.user_id,
+    status:r.status, assignedAt:r.assigned_at, acceptedAt:r.accepted_at,
+    completedAt:r.completed_at, completionNote:r.completion_note || '',
+  };
+}
+function getAssigneesForTask(taskId){
+  return db.prepare('SELECT * FROM task_assignees WHERE task_id = ? ORDER BY id ASC').all(taskId).map(assigneeObj);
+}
+function assigneeCount(taskId){
+  return db.prepare('SELECT COUNT(*) AS c FROM task_assignees WHERE task_id = ?').get(taskId).c;
+}
+function getAssigneeRow(taskId, userId){
+  return db.prepare('SELECT * FROM task_assignees WHERE task_id = ? AND user_id = ?').get(taskId, userId);
 }
 
 /* ---------------------------------------------------------
@@ -316,6 +341,7 @@ route('GET', /^\/api\/constants$/, async (req,res) => {
     roles: SHARED.ROLES, slaMin: SHARED.SLA_MIN,
     dashboardCards: CONFIG.listDashboardCardsPublic(),
     leaveTypes: LEAVE.listLeaveTypesPublic(), leaveRequesterRoles: SHARED.LEAVE_REQUESTER_ROLES,
+    multiStaffDepts: SHARED.MULTI_STAFF_DEPTS,
   });
 });
 
@@ -496,7 +522,17 @@ route('GET', /^\/api\/tasks$/, async (req,res) => {
   if(u.role === 'Owner / Admin' || u.department === 'Reception'){
     rows = db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all();
   } else if(u.department === 'Housekeeping' || u.department === 'Maintenance' || u.department === 'Coffee Shop'){
-    rows = db.prepare('SELECT * FROM tasks WHERE assigned_id = ? OR (assigned_id IS NULL AND dept = ?) ORDER BY created_at DESC').all(u.id, u.department);
+    // Multi-Staff (2026-09): a task with rows in task_assignees is NOT
+    // "unassigned" even though assigned_id is NULL for it — it has real,
+    // specific assignees — so it must be excluded from the generic
+    // "unassigned task in my department" bucket (or every department
+    // colleague would wrongly see it as up-for-grabs) and instead only
+    // shown to the specific employees tracked in task_assignees for it.
+    rows = db.prepare(`SELECT * FROM tasks WHERE
+        assigned_id = ?
+        OR (assigned_id IS NULL AND dept = ? AND id NOT IN (SELECT task_id FROM task_assignees))
+        OR id IN (SELECT task_id FROM task_assignees WHERE user_id = ?)
+      ORDER BY created_at DESC`).all(u.id, u.department, u.id);
   } else {
     rows = []; // Accounts / other: no operational task access
   }
@@ -522,34 +558,70 @@ route('POST', /^\/api\/tasks$/, async (req,res) => {
   const taskTypeRow = CONFIG.findEnabledTaskType(type);
   if(!taskTypeRow) return sendJSON(res, 400, { error:'Invalid task type.' });
   const dept = SHARED.DEPARTMENTS.includes(body.dept) ? body.dept : taskTypeRow.category;
-  if(assignedId){
+
+  // Housekeeping Multi-Staff Task Assignment (2026-09). Deliberately scoped
+  // as narrowly as possible so the pre-existing single-assignee path is
+  // untouched byte-for-byte: this branch only ever runs when the caller
+  // explicitly sends 2+ ids AND the task's department is Housekeeping (the
+  // department this feature ships for first — see SHARED.MULTI_STAFF_DEPTS
+  // for how a future department gets opted in). Exactly 0 or 1 ids —
+  // whether sent via assignedIds or the classic assignedId — always falls
+  // straight through to the original single-assignee code below, unchanged.
+  let assignedIds = Array.isArray(body.assignedIds) ? body.assignedIds.map(String) : [];
+  assignedIds = Array.from(new Set(assignedIds)); // de-dupe
+  const isMultiStaff = assignedIds.length >= 2 && SHARED.MULTI_STAFF_DEPTS.includes(dept);
+  if(assignedIds.length && !isMultiStaff){
+    // 1 id (or a multi-select attempt on a non-enabled department) — fold
+    // back into the plain single-assignee field so nothing new happens.
+    assignedId = assignedId || assignedIds[0];
+    assignedIds = [];
+  }
+
+  if(isMultiStaff){
+    for(const id of assignedIds){
+      const a = getUserById(id);
+      if(!a || a.status !== 'ACTIVE') return sendJSON(res, 400, { error:'One of the assigned employees was not found or is inactive.' });
+      if(a.department !== dept) return sendJSON(res, 400, { error:a.name+' is not in the '+dept+' department.' });
+    }
+  } else if(assignedId){
     const a = getUserById(assignedId);
     if(!a || a.status !== 'ACTIVE') return sendJSON(res, 400, { error:'Assigned employee not found or inactive.' });
   }
 
   const now = Date.now();
-  // Task Timer Logic: if an employee is assigned right at creation, the
-  // working timer starts immediately — no separate accept/start step. The
-  // Task Type's CURRENT Expected Completion Time is snapshotted onto this
-  // task row right now so a later Admin edit to the Task Type's default SLA
-  // never retroactively changes this task's due time. Left unassigned, the
-  // task stays NEW with no timer fields set until someone is assigned.
+  // Task Timer Logic: if an employee (or, for Housekeeping, a staff team) is
+  // assigned right at creation, the working timer starts immediately — no
+  // separate accept/start step. The Task Type's CURRENT Expected Completion
+  // Time is snapshotted onto this task row right now so a later Admin edit
+  // to the Task Type's default SLA never retroactively changes this task's
+  // due time. Left unassigned, the task stays NEW with no timer fields set
+  // until someone is assigned. This is exactly one task-level timer shared
+  // by the whole team on a multi-staff task — an individual employee's
+  // later Accept never touches assignedAt/dueAt/slaMinSnapshot.
   let status = 'NEW';
   let assignedAt = null, dueAt = null, slaSnapshot = null, acceptedAt = null, acceptedBy = null;
-  if(assignedId){
+  if(assignedId || isMultiStaff){
     const slaMin = (taskTypeRow && Number(taskTypeRow.sla_min) > 0) ? Number(taskTypeRow.sla_min) : 30;
     assignedAt = now;
     slaSnapshot = slaMin;
     dueAt = now + slaMin*60000;
-    acceptedAt = now;
-    acceptedBy = assignedId;
     status = 'IN_PROGRESS';
+    if(!isMultiStaff){
+      // Legacy single-assignee semantics only: assignment IS acceptance.
+      acceptedAt = now;
+      acceptedBy = assignedId;
+    }
   }
   const info = db.prepare(`INSERT INTO tasks
     (room,type,dept,priority,description,assigned_id,status,created_by,created_at,assigned_at,due_at,sla_min_snapshot,accepted_at,accepted_by)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(room, type, dept, priority, description, assignedId, status, u.id, now, assignedAt, dueAt, slaSnapshot, acceptedAt, acceptedBy);
-  const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(info.lastInsertRowid);
+    .run(room, type, dept, priority, description, isMultiStaff ? null : assignedId, status, u.id, now, assignedAt, dueAt, slaSnapshot, acceptedAt, acceptedBy);
+  const taskId = info.lastInsertRowid;
+  if(isMultiStaff){
+    const insertAssignee = db.prepare(`INSERT INTO task_assignees (task_id, user_id, status, assigned_at) VALUES (?,?,'ASSIGNED',?)`);
+    assignedIds.forEach(id => insertAssignee.run(taskId, id, now));
+  }
+  const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
   sendJSON(res, 201, { task: taskObj(row) });
 });
 
@@ -598,6 +670,12 @@ route('POST', /^\/api\/tasks\/(\d+)\/reassign$/, async (req,res,params) => {
   const u = auth.user;
   if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
   if(row.status === 'COMPLETED') return sendJSON(res, 409, { error:'Cannot reassign a completed task.' });
+  // Multi-Staff tasks have no single owner to hand off — use
+  // /api/tasks/:id/assignees (add) and /api/tasks/:id/assignees/:userId/remove
+  // (remove) to change who's on the team instead.
+  if(assigneeCount(row.id) > 0){
+    return sendJSON(res, 409, { error:'This is a multi-staff task — add or remove individual staff instead of reassigning.' });
+  }
   const body = await readBody(req);
   const newAssignedId = body.assignedId ? String(body.assignedId) : '';
   if(!newAssignedId) return sendJSON(res, 400, { error:'assignedId is required.' });
@@ -625,7 +703,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/reset-timer$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!requireAdmin(auth, res)) return;
   const row = getTaskOr404(res, Number(params[0])); if(!row) return;
-  if(!row.assigned_id) return sendJSON(res, 409, { error:'Task has no assigned employee to reset a timer for.' });
+  if(!row.assigned_id && assigneeCount(row.id) === 0) return sendJSON(res, 409, { error:'Task has no assigned employee to reset a timer for.' });
   if(row.status === 'COMPLETED') return sendJSON(res, 409, { error:'Cannot reset the timer on a completed task.' });
   const now = Date.now();
   const taskTypeRow = CONFIG.findEnabledTaskType(row.type);
@@ -642,6 +720,12 @@ route('POST', /^\/api\/tasks\/(\d+)\/complete$/, async (req,res,params) => {
   const row = getTaskOr404(res, Number(params[0])); if(!row) return;
   const u = auth.user;
   if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
+  // Multi-Staff tasks are completed per-employee — see
+  // /api/tasks/:id/assignees/:userId/complete below. The task itself only
+  // reaches COMPLETED once every assigned employee has.
+  if(assigneeCount(row.id) > 0){
+    return sendJSON(res, 409, { error:'This is a multi-staff task — each employee completes their own participation.' });
+  }
   // ACCEPTED is accepted here too, purely so pre-existing historical rows
   // seeded/created before the Task Timer Logic change (which removed the
   // separate START WORK step) can still be completed — every task created
@@ -659,12 +743,117 @@ route('POST', /^\/api\/tasks\/(\d+)\/complete$/, async (req,res,params) => {
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 
+/* ---------------------------------------------------------
+   Housekeeping Multi-Staff Task Assignment (2026-09)
+   Each assigned employee tracks their OWN Assigned -> Accepted -> Completed
+   lifecycle here, entirely separate from the task-level status/timer
+   (tasks.status/assigned_at/due_at/sla_min_snapshot), which was already set
+   once at creation and is never touched by any of these routes. The task
+   only flips to COMPLETED once every one of its assignees has completed.
+--------------------------------------------------------- */
+function recomputeMultiTaskCompletion(taskId, actorId){
+  const all = db.prepare('SELECT * FROM task_assignees WHERE task_id = ?').all(taskId);
+  if(all.length && all.every(a => a.status === 'COMPLETED')){
+    const notes = all.map(a => {
+      const u = getUserById(a.user_id);
+      return (u ? u.name : a.user_id) + ': ' + (a.completion_note || '(no note)');
+    }).join(' | ');
+    db.prepare('UPDATE tasks SET status=?, completed_at=?, completed_by=?, completion_note=? WHERE id=?')
+      .run('COMPLETED', Date.now(), actorId, notes, taskId);
+  }
+}
+// Only the specific employee this row belongs to (or Owner/Admin, mirroring
+// the admin-override pattern used everywhere else in this file) may accept
+// or complete it — this is the explicit enforcement for "an employee cannot
+// update a colleague's participation status."
+function requireSelfOrAdmin(auth, res, targetUserId){
+  if(auth.user.id !== targetUserId && auth.user.role !== 'Owner / Admin'){
+    sendJSON(res, 403, { error:'You can only update your own assignment on this task.' });
+    return false;
+  }
+  return true;
+}
+route('POST', /^\/api\/tasks\/(\d+)\/assignees\/([^/]+)\/accept$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const row = getTaskOr404(res, Number(params[0])); if(!row) return;
+  const userId = params[1];
+  if(!requireSelfOrAdmin(auth, res, userId)) return;
+  const arow = getAssigneeRow(row.id, userId);
+  if(!arow) return sendJSON(res, 404, { error:'This employee is not assigned to this task.' });
+  if(arow.status !== 'ASSIGNED') return sendJSON(res, 409, { error:'Already '+arow.status.toLowerCase()+'.' });
+  db.prepare('UPDATE task_assignees SET status=?, accepted_at=? WHERE task_id=? AND user_id=?')
+    .run('ACCEPTED', Date.now(), row.id, userId);
+  sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
+});
+route('POST', /^\/api\/tasks\/(\d+)\/assignees\/([^/]+)\/complete$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const row = getTaskOr404(res, Number(params[0])); if(!row) return;
+  const userId = params[1];
+  if(!requireSelfOrAdmin(auth, res, userId)) return;
+  const arow = getAssigneeRow(row.id, userId);
+  if(!arow) return sendJSON(res, 404, { error:'This employee is not assigned to this task.' });
+  if(arow.status === 'COMPLETED') return sendJSON(res, 409, { error:'Already completed.' });
+  const body = await readBody(req);
+  const note = String(body.note || '').slice(0, 2000);
+  if(!note.trim()) return sendJSON(res, 400, { error:'A completion note is required.' });
+  db.prepare('UPDATE task_assignees SET status=?, completed_at=?, completion_note=?, accepted_at=COALESCE(accepted_at,?) WHERE task_id=? AND user_id=?')
+    .run('COMPLETED', Date.now(), note, Date.now(), row.id, userId);
+  // ONE employee completing does not complete the whole task — only once
+  // every assigned employee has (see requirements): recompute here.
+  recomputeMultiTaskCompletion(row.id, auth.user.id);
+  sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
+});
+// Admin-only roster changes (adding/removing a staff member from a
+// multi-staff task) — distinct from the self-service accept/complete above.
+// Mirrors /reassign's "never touch the already-running task-level timer"
+// rule: neither of these ever writes assigned_at/due_at/sla_min_snapshot.
+route('POST', /^\/api\/tasks\/(\d+)\/assignees$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = getTaskOr404(res, Number(params[0])); if(!row) return;
+  if(row.status === 'COMPLETED') return sendJSON(res, 409, { error:'Cannot change staff on a completed task.' });
+  if(assigneeCount(row.id) === 0) return sendJSON(res, 409, { error:'This is not a multi-staff task. Use reassign instead.' });
+  const body = await readBody(req);
+  const userId = body.userId ? String(body.userId) : '';
+  if(!userId) return sendJSON(res, 400, { error:'userId is required.' });
+  const a = getUserById(userId);
+  if(!a || a.status !== 'ACTIVE') return sendJSON(res, 400, { error:'Employee not found or inactive.' });
+  if(a.department !== row.dept) return sendJSON(res, 400, { error:a.name+' is not in the '+row.dept+' department.' });
+  if(getAssigneeRow(row.id, userId)) return sendJSON(res, 409, { error:'Already assigned to this task.' });
+  db.prepare(`INSERT INTO task_assignees (task_id, user_id, status, assigned_at) VALUES (?,?,'ASSIGNED',?)`)
+    .run(row.id, userId, Date.now());
+  sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
+});
+route('POST', /^\/api\/tasks\/(\d+)\/assignees\/([^/]+)\/remove$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = getTaskOr404(res, Number(params[0])); if(!row) return;
+  const userId = params[1];
+  const arow = getAssigneeRow(row.id, userId);
+  if(!arow) return sendJSON(res, 404, { error:'This employee is not assigned to this task.' });
+  // A completed employee's row is kept forever as history/audit — never
+  // removable, matching the app-wide rule that nothing here ever deletes
+  // historical work.
+  if(arow.status === 'COMPLETED') return sendJSON(res, 409, { error:'Cannot remove an employee who already completed their part — this is kept as history.' });
+  if(assigneeCount(row.id) <= 1) return sendJSON(res, 409, { error:'Cannot remove the last remaining staff member — reassign or complete the task instead.' });
+  db.prepare('DELETE FROM task_assignees WHERE task_id=? AND user_id=?').run(row.id, userId);
+  // Removing the only still-pending assignee can itself complete the task
+  // (everyone who's left already finished).
+  recomputeMultiTaskCompletion(row.id, auth.user.id);
+  sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
+});
+
 route('POST', /^\/api\/tasks\/(\d+)\/checklist$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
   const row = getTaskOr404(res, Number(params[0])); if(!row) return;
   const u = auth.user;
   if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
+  if(assigneeCount(row.id) > 0){
+    return sendJSON(res, 409, { error:'This is a multi-staff task — the checkout checklist is not yet supported for multi-staff tasks.' });
+  }
   if(row.status !== 'IN_PROGRESS' && row.status !== 'ACCEPTED') return sendJSON(res, 409, { error:'Task is not IN PROGRESS.' });
   if(row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
     return sendJSON(res, 403, { error:'Only the assigned employee can complete this task.' });

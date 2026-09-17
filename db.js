@@ -102,6 +102,31 @@ CREATE TABLE IF NOT EXISTS password_resets (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_password_resets_token_hash ON password_resets(token_hash);
+
+-- Housekeeping Multi-Staff Task Assignment (2026-09). Purely additive: no
+-- ALTER on the existing tasks table at all, so every historical task row
+-- (single-assignee, using tasks.assigned_id) is completely untouched and
+-- keeps working exactly as before. A task only gets rows here when it was
+-- created (or later staffed up) with 2+ employees selected — see server.js.
+-- Each row tracks ONE employee's own participation in ONE task through its
+-- own lifecycle: ASSIGNED -> ACCEPTED -> COMPLETED. The task-level timer
+-- (tasks.assigned_at/due_at/sla_min_snapshot) is unaffected by any of this —
+-- it still starts once, at task creation/staffing time, exactly like the
+-- existing single-assignee flow, and is never reset by an individual
+-- employee's accept/complete.
+CREATE TABLE IF NOT EXISTS task_assignees (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ASSIGNED',
+  assigned_at INTEGER,
+  accepted_at INTEGER,
+  completed_at INTEGER,
+  completion_note TEXT,
+  UNIQUE(task_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_assignees_task ON task_assignees(task_id);
+CREATE INDEX IF NOT EXISTS idx_task_assignees_user ON task_assignees(user_id);
 `);
 
 db.prepare(`INSERT OR IGNORE INTO report_settings (id, enabled, delivery_time) VALUES (1, 0, '23:59')`).run();
