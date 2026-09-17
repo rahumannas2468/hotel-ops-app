@@ -54,8 +54,31 @@ const TASK_CATEGORIES = ['Reception','Housekeeping','Maintenance','Coffee Shop']
 const DAY_NAMES = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const DAY_NAMES_FULL = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 
-const ROLES = ['Owner / Admin','Reception','Housekeeping','Maintenance','Coffee Shop','Accounts'];
+// 'Manager' added 2026-09 (Leave Management feature) as the 2nd of 3
+// required Leave approval stages (Accounts -> Manager -> Owner/Admin).
+// Like Owner/Admin it has no task work-queue of its own (see
+// ROLE_DEPARTMENT below) — it is an administrative/approval role only.
+const ROLES = ['Owner / Admin','Reception','Housekeeping','Maintenance','Coffee Shop','Accounts','Manager'];
 const SLA_MIN = { Urgent: 15, Normal: 30 };
+
+// Leave Management (2026-09). Only these 5 operational roles can submit a
+// Leave Request from the app — Accounts/Manager/Owner-Admin are the
+// approval chain, not requesters, so self-approval can never arise for
+// the two later stages. (An Accounts employee can still request leave;
+// see leave.js for how that single-approver edge case is handled.)
+const LEAVE_REQUESTER_ROLES = ['Reception','Housekeeping','Maintenance','Coffee Shop','Accounts'];
+// Initial Leave Types — seeded once into the leave_types table (see
+// leave.js) and Admin-editable from there afterwards (add / rename /
+// enable-disable), exactly like Task Types in config.js. This array is
+// only ever read for that one-time seed, never as a runtime allow-list —
+// so adding a 6th type later never requires touching this file or a
+// redeploy.
+const LEAVE_TYPES_DEFAULT = ['Annual Leave','Sick Leave','Emergency Leave','Unpaid Leave','Other'];
+// The 3 required approval stages, in order. Fixed by design (the feature
+// spec requires exactly Accounts -> Manager -> Owner/Admin) — not
+// admin-configurable, unlike Leave Types.
+const LEAVE_APPROVAL_STAGES = ['accounts','manager','owner'];
+const LEAVE_STAGE_ROLE = { accounts:'Accounts', manager:'Manager', owner:'Owner / Admin' };
 
 function getFloor(room){
   const f = Math.floor(Number(room)/100);
@@ -77,6 +100,7 @@ const ROLE_DEPARTMENT = {
   'Maintenance': 'Maintenance',
   'Coffee Shop': 'Coffee Shop',
   'Accounts': 'Accounts',
+  'Manager': 'Management',
 };
 function departmentForRole(role){
   return ROLE_DEPARTMENT[role] || 'Reception';
@@ -86,4 +110,5 @@ module.exports = {
   FLOORS, ALL_ROOMS, DEPARTMENTS, TASK_TYPES, DELIVERY_TYPES, TASK_CATEGORIES,
   DAY_NAMES, DAY_NAMES_FULL, ROLES, SLA_MIN, getFloor, taskTypeDept,
   ROLE_DEPARTMENT, departmentForRole,
+  LEAVE_REQUESTER_ROLES, LEAVE_TYPES_DEFAULT, LEAVE_APPROVAL_STAGES, LEAVE_STAGE_ROLE,
 };

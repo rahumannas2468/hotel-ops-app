@@ -33,6 +33,7 @@ const SHARED = require('./shared-data');
 const CONFIG = require('./config'); // floors/rooms/task types/dashboard cards — server/admin-controlled
 const REPORTS = require('./reports');
 const EMAIL = require('./email');
+const LEAVE = require('./leave'); // Leave Request / Leave Management (2026-09)
 
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -314,6 +315,7 @@ route('GET', /^\/api\/constants$/, async (req,res) => {
     dayNames: SHARED.DAY_NAMES, dayNamesFull: SHARED.DAY_NAMES_FULL,
     roles: SHARED.ROLES, slaMin: SHARED.SLA_MIN,
     dashboardCards: CONFIG.listDashboardCardsPublic(),
+    leaveTypes: LEAVE.listLeaveTypesPublic(), leaveRequesterRoles: SHARED.LEAVE_REQUESTER_ROLES,
   });
 });
 
@@ -995,6 +997,181 @@ route('PUT', /^\/api\/admin\/dashboard-image$/, async (req,res) => {
   const result = CONFIG.setDashboardImage(body.dataUri, auth.user.id);
   if(result.error) return sendJSON(res, 400, { error: result.error });
   sendJSON(res, 200, { image: result.image });
+});
+
+/* ---------------------------------------------------------
+   Leave Request / Leave Management (2026-09)
+   Every rule below is enforced HERE, independent of whatever the
+   frontend shows or hides — a direct API call from any role that
+   doesn't satisfy these checks gets 401/403, never a silent allow.
+--------------------------------------------------------- */
+function requireLeaveRequester(auth, res){
+  if(!auth){ sendJSON(res, 401, { error:'Not authenticated.' }); return false; }
+  if(!SHARED.LEAVE_REQUESTER_ROLES.includes(auth.user.role)){
+    sendJSON(res, 403, { error:'Your role cannot submit a Leave Request.' });
+    return false;
+  }
+  return true;
+}
+// Accounts / Manager / Owner-Admin — anyone who can act on at least one
+// approval stage, used for routes common to all three (e.g. viewing a
+// request's detail). Individual stage actions (approve/reject) are then
+// further checked inside leave.js against the SPECIFIC stage requested.
+function isApproverRole(role){ return role === 'Accounts' || role === 'Manager' || role === 'Owner / Admin'; }
+function requireApprover(auth, res){
+  if(!auth){ sendJSON(res, 401, { error:'Not authenticated.' }); return false; }
+  if(!isApproverRole(auth.user.role)){ sendJSON(res, 403, { error:'Not an approver role.' }); return false; }
+  return true;
+}
+function canViewLeaveRequest(auth, row){
+  if(auth.user.role === 'Owner / Admin') return true;
+  if(row.user_id === auth.user.id) return true;
+  if(isApproverRole(auth.user.role)) return true; // Accounts/Manager need to see requests to approve them
+  return false;
+}
+
+route('POST', /^\/api\/leave\/requests$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireLeaveRequester(auth, res)) return;
+  const body = await readBody(req);
+  const result = LEAVE.createLeaveRequest({
+    userId: auth.user.id, department: auth.user.department, leaveType: body.leaveType,
+    fromDate: body.fromDate, toDate: body.toDate, reason: body.reason, notes: body.notes,
+  });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  sendJSON(res, 201, { leaveRequest: result.leaveRequest });
+});
+
+route('GET', /^\/api\/leave\/requests\/mine$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  sendJSON(res, 200, { leaveRequests: LEAVE.listMyLeaveRequests(auth.user.id) });
+});
+
+route('GET', /^\/api\/leave\/requests\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const row = LEAVE.getLeaveRequestById(params[0]);
+  if(!row) return sendJSON(res, 404, { error:'Leave request not found.' });
+  if(!canViewLeaveRequest(auth, row)) return sendJSON(res, 403, { error:'You cannot view this leave request.' });
+  sendJSON(res, 200, { leaveRequest: LEAVE.leaveObj(row) });
+});
+
+route('POST', /^\/api\/leave\/requests\/(\d+)\/cancel$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const result = LEAVE.cancelLeaveRequest(params[0], auth.user.id);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, { leaveRequest: result.leaveRequest });
+});
+
+// Queue of requests currently awaiting THIS approver's stage.
+route('GET', /^\/api\/leave\/approvals$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireApprover(auth, res)) return;
+  sendJSON(res, 200, { leaveRequests: LEAVE.listApprovalQueue(auth.user.role) });
+});
+
+route('POST', /^\/api\/leave\/requests\/(\d+)\/approve$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireApprover(auth, res)) return;
+  const body = await readBody(req);
+  const stage = SHARED.LEAVE_APPROVAL_STAGES.find(s => SHARED.LEAVE_STAGE_ROLE[s] === auth.user.role);
+  const result = LEAVE.approveStage(params[0], stage, auth.user.id, auth.user.role, body.note);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, { leaveRequest: result.leaveRequest });
+});
+
+route('POST', /^\/api\/leave\/requests\/(\d+)\/reject$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireApprover(auth, res)) return;
+  const body = await readBody(req);
+  const stage = SHARED.LEAVE_APPROVAL_STAGES.find(s => SHARED.LEAVE_STAGE_ROLE[s] === auth.user.role);
+  const result = LEAVE.rejectRequest(params[0], stage, auth.user.id, auth.user.role, body.reason);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, { leaveRequest: result.leaveRequest });
+});
+
+// ---- Owner/Admin: full Leave Management view + filters ----
+route('GET', /^\/api\/leave\/admin$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  const filters = {
+    userId: u.searchParams.get('userId') || undefined,
+    department: u.searchParams.get('department') || undefined,
+    status: u.searchParams.get('status') || undefined,
+    leaveType: u.searchParams.get('leaveType') || undefined,
+    fromDate: u.searchParams.get('fromDate') || undefined,
+    toDate: u.searchParams.get('toDate') || undefined,
+  };
+  const todayStr = new Date().toISOString().slice(0,10);
+  sendJSON(res, 200, {
+    leaveRequests: LEAVE.listAllLeaveRequests(filters),
+    onLeaveToday: LEAVE.listCurrentlyOnLeave(todayStr),
+    upcoming: LEAVE.listUpcomingLeave(todayStr),
+  });
+});
+
+// ---- Owner/Admin: Leave reports (kept separate from task KPI reports) ----
+route('GET', /^\/api\/leave\/reports$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  const kind = u.searchParams.get('kind') || 'department';
+  if(kind === 'employee'){
+    const userId = u.searchParams.get('userId');
+    if(!userId) return sendJSON(res, 400, { error:'userId is required for an employee report.' });
+    return sendJSON(res, 200, { employee: LEAVE.reportEmployeeHistory(userId) });
+  }
+  if(kind === 'monthly'){
+    const month = u.searchParams.get('month');
+    if(!month) return sendJSON(res, 400, { error:'month (YYYY-MM) is required.' });
+    return sendJSON(res, 200, { monthly: LEAVE.reportMonthlySummary(month) });
+  }
+  if(kind === 'annual'){
+    const year = u.searchParams.get('year');
+    if(!year) return sendJSON(res, 400, { error:'year (YYYY) is required.' });
+    return sendJSON(res, 200, { annual: LEAVE.reportAnnualSummary(year) });
+  }
+  sendJSON(res, 200, { department: LEAVE.reportDepartmentSummary(u.searchParams.get('fromDate'), u.searchParams.get('toDate')) });
+});
+
+// ---- Leave Types (Admin-editable, unlimited) ----
+route('GET', /^\/api\/admin\/leave-types$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, { leaveTypes: LEAVE.listLeaveTypesAdmin() });
+});
+route('POST', /^\/api\/admin\/leave-types$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = LEAVE.addLeaveType(body.name);
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  sendJSON(res, 201, { leaveTypes: LEAVE.listLeaveTypesAdmin() });
+});
+route('POST', /^\/api\/admin\/leave-types\/(\d+)\/(enable|disable)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = LEAVE.setLeaveTypeEnabled(params[0], params[1]==='enable');
+  if(!row) return sendJSON(res, 404, { error:'Leave type not found.' });
+  sendJSON(res, 200, { leaveTypes: LEAVE.listLeaveTypesAdmin() });
+});
+
+// ---- Leave notifications (bell-style, scoped to this feature only —
+//      does not touch/replace the existing header bell, which stays an
+//      overdue-tasks indicator; see openLeaveNotifications() in app.js) ----
+route('GET', /^\/api\/leave\/notifications$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  sendJSON(res, 200, { notifications: LEAVE.listNotifications(auth.user.id), unread: LEAVE.unreadNotificationCount(auth.user.id) });
+});
+route('POST', /^\/api\/leave\/notifications\/read$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  LEAVE.markNotificationsRead(auth.user.id);
+  sendJSON(res, 200, { ok:true });
 });
 
 /* ---------------------------------------------------------
