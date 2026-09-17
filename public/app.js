@@ -34,6 +34,7 @@ let FLOORS = [], DEPARTMENTS = [], TASK_TYPES = [], DELIVERY_TYPES = [], TASK_CA
 let DAY_NAMES = [], DAY_NAMES_FULL = [], ROLES = [], SLA_MIN = { Urgent:15, Normal:30 };
 let DASHBOARD_CARDS = [];
 let LEAVE_TYPES = [], LEAVE_REQUESTER_ROLES = [];
+let MULTI_STAFF_DEPTS = [];
 
 async function loadConstants(){
   const c = await api('GET', '/api/constants');
@@ -42,6 +43,7 @@ async function loadConstants(){
   DAY_NAMES = c.dayNames; DAY_NAMES_FULL = c.dayNamesFull; ROLES = c.roles; SLA_MIN = c.slaMin;
   DASHBOARD_CARDS = c.dashboardCards || [];
   LEAVE_TYPES = c.leaveTypes || []; LEAVE_REQUESTER_ROLES = c.leaveRequesterRoles || [];
+  MULTI_STAFF_DEPTS = c.multiStaffDepts || [];
 }
 
 /* =========================================================
@@ -188,8 +190,26 @@ function activeShiftTodayLabel(employee, now){
   now = now || new Date(State.now);
   return shiftLabel(employee.schedule[now.getDay()]);
 }
+// Housekeeping Multi-Staff Task Assignment (2026-09) helpers. A multi-staff
+// task (t.assignees.length>0) has t.assignedId===null, so every place that
+// used to read t.assignedId alone now also checks t.assignees — see each
+// call site below for why. None of this changes a single-assignee task's
+// behavior at all.
+function myAssigneeRow(t, empId){
+  return (t.assignees||[]).find(a=>a.userId===empId) || null;
+}
+function taskAssigneeNames(t){
+  return (t.assignees||[]).map(a=>displayName(a.userId)).join(', ');
+}
+// "Busy" for a multi-staff task means this employee has personally
+// ACCEPTED their part and not yet completed it — matching the legacy rule
+// that assignment-that-has-been-accepted is what makes someone busy.
 function activeTaskFor(empId){
-  return State.tasks.find(t => t.assignedId===empId && t.status==='IN_PROGRESS') || null;
+  return State.tasks.find(t => {
+    if(t.assignedId===empId && t.status==='IN_PROGRESS') return true;
+    const a = myAssigneeRow(t, empId);
+    return !!(a && a.status==='ACCEPTED');
+  }) || null;
 }
 function employeeAvailability(e){
   const activeTask = activeTaskFor(e.id);
@@ -208,7 +228,7 @@ function availabilityBadge(av){
   return '<span class="badge badge-offduty">OFF DUTY</span>';
 }
 function activeNowList(){
-  return State.tasks.filter(t => (t.status==='IN_PROGRESS' || t.status==='ACCEPTED') && t.assignedId)
+  return State.tasks.filter(t => (t.status==='IN_PROGRESS' || t.status==='ACCEPTED') && (t.assignedId || (t.assignees&&t.assignees.length)))
     .slice().sort((a,b)=>(a.assignedAt||a.startedAt||0)-(b.assignedAt||b.startedAt||0));
 }
 
@@ -282,24 +302,48 @@ function computeDashStats(){
 function notificationCount(){
   return State.tasks.filter(t => t.status!=='COMPLETED' && isTaskOverdue(t)).length;
 }
+// Housekeeping Multi-Staff Task Assignment (2026-09): a multi-staff task's
+// overall status (t.status) reflects the WHOLE team — it can still say
+// IN_PROGRESS while THIS employee has already personally completed their
+// part, or vice versa. Every per-employee stat below must reflect this
+// employee's own task_assignees row, not the shared overall status, or one
+// teammate's work would misreport as another's.
+function personalStatusFor(t, empId){
+  if(t.assignedId===empId) return t.status;
+  const a = myAssigneeRow(t, empId);
+  if(!a) return t.status;
+  return a.status==='COMPLETED' ? 'COMPLETED' : (a.status==='ACCEPTED' ? 'IN_PROGRESS' : 'NEW');
+}
+function personalAcceptedAt(t, empId){
+  if(t.assignedId===empId) return t.acceptedAt;
+  const a = myAssigneeRow(t, empId);
+  return a ? a.acceptedAt : null;
+}
+function personalCompletedAt(t, empId){
+  if(t.assignedId===empId) return t.completedAt;
+  const a = myAssigneeRow(t, empId);
+  return a ? a.completedAt : null;
+}
 function empTasksInRange(empId, range){
   return State.tasks.filter(t=>{
-    if(t.assignedId!==empId) return false;
+    if(t.assignedId!==empId && !myAssigneeRow(t, empId)) return false;
     if(range==='today') return isTodayMs(t.createdAt);
     if(range==='week') return (State.now - t.createdAt) <= 7*24*60*60*1000;
     if(range==='month') return (State.now - t.createdAt) <= 31*24*60*60*1000;
     return true;
   });
 }
-function empActiveTaskCount(empId){ return State.tasks.filter(t=>t.assignedId===empId && t.status!=='COMPLETED').length; }
+function empActiveTaskCount(empId){
+  return State.tasks.filter(t=>(t.assignedId===empId || myAssigneeRow(t, empId)) && personalStatusFor(t,empId)!=='COMPLETED').length;
+}
 function computeEmpStats(empId, range){
   const list = empTasksInRange(empId, range||'today');
-  const completed = list.filter(t=>t.status==='COMPLETED');
-  const pending = list.filter(t=>t.status==='NEW');
-  const inprog = list.filter(t=>t.status==='IN_PROGRESS' || t.status==='ACCEPTED');
-  const overdue = list.filter(t=>isTaskOverdue(t));
-  const respTimes = list.filter(t=>t.acceptedAt).map(t=>responseTimeMin(t));
-  const resTimes = completed.map(t=>resolutionTimeMin(t));
+  const completed = list.filter(t=>personalStatusFor(t,empId)==='COMPLETED');
+  const pending = list.filter(t=>personalStatusFor(t,empId)==='NEW');
+  const inprog = list.filter(t=>personalStatusFor(t,empId)==='IN_PROGRESS');
+  const overdue = list.filter(t=>isTaskOverdue(t) && personalStatusFor(t,empId)!=='COMPLETED');
+  const respTimes = list.filter(t=>personalAcceptedAt(t,empId)).map(t=>elapsedMin(t.createdAt, personalAcceptedAt(t,empId)));
+  const resTimes = completed.filter(t=>personalCompletedAt(t,empId)).map(t=>elapsedMin(t.createdAt, personalCompletedAt(t,empId)));
   const avgResp = respTimes.length? Math.round(respTimes.reduce((a,b)=>a+b,0)/respTimes.length) : null;
   const avgRes = resTimes.length? Math.round(resTimes.reduce((a,b)=>a+b,0)/resTimes.length) : null;
   const rate = list.length ? Math.round((completed.length/list.length)*100) : 0;
@@ -362,7 +406,7 @@ function taskCardHtml(t){
   const overdue = isTaskOverdue(t);
   const wait = taskWaitingMin(t);
   const info = taskTimerInfo(t);
-  const aName = t.assignedId ? displayName(t.assignedId) : null;
+  const aName = t.assignedId ? displayName(t.assignedId) : (t.assignees&&t.assignees.length ? taskAssigneeNames(t) : null);
   const cls = ['task-card'];
   if(t.priority==='Urgent') cls.push('urgent');
   if(overdue) cls.push('overdue');
@@ -408,8 +452,9 @@ function empRowHtml(e){
   +'</div>';
 }
 function activeNowCardHtml(t){
-  const aName = displayName(t.assignedId);
-  const aDept = (staffById(t.assignedId)||{}).dept || t.dept;
+  const isMulti = t.assignees && t.assignees.length;
+  const aName = isMulti ? taskAssigneeNames(t) : displayName(t.assignedId);
+  const aDept = isMulti ? t.dept : ((staffById(t.assignedId)||{}).dept || t.dept);
   const info = taskTimerInfo(t);
   const overdue = info.overdueByMin!==null;
   return '<div class="active-card'+(overdue?' overdue':'')+'" onclick="App.openTaskDetail('+t.id+')">'
@@ -470,7 +515,13 @@ function showToast(msg){
    NEW TASK MODAL
 ========================================================= */
 let NewTaskDraft = null;
-function freshDraft(){ return {floorTab:(FLOORS[0]||{}).id, room:null, category:null, type:null, dept:null, priority:'Normal', description:'', assignedId:null}; }
+// assignedIds is the one underlying array for employee selection now — for
+// every department except Housekeeping it only ever holds 0 or 1 id and
+// behaves exactly like the old single-select assignedId field (see
+// selectDraftEmployee below); only Housekeeping's checkbox multi-select
+// (toggleDraftEmployee) lets it grow past 1. submitNewTask() below is what
+// decides, from that length + dept, which wire field to send.
+function freshDraft(){ return {floorTab:(FLOORS[0]||{}).id, room:null, category:null, type:null, dept:null, priority:'Normal', description:'', assignedIds:[]}; }
 
 function renderNewTaskBody(){
   const d = NewTaskDraft;
@@ -520,7 +571,12 @@ function renderNewTaskBody(){
   html += '<div class="field-label">5. Short Description <span style="opacity:.6;font-weight:600;">(optional)</span></div>';
   html += '<textarea placeholder="e.g. Guest says AC is not cooling" oninput="App.setDraftDesc(this.value)">'+escapeHtml(d.description||'')+'</textarea>';
 
-  html += '<div class="field-label">6. Assign Employee <span style="opacity:.6;font-weight:600;">(optional)</span></div>';
+  // Housekeeping Multi-Staff Task Assignment (2026-09): only a department
+  // listed in MULTI_STAFF_DEPTS gets the checkbox multi-select below — every
+  // other department renders the exact same single-select row it always
+  // has (App.selectDraftEmployee), so nothing changes for them at all.
+  const isMultiDept = MULTI_STAFF_DEPTS.includes(d.dept);
+  html += '<div class="field-label">6. Assign Employee'+(isMultiDept?'s':'')+' <span style="opacity:.6;font-weight:600;">(optional'+(isMultiDept?' — select one or more':'')+')</span></div>';
   if(!d.dept){
     html += '<div style="font-size:12px;color:var(--text-faint);">Select a category to see available staff.</div>';
   } else {
@@ -530,13 +586,19 @@ function renderNewTaskBody(){
     });
     list.forEach(e=>{
       const wc = empActiveTaskCount(e.id);
-      html += '<div class="emp-pick-row'+(d.assignedId===e.id?' selected':'')+'" onclick="App.selectDraftEmployee(\''+e.id+'\')">'
-        +'<div class="emp-pick-left"><div class="emp-pick-name">'+escapeHtml(e.name)+'</div><div class="emp-pick-meta">'+wc+' active task'+(wc===1?'':'s')+'</div></div>'
+      const picked = d.assignedIds.includes(e.id);
+      const checkbox = isMultiDept ? '<span class="emp-pick-checkbox'+(picked?' checked':'')+'">'+(picked?'✓':'')+'</span>' : '';
+      const onclick = isMultiDept ? "App.toggleDraftEmployee('"+e.id+"')" : "App.selectDraftEmployee('"+e.id+"')";
+      html += '<div class="emp-pick-row'+(picked?' selected':'')+'" onclick="'+onclick+'">'
+        +'<div class="emp-pick-main">'
+          +checkbox
+          +'<div class="emp-pick-left"><div class="emp-pick-name">'+escapeHtml(e.name)+'</div><div class="emp-pick-meta">'+wc+' active task'+(wc===1?'':'s')+'</div></div>'
+        +'</div>'
         +availabilityBadge(employeeAvailability(e))
       +'</div>';
     });
-    if(d.assignedId){
-      html += '<button class="btn-outline btn btn-sm" style="width:100%;margin-top:2px;" onclick="App.selectDraftEmployee(null)">Clear assignment (leave unassigned)</button>';
+    if(d.assignedIds.length){
+      html += '<button class="btn-outline btn btn-sm" style="width:100%;margin-top:2px;" onclick="App.clearDraftEmployees()">Clear assignment (leave unassigned)</button>';
     }
   }
 
@@ -555,9 +617,47 @@ function auditItem(label, value, empty){
   return '<div class="audit-item"><div class="k">'+label+'</div><div class="v'+(empty?' empty':'')+'">'+value+'</div></div>';
 }
 
+// Housekeeping Multi-Staff Task Assignment (2026-09): one row per assigned
+// employee, each with their OWN Assigned/Accepted/Completed pill and,
+// visible only to that employee (or Owner/Admin — same override pattern
+// used everywhere else in this app), their own Accept/Complete button.
+function assigneeStatusPill(status){
+  const map = {ASSIGNED:'badge-new', ACCEPTED:'badge-accepted', COMPLETED:'badge-completed'};
+  const txt = {ASSIGNED:'ASSIGNED', ACCEPTED:'ACCEPTED', COMPLETED:'COMPLETED'};
+  return '<span class="badge '+map[status]+'">'+txt[status]+'</span>';
+}
+function renderAssigneeRows(t){
+  let html = '';
+  (t.assignees||[]).forEach(a=>{
+    const emp = staffById(a.userId);
+    const mine = State.me && State.me.id===a.userId;
+    html += '<div class="assignee-row">'
+      +'<div class="assignee-row-top"><div class="emp-pick-name">'+displayName(a.userId)+'</div>'+assigneeStatusPill(a.status)+'</div>'
+      +'<div class="assignee-row-meta">'
+        +(a.status!=='ASSIGNED' && a.acceptedAt ? 'Accepted '+fmtClock(new Date(a.acceptedAt)) : '')
+        +(a.status==='COMPLETED' && a.completedAt ? (a.acceptedAt?' &middot; ':'')+'Completed '+fmtClock(new Date(a.completedAt)) : '')
+      +'</div>';
+    if(a.status==='COMPLETED' && a.completionNote){
+      html += '<div class="note-box" style="margin-top:6px;"><div class="k">'+displayName(a.userId)+'\'s note</div>'+escapeHtml(a.completionNote)+'</div>';
+    }
+    if((mine || isAdmin()) && t.status!=='COMPLETED'){
+      if(a.status==='ASSIGNED'){
+        html += '<button class="btn btn-accept btn-sm" style="margin-top:8px;" onclick="App.acceptAssignee('+t.id+',\''+a.userId+'\')">ACCEPT</button>';
+      } else if(a.status==='ACCEPTED'){
+        html += '<button class="btn btn-complete btn-sm" style="margin-top:8px;" onclick="App.openAssigneeCompleteForm('+t.id+',\''+a.userId+'\')">COMPLETE MY PART</button>';
+      }
+    }
+    if(isAdmin() && a.status!=='COMPLETED' && t.assignees.length>1){
+      html += '<button class="btn-outline btn btn-sm" style="margin-top:8px;" onclick="App.removeAssignee('+t.id+',\''+a.userId+'\')">Remove from task</button>';
+    }
+    html += '</div>';
+  });
+  return html;
+}
 function renderTaskDetailBody(id){
   const t = State.tasks.find(x=>x.id===id);
   if(!t) return '<div class="empty-state">Task not found, or you no longer have access to it.</div>';
+  const isMulti = t.assignees && t.assignees.length>0;
   const aName = t.assignedId ? displayName(t.assignedId) : null;
   const aEmp = t.assignedId ? staffById(t.assignedId) : null;
   const creatorName = displayName(t.createdBy);
@@ -574,8 +674,11 @@ function renderTaskDetailBody(id){
   +'</div></div>';
 
   // Task Timer Logic: while a task is assigned and not yet completed, show
-  // the live Working For / Time Remaining (or red OVERDUE BY) banner.
-  if(t.status!=='COMPLETED' && t.assignedId){
+  // the live Working For / Time Remaining (or red OVERDUE BY) banner. One
+  // shared task-level timer either way — a multi-staff task's timer started
+  // at creation/staffing time same as single-assignee, so it's gated the
+  // same way, just also checking t.assignees since assignedId is null then.
+  if(t.status!=='COMPLETED' && (t.assignedId || isMulti)){
     const info = taskTimerInfo(t);
     const isOverdue = info.overdueByMin!==null;
     html += '<div class="timer-banner'+(isOverdue?' overdue':'')+'">';
@@ -593,11 +696,25 @@ function renderTaskDetailBody(id){
 
   if(t.description){ html += '<div class="note-box"><div class="k">Description</div>'+escapeHtml(t.description)+'</div>'; }
 
-  html += '<div class="field-label">Assigned Employee</div>';
-  if(aName){
-    html += '<div class="emp-pick-row"><div class="emp-pick-left"><div class="emp-pick-name">'+aName+'</div><div class="emp-pick-meta">'+(aEmp?aEmp.dept:t.dept)+'</div></div>'+(aEmp?availabilityBadge(employeeAvailability(aEmp)):'')+'</div>';
+  if(isMulti){
+    html += '<div class="field-label">Assigned Staff ('+t.assignees.length+')</div>';
+    html += renderAssigneeRows(t);
+    if(isAdmin() && t.status!=='COMPLETED'){
+      const addable = State.staff.filter(e=>e.dept===t.dept && e.status==='ACTIVE' && !myAssigneeRow(t,e.id));
+      if(addable.length){
+        html += '<div class="field-label">Add Staff</div>';
+        addable.forEach(e=>{
+          html += '<div class="emp-pick-row" onclick="App.addAssignee('+t.id+',\''+e.id+'\')"><div class="emp-pick-left"><div class="emp-pick-name">'+escapeHtml(e.name)+'</div></div><span style="font-size:11px;color:var(--nas-blue);font-weight:700;">+ ADD</span></div>';
+        });
+      }
+    }
   } else {
-    html += '<div style="font-size:12.5px;color:var(--text-faint);">Not yet assigned — will be assigned when accepted.</div>';
+    html += '<div class="field-label">Assigned Employee</div>';
+    if(aName){
+      html += '<div class="emp-pick-row"><div class="emp-pick-left"><div class="emp-pick-name">'+aName+'</div><div class="emp-pick-meta">'+(aEmp?aEmp.dept:t.dept)+'</div></div>'+(aEmp?availabilityBadge(employeeAvailability(aEmp)):'')+'</div>';
+    } else {
+      html += '<div style="font-size:12.5px;color:var(--text-faint);">Not yet assigned — will be assigned when accepted.</div>';
+    }
   }
 
   html += '<div class="field-label">Audit Trail</div>';
@@ -632,10 +749,13 @@ function renderTaskDetailBody(id){
   // going straight to IN_PROGRESS. ACCEPTED is only ever seen on legacy
   // rows created before this change, and is treated the same as
   // IN_PROGRESS for completing here.
+  // Multi-staff tasks are never NEW (the team's timer already started at
+  // staffing time) and are completed/accepted per-employee via the buttons
+  // inside renderAssigneeRows() above, not here.
   const canAct = isAdmin() || (State.me && State.me.dept === t.dept);
-  if(canAct && t.status==='NEW'){
+  if(!isMulti && canAct && t.status==='NEW'){
     html += '<button class="btn btn-accept" onclick="App.acceptTask('+t.id+')">'+labels.accept+'</button>';
-  } else if(canAct && (t.status==='IN_PROGRESS' || t.status==='ACCEPTED') && (t.assignedId===State.me.id || isAdmin())){
+  } else if(!isMulti && canAct && (t.status==='IN_PROGRESS' || t.status==='ACCEPTED') && (t.assignedId===State.me.id || isAdmin())){
     if(t.type==='Checkout Check'){
       html += '<button class="btn btn-complete" onclick="App.openChecklist('+t.id+')">RUN CHECKOUT CHECKLIST</button>';
     } else {
@@ -659,6 +779,24 @@ function renderCompleteFormBody(id){
   const ready = CompleteDraft.note && CompleteDraft.note.trim().length>0;
   html += '<button class="btn btn-complete" '+(ready?'':'disabled')+' onclick="App.submitComplete('+t.id+')">'+labels.complete+'</button>';
   html += '<button class="btn btn-outline" onclick="App.openTaskDetail('+t.id+')">Back</button>';
+  return html;
+}
+
+// Housekeeping Multi-Staff Task Assignment (2026-09): one employee
+// completing their OWN part of a multi-staff task — same note-required
+// shape as the legacy single-assignee complete form, but posts to
+// /api/tasks/:id/assignees/:userId/complete and never touches task.status
+// directly (the server recomputes that once every assignee is done).
+let AssigneeCompleteDraft = null;
+function renderAssigneeCompleteFormBody(taskId, userId){
+  const t = State.tasks.find(x=>x.id===taskId);
+  let html = '';
+  html += '<div style="font-size:13px;color:var(--text-dim);margin-bottom:4px;">ROOM '+t.room+' &middot; '+t.type+' &middot; '+displayName(userId)+'</div>';
+  html += '<div class="field-label">Action Taken / Completion Note</div>';
+  html += '<textarea id="assigneeCompleteNoteInput" placeholder="e.g. Room cleaned and inspected." oninput="App.setAssigneeCompleteNote(this.value)">'+escapeHtml(AssigneeCompleteDraft.note||'')+'</textarea>';
+  const ready = AssigneeCompleteDraft.note && AssigneeCompleteDraft.note.trim().length>0;
+  html += '<button class="btn btn-complete" '+(ready?'':'disabled')+' onclick="App.submitAssigneeComplete()">COMPLETE MY PART</button>';
+  html += '<button class="btn btn-outline" onclick="App.openTaskDetail('+taskId+')">Back</button>';
   return html;
 }
 
@@ -830,7 +968,7 @@ function renderTasksScreen(){
     list = list.filter(t=> f.rooms.includes(Number(t.room)));
   }
   if(State.taskDeptFilter!=='ALL') list = list.filter(t=>t.dept===State.taskDeptFilter);
-  if(State.taskEmpFilter!=='ALL') list = list.filter(t=>t.assignedId===State.taskEmpFilter);
+  if(State.taskEmpFilter!=='ALL') list = list.filter(t=>t.assignedId===State.taskEmpFilter || !!myAssigneeRow(t, State.taskEmpFilter));
 
   list = sortTasksForList(list);
 
@@ -1872,8 +2010,14 @@ async function refreshData(){
       fetchedTasks.forEach(t => seenTaskIds.add(t.id));
       tasksSeeded = true;
     } else {
+      // Housekeeping Multi-Staff Task Assignment (2026-09): every assigned
+      // employee gets this same alert, not just a single assignedId — a
+      // multi-staff task lists each of them in t.assignees instead.
       const newlyAssignedToMe = fetchedTasks.filter(t =>
-        !seenTaskIds.has(t.id) && State.me && t.assignedId === State.me.id);
+        !seenTaskIds.has(t.id) && State.me && (
+          t.assignedId === State.me.id ||
+          (t.assignees && t.assignees.some(a=>a.userId===State.me.id))
+        ));
       fetchedTasks.forEach(t => seenTaskIds.add(t.id));
       if(newlyAssignedToMe.length){
         playChime();
@@ -2093,19 +2237,35 @@ const App = {
   // whatever task type / assignment may have been chosen under a
   // previous category, so the form can't end up with a type from one
   // category paired with the department of another.
-  selectDraftCategory(cat){ NewTaskDraft.category = cat; NewTaskDraft.dept = cat; NewTaskDraft.type = null; NewTaskDraft.assignedId = null; refreshModalBody(renderNewTaskBody()); },
+  selectDraftCategory(cat){ NewTaskDraft.category = cat; NewTaskDraft.dept = cat; NewTaskDraft.type = null; NewTaskDraft.assignedIds = []; refreshModalBody(renderNewTaskBody()); },
   selectDraftType(name){ NewTaskDraft.type = name; refreshModalBody(renderNewTaskBody()); },
   selectDraftPriority(p){ NewTaskDraft.priority = p; refreshModalBody(renderNewTaskBody()); },
   setDraftDesc(v){ NewTaskDraft.description = v; },
-  selectDraftEmployee(id){ NewTaskDraft.assignedId = (NewTaskDraft.assignedId===id? null : id); refreshModalBody(renderNewTaskBody()); },
+  // Single-select — used by every department except Housekeeping. Exactly
+  // the old toggle-on/toggle-off-by-clicking-again behavior, just storing
+  // into a 0-or-1-length array instead of a lone id.
+  selectDraftEmployee(id){ NewTaskDraft.assignedIds = (NewTaskDraft.assignedIds[0]===id ? [] : [id]); refreshModalBody(renderNewTaskBody()); },
+  // Checkbox multi-select — Housekeeping only (see MULTI_STAFF_DEPTS).
+  toggleDraftEmployee(id){
+    const ids = NewTaskDraft.assignedIds;
+    const i = ids.indexOf(id);
+    if(i===-1) ids.push(id); else ids.splice(i,1);
+    refreshModalBody(renderNewTaskBody());
+  },
+  clearDraftEmployees(){ NewTaskDraft.assignedIds = []; refreshModalBody(renderNewTaskBody()); },
   async submitNewTask(){
     const d = NewTaskDraft;
     if(!d.room || !d.type || !d.dept) return;
     try{
-      const res = await api('POST','/api/tasks', {
-        room:d.room, type:d.type, dept:d.dept, priority:d.priority,
-        description:d.description||'', assignedId:d.assignedId||null,
-      });
+      const ids = d.assignedIds || [];
+      const body = { room:d.room, type:d.type, dept:d.dept, priority:d.priority, description:d.description||'' };
+      // 2+ ids in a multi-staff-enabled department -> the new Housekeeping
+      // Multi-Staff path. Anything else (0 or 1 id, or 2+ ids in a
+      // department that isn't enabled for it) -> the original, untouched
+      // single-assignee field, exactly as before this feature existed.
+      if(MULTI_STAFF_DEPTS.includes(d.dept) && ids.length>=2){ body.assignedIds = ids; }
+      else { body.assignedId = ids[0] || null; }
+      const res = await api('POST','/api/tasks', body);
       hideModal();
       showToast('Task #'+res.task.id+' created');
       State.activeTab = 'tasks';
@@ -2147,6 +2307,51 @@ const App = {
       showToast('Task completed');
       await refreshData();
       refreshModalBody(renderTaskDetailBody(id));
+    }catch(e){ showToast(e.message); }
+  },
+
+  // ---- HOUSEKEEPING MULTI-STAFF TASK ASSIGNMENT (2026-09) ----
+  async acceptAssignee(taskId, userId){
+    try{
+      await api('POST','/api/tasks/'+taskId+'/assignees/'+userId+'/accept');
+      showToast('Accepted');
+      await refreshData();
+      refreshModalBody(renderTaskDetailBody(taskId));
+    }catch(e){ showToast(e.message); }
+  },
+  openAssigneeCompleteForm(taskId, userId){
+    AssigneeCompleteDraft = {taskId, userId, note:''};
+    refreshModalBody(renderAssigneeCompleteFormBody(taskId, userId));
+  },
+  setAssigneeCompleteNote(v){
+    AssigneeCompleteDraft.note = v;
+    const btn = document.querySelector('#modalBodyInner .btn-complete');
+    if(btn) btn.disabled = !(v && v.trim().length>0);
+  },
+  async submitAssigneeComplete(){
+    const d = AssigneeCompleteDraft;
+    if(!d.note) return;
+    try{
+      await api('POST','/api/tasks/'+d.taskId+'/assignees/'+d.userId+'/complete', {note:d.note});
+      showToast('Your part is completed');
+      await refreshData();
+      refreshModalBody(renderTaskDetailBody(d.taskId));
+    }catch(e){ showToast(e.message); }
+  },
+  async addAssignee(taskId, userId){
+    try{
+      await api('POST','/api/tasks/'+taskId+'/assignees', {userId});
+      showToast('Staff added');
+      await refreshData();
+      refreshModalBody(renderTaskDetailBody(taskId));
+    }catch(e){ showToast(e.message); }
+  },
+  async removeAssignee(taskId, userId){
+    try{
+      await api('POST','/api/tasks/'+taskId+'/assignees/'+userId+'/remove');
+      showToast('Staff removed');
+      await refreshData();
+      refreshModalBody(renderTaskDetailBody(taskId));
     }catch(e){ showToast(e.message); }
   },
   openChecklist(id){

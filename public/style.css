@@ -482,3 +482,18 @@ input[type="date"].text-input,input[type="time"].text-input{color-scheme:light;}
 .leave-report-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:7px;font-size:12.5px;}
 .leave-report-row span:first-child{font-weight:700;color:var(--text);}
 .leave-report-row span:last-child{color:var(--text-dim);}
+
+/* HOUSEKEEPING MULTI-STAFF TASK ASSIGNMENT (2026-09)
+   Checkbox indicator for the New Task employee picker's multi-select mode
+   (Housekeeping only — every other department still uses the plain
+   .emp-pick-row it always has, unstyled here, so nothing changes for
+   them). Per-employee Assigned/Accepted/Completed rows in the Task Detail
+   modal reuse the exact same status-pill colors as everywhere else in the
+   app (badge-new/accepted/completed) rather than inventing new ones. */
+.emp-pick-main{display:flex;align-items:center;gap:10px;min-width:0;}
+.emp-pick-checkbox{width:20px;height:20px;min-width:20px;border-radius:6px;border:2px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800;color:#fff;}
+.emp-pick-checkbox.checked{background:var(--nas-blue);border-color:var(--nas-blue);}
+
+.assignee-row{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;}
+.assignee-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.assignee-row-meta{font-size:11px;color:var(--text-faint);margin-top:3px;}
