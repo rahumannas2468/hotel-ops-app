@@ -497,3 +497,73 @@ input[type="date"].text-input,input[type="time"].text-input{color-scheme:light;}
 .assignee-row{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;}
 .assignee-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px;}
 .assignee-row-meta{font-size:11px;color:var(--text-faint);margin-top:3px;}
+
+/* =========================================================
+   LOGIN / SPLASH SCREEN REDESIGN (2026-09)
+   Approved by the client after preview. Every selector below is scoped
+   to #splashScreen / #loginScreen / their own children — nothing here
+   redefines a class used elsewhere in the app (checked against app.js:
+   .login-field, .field-label, .btn-primary etc. are all reused on other
+   screens and are intentionally left untouched). Does not add, remove,
+   or rename any element id/class that app.js reads from — renderLogin(),
+   submitLogin(), setLoginState() and the rest of the auth flow keep
+   working exactly as before.
+========================================================= */
+
+/* ---- Splash intro (Defaf Hospitality) ---- */
+#splashScreen{
+  position:fixed;inset:0;z-index:9999;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  background:var(--bg);
+  font-family:"Poppins",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  transition:opacity .5s cubic-bezier(.4,0,.2,1);
+  /* Safety net: if login-enhance.js never runs (blocked/failed to load),
+     this plain CSS animation still removes the splash on its own after
+     3.2s so the login form underneath is never permanently blocked.
+     When the JS *does* run, its .is-hidden class (added sooner, with a
+     nicer crossfade) takes effect first and this animation is moot. */
+  animation:splashAutoHide 0s linear 3.2s forwards;
+}
+@keyframes splashAutoHide{ to{ opacity:0; visibility:hidden; pointer-events:none; } }
+#splashScreen.is-hidden{opacity:0;visibility:hidden;pointer-events:none;}
+.splash-caption{
+  font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--text-faint);
+  margin-bottom:16px;opacity:0;transform:translateY(6px);
+  transition:opacity .45s cubic-bezier(.4,0,.2,1), transform .45s cubic-bezier(.4,0,.2,1);
+}
+#splashScreen.is-in .splash-caption{opacity:1;transform:translateY(0);}
+.splash-mark{
+  width:112px;height:auto;display:block;
+  opacity:0;transform:scale(.9) translateY(10px);
+  transition:opacity .65s cubic-bezier(.4,0,.2,1) .22s, transform .65s cubic-bezier(.4,0,.2,1) .22s;
+}
+#splashScreen.is-in .splash-mark{opacity:1;transform:scale(1) translateY(0);}
+html.rm #splashScreen{animation-delay:.4s;}
+html.rm #splashScreen,html.rm .splash-mark,html.rm .splash-caption{transition-duration:.05s !important;transition-delay:0s !important;}
+
+/* ---- Login screen additions (logo/title/card/hint above are untouched) ---- */
+#loginScreen{font-family:"Poppins",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}
+
+.login-tagline{font-family:"Dancing Script",cursive;font-size:21px;font-weight:700;margin-top:10px;color:var(--nas-blue);white-space:nowrap;text-align:center;}
+.login-tagline .accent{color:var(--nas-crepe);}
+.login-tagline-rule{width:140px;height:2px;background:var(--nas-blue);opacity:.5;margin:4px auto 0;border-radius:2px;}
+
+.char-band{position:relative;height:0;padding-top:37.1%;overflow:hidden;margin:14px -26px 0;}
+.char-band img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;}
+
+.powered-by{margin-top:18px;text-align:center;font-size:10.5px;font-weight:600;letter-spacing:.03em;color:var(--text-faint);}
+.powered-by b{color:var(--text-dim);}
+
+/* Password show/hide toggle — inserted by login-enhance.js only into
+   #loginCard's own password fields. Purely visual: it only flips the
+   input's `type` attribute between "password"/"text"; it never reads,
+   stores, or sends the value, and submitLogin() etc. in app.js keep
+   reading `.value` exactly as before. */
+#loginCard .login-field{position:relative;}
+#loginCard .login-field.has-pw-toggle input{padding-right:42px;}
+.pw-toggle{position:absolute;right:2px;top:28px;width:30px;height:30px;border:none;background:transparent;color:var(--text-faint);cursor:pointer;display:flex;align-items:center;justify-content:center;}
+.pw-toggle:hover{color:var(--nas-blue);}
+.pw-toggle svg{width:18px;height:18px;}
+.pw-toggle .icon-off{display:none;}
+.pw-toggle.is-visible .icon-on{display:none;}
+.pw-toggle.is-visible .icon-off{display:block;}
