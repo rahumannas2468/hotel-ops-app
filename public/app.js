@@ -5,6 +5,7 @@
 ========================================================= */
 let AUTH_TOKEN = localStorage.getItem('hotelops_token') || null;
 let ResetTokenValue = null; // raw token from a password-reset link's ?token= param
+let PendingRoomScanToken = null; // raw token from a Room QR link's ?room_scan= param, resolved once logged in
 
 async function api(method, path, body){
   const headers = {'Content-Type':'application/json'};
@@ -1930,6 +1931,15 @@ function renderMain(){
     leaveBadgeEl.textContent = n>99?'99+':String(n);
     leaveBadgeEl.classList.toggle('hidden', n===0);
   }
+  // OPS tab (Feature Expansion Plan, Phase 1): visible to every logged-in
+  // user, same as LEAVE — the badge sums Announcements-unread +
+  // own-department unacknowledged Shift Handovers.
+  const opsBadgeEl = document.getElementById('opsBadge');
+  if(opsBadgeEl){
+    const n = OpsState.unread || 0;
+    opsBadgeEl.textContent = n>99?'99+':String(n);
+    opsBadgeEl.classList.toggle('hidden', n===0);
+  }
   if(State.activeTab==='home') renderHome();
   else if(State.activeTab==='tasks') renderTasksScreen();
   else if(State.activeTab==='staff') renderStaffScreen();
@@ -1937,6 +1947,7 @@ function renderMain(){
   else if(State.activeTab==='reports') renderReportsScreen();
   else if(State.activeTab==='admin') renderAdminScreen();
   else if(State.activeTab==='leave') renderLeaveScreen();
+  else if(State.activeTab==='ops') renderOpsScreen();
 }
 
 /* =========================================================
@@ -3293,6 +3304,571 @@ Object.assign(App, {
 });
 
 /* =========================================================
+   OPS HUB — Feature Expansion Plan, Phase 1 (2026-09-20)
+   Attendance, Announcements, Shift Handover, Staff Availability, Guest
+   Complaint Log (report view), Document Expiry Reminder, Audit Log, and
+   Room QR Codes — one new bottom-nav tab, following the exact same
+   self-contained-block pattern the Leave feature used above: its own
+   State object, a view dispatcher, and an Object.assign(App,{...}) patch
+   rather than editing the ~2000-line App object literal in place. Every
+   permission check below is a UI convenience only — server.js enforces
+   every one of these independently (see attachments.js/audit.js/
+   announcements.js/handover.js/attendance.js/documents.js/complaints.js/
+   qr.js and their server.js routes), so a direct API call from a role
+   that fails these checks still gets 401/403 from the server.
+========================================================= */
+const OpsState = {
+  view: 'hub', // 'hub'|'attendance'|'announcements'|'announceCompose'|'handover'|'handoverForm'|'availability'|'complaints'|'documents'|'documentForm'|'auditLog'|'roomQr'
+  unread: 0,
+  attendance: { status:null, history:null, loading:false, error:null, actionError:null, allMode:false, all:null, allLoading:false },
+  announcements: { list:null, unread:0, loading:false, error:null },
+  announceCompose: { title:'', body:'', pinned:false, error:null, submitting:false },
+  handover: { list:null, unacknowledgedCount:0, loading:false, error:null },
+  handoverForm: { notes:'', openItemsText:'', error:null, submitting:false },
+  availability: { onLeaveToday:null, upcoming:null, loading:false, error:null },
+  complaints: { complaints:null, byCategory:null, loading:false, error:null },
+  documents: { list:null, dueSoon:null, loading:false, error:null },
+  documentForm: { id:null, subjectType:'staff', subjectId:'', docName:'', expiryDate:'', reminderDaysBefore:30, notes:'', error:null, submitting:false },
+  auditLog: { entries:null, loading:false, error:null },
+  roomQr: { rooms:null, loading:false, error:null },
+};
+
+// ---- Client-side role gates (mirrors of the server.js checks in each
+// new route — see e.g. canPublishAnnouncements()/canViewDocuments() etc.
+// in server.js for the authoritative version). ----
+function opsCanPublishAnnouncements(){ return !!(State.me && (isAdmin() || State.me.role==='Manager')); }
+function opsCanViewAllAttendance(){ return !!(State.me && (isAdmin() || State.me.role==='Manager')); }
+function opsCanViewDocuments(){ return !!(State.me && (isAdmin() || State.me.role==='Accounts' || State.me.role==='Manager')); }
+function opsCanViewComplaints(){ return !!(State.me && (isAdmin() || State.me.role==='Manager' || isReception())); }
+function opsCanViewAuditLog(){ return !!(State.me && (isAdmin() || State.me.role==='Manager')); }
+
+function opsBackBtn(){ return '<div class="admin-back-row" onclick="App.opsGoHub()">‹ Ops</div>'; }
+
+function renderOpsScreen(){
+  if(OpsState.view==='attendance') return renderOpsAttendance();
+  if(OpsState.view==='announcements') return renderOpsAnnouncements();
+  if(OpsState.view==='announceCompose') return renderOpsAnnounceCompose();
+  if(OpsState.view==='handover') return renderOpsHandover();
+  if(OpsState.view==='handoverForm') return renderOpsHandoverForm();
+  if(OpsState.view==='availability') return renderOpsAvailability();
+  if(OpsState.view==='complaints') return renderOpsComplaints();
+  if(OpsState.view==='documents') return renderOpsDocuments();
+  if(OpsState.view==='documentForm') return renderOpsDocumentForm();
+  if(OpsState.view==='auditLog') return renderOpsAuditLog();
+  if(OpsState.view==='roomQr') return renderOpsRoomQr();
+  return renderOpsHub();
+}
+
+function renderOpsHub(){
+  let html = '<div class="section-title" style="margin-top:4px;">Ops</div>';
+  html += '<div class="admin-hub-list">';
+  html += adminHubCardHtml('🕒','Attendance','Check in / check out','App.opsOpenAttendance()');
+  html += adminHubCardHtml('📣','Announcements','Notice board for the whole property','App.opsOpenAnnouncements()', OpsState.announcements.unread||null);
+  html += adminHubCardHtml('🔄','Shift Handover','Notes for the next shift in your department','App.opsOpenHandover()', OpsState.handover.unacknowledgedCount||null);
+  html += adminHubCardHtml('🌴','Staff Availability','Who\'s on leave today and coming up','App.opsOpenAvailability()');
+  if(opsCanViewComplaints()){
+    html += adminHubCardHtml('📝','Guest Complaint Log','Every Guest Complaint task, by category','App.opsOpenComplaints()');
+  }
+  if(opsCanViewDocuments()){
+    html += adminHubCardHtml('📄','Document Expiry Reminder','Track IDs, contracts, licenses, warranties','App.opsOpenDocuments()');
+  }
+  if(opsCanViewAuditLog()){
+    html += adminHubCardHtml('🛡️','Audit Log','Who did what, across the new Ops features','App.opsOpenAuditLog()');
+  }
+  if(isAdmin()){
+    html += adminHubCardHtml('🏷️','Room QR Codes','Scan links for every room','App.opsOpenRoomQr()');
+  }
+  html += '</div>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Attendance ---- */
+function opsFmtDT(ms){ return ms ? new Date(ms).toLocaleString() : '—'; }
+function opsFmtDuration(fromMs, toMs){
+  const end = toMs || Date.now();
+  const mins = Math.max(0, Math.round((end - fromMs) / 60000));
+  const h = Math.floor(mins/60), m = mins%60;
+  return (h ? h+'h ' : '') + m+'m';
+}
+function renderOpsAttendance(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Attendance</div>';
+  const a = OpsState.attendance;
+  if(a.actionError) html += '<div class="banner-error">'+escapeHtml(a.actionError)+'</div>';
+  if(a.loading || !a.status){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else {
+    const checkedIn = a.status.checkedIn;
+    html += '<div class="um-card"><div class="um-name">'+(checkedIn ? '🟢 Checked in' : '⚪ Not checked in')
+      + (checkedIn ? ' since '+opsFmtDT(a.status.since) : '')+'</div>';
+    html += '<div class="um-actions">';
+    html += checkedIn
+      ? '<button class="btn btn-primary" style="margin-top:8px;" onclick="App.opsCheckOut()">CHECK OUT</button>'
+      : '<button class="btn btn-primary" style="margin-top:8px;" onclick="App.opsCheckIn()">CHECK IN</button>';
+    html += '</div></div>';
+  }
+  if(opsCanViewAllAttendance()){
+    html += '<div class="field-label" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;">'
+      + '<span>All Staff</span><button class="um-actionbtn" onclick="App.opsToggleAttendanceAll()">'+(a.allMode?'Hide':'Show')+'</button></div>';
+    if(a.allMode){
+      if(a.allLoading) html += '<div class="empty-state" style="padding:16px;">Loading…</div>';
+      else if(!a.all || !a.all.length) html += '<div class="empty-state" style="padding:16px;">No attendance records yet.</div>';
+      else html += a.all.slice(0,50).map(r=>(
+        '<div class="um-card"><div class="um-name">'+displayName(r.userId)+'</div>'
+        +'<div class="um-meta">In: '+opsFmtDT(r.checkInAt)+' &middot; Out: '+opsFmtDT(r.checkOutAt)+' &middot; '+opsFmtDuration(r.checkInAt, r.checkOutAt)+'</div></div>'
+      )).join('');
+    }
+  }
+  html += '<div class="field-label" style="margin-top:16px;">My History</div>';
+  if(!a.history || !a.history.length) html += '<div class="empty-state" style="padding:16px;">No attendance history yet.</div>';
+  else html += a.history.map(r=>(
+    '<div class="um-card"><div class="um-name">'+opsFmtDT(r.checkInAt)+'</div>'
+    +'<div class="um-meta">'+(r.checkOutAt ? 'Out: '+opsFmtDT(r.checkOutAt)+' &middot; '+opsFmtDuration(r.checkInAt,r.checkOutAt) : 'Still checked in')+(r.notes?' &middot; '+escapeHtml(r.notes):'')+'</div></div>'
+  )).join('');
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Announcements ---- */
+function renderOpsAnnouncements(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Announcements'
+    + (opsCanPublishAnnouncements() ? '<button class="um-actionbtn" onclick="App.opsOpenAnnounceCompose()">+ New</button>' : '')+'</div>';
+  const s = OpsState.announcements;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading) html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  else if(!s.list || !s.list.length) html += '<div class="empty-state" style="padding:40px 16px;"><div class="big">📣</div>No announcements right now.</div>';
+  else html += s.list.map(an => (
+    '<div class="um-card'+(an.pinned?' flagged':'')+'"><div class="um-name">'+(an.pinned?'📌 ':'')+escapeHtml(an.title)
+      + (an.deptScope ? ' <span class="role-tag">'+escapeHtml(an.deptScope).toUpperCase()+'</span>' : ' <span class="role-tag">ALL</span>')+'</div>'
+    +'<div class="um-meta" style="white-space:pre-wrap;">'+escapeHtml(an.body)+'</div>'
+    +'<div class="um-meta">'+displayName(an.createdBy)+' &middot; '+new Date(an.createdAt).toLocaleString()+'</div>'
+    + ((isAdmin() || an.createdBy===State.me.id) ? '<div class="um-actions"><button class="um-actionbtn danger" onclick="App.opsDeleteAnnouncement('+an.id+')">Delete</button></div>' : '')
+    +'</div>'
+  )).join('');
+  document.getElementById('mainArea').innerHTML = html;
+}
+function renderOpsAnnounceCompose(){
+  if(!opsCanPublishAnnouncements()){
+    document.getElementById('mainArea').innerHTML = opsBackBtn()+'<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Only Owner/Admin or Manager can publish announcements.</div>';
+    return;
+  }
+  const f = OpsState.announceCompose;
+  let html = '<div class="admin-back-row" onclick="App.opsOpenAnnouncements()">‹ Announcements</div>';
+  html += '<div class="section-title" style="margin-top:4px;">New Announcement</div>';
+  if(f.error) html += '<div class="banner-error">'+escapeHtml(f.error)+'</div>';
+  html += '<div class="field-label" style="margin-top:0;">Title</div>';
+  html += '<input class="text-input" value="'+escapeHtml(f.title)+'" oninput="App.opsSetAnnounceForm(\'title\',this.value)" placeholder="e.g. Fire drill tomorrow">';
+  html += '<div class="field-label">Message</div>';
+  html += '<textarea id="opsAnnounceBodyInput" oninput="App.opsSetAnnounceForm(\'body\',this.value)" placeholder="Details staff need to know">'+escapeHtml(f.body)+'</textarea>';
+  html += '<label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;color:var(--text-dim);"><input type="checkbox" '+(f.pinned?'checked':'')+' onchange="App.opsSetAnnounceForm(\'pinned\',this.checked)"> Pin to top</label>';
+  if(State.me.role==='Manager') html += '<div class="empty-state" style="text-align:left;padding:10px 0;font-size:12px;">As a Manager, this will only be shown to '+escapeHtml(State.me.dept)+'.</div>';
+  const ready = f.title.trim() && f.body.trim();
+  html += '<button class="btn btn-primary" id="opsAnnouncePublishBtn" '+(ready && !f.submitting?'':'disabled')+' onclick="App.opsSubmitAnnouncement()">'+(f.submitting?'PUBLISHING…':'PUBLISH')+'</button>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Shift Handover ---- */
+function renderOpsHandover(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Shift Handover<button class="um-actionbtn" onclick="App.opsOpenHandoverForm()">+ New</button></div>';
+  const s = OpsState.handover;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading) html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  else if(!s.list || !s.list.length) html += '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔄</div>No handover notes yet.</div>';
+  else html += s.list.map(h => (
+    '<div class="um-card'+(!h.acknowledgedAt?' flagged':'')+'"><div class="um-name">'+escapeHtml(h.dept)+' &middot; '+displayName(h.fromUser)+'</div>'
+    +'<div class="um-meta" style="white-space:pre-wrap;">'+escapeHtml(h.notes)+'</div>'
+    + (h.openItems && h.openItems.length ? '<div class="um-meta">Open items: '+h.openItems.map(escapeHtml).join(', ')+'</div>' : '')
+    +'<div class="um-meta">'+new Date(h.createdAt).toLocaleString()+'</div>'
+    + (h.acknowledgedAt
+        ? '<div class="um-meta">✓ Acknowledged by '+displayName(h.acknowledgedBy)+' &middot; '+new Date(h.acknowledgedAt).toLocaleString()+'</div>'
+        : '<div class="um-actions"><button class="um-actionbtn safe" onclick="App.opsAcknowledgeHandover('+h.id+')">Acknowledge</button></div>')
+    +'</div>'
+  )).join('');
+  document.getElementById('mainArea').innerHTML = html;
+}
+function renderOpsHandoverForm(){
+  const f = OpsState.handoverForm;
+  let html = '<div class="admin-back-row" onclick="App.opsOpenHandover()">‹ Shift Handover</div>';
+  html += '<div class="section-title" style="margin-top:4px;">New Handover Note</div>';
+  if(f.error) html += '<div class="banner-error">'+escapeHtml(f.error)+'</div>';
+  html += '<div class="field-label" style="margin-top:0;">Notes for the next shift</div>';
+  html += '<textarea id="opsHandoverNotesInput" oninput="App.opsSetHandoverForm(\'notes\',this.value)" placeholder="What does the next shift need to know?">'+escapeHtml(f.notes)+'</textarea>';
+  html += '<div class="field-label">Open items (one per line, optional)</div>';
+  html += '<textarea oninput="App.opsSetHandoverForm(\'openItemsText\',this.value)" placeholder="Room 305 towels still pending">'+escapeHtml(f.openItemsText)+'</textarea>';
+  const ready = f.notes.trim();
+  html += '<button class="btn btn-primary" id="opsHandoverSubmitBtn" '+(ready && !f.submitting?'':'disabled')+' onclick="App.opsSubmitHandover()">'+(f.submitting?'SAVING…':'SAVE HANDOVER')+'</button>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Staff Availability ---- */
+function renderOpsAvailability(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Staff Availability</div>';
+  const s = OpsState.availability;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading || !s.onLeaveToday){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else {
+    html += '<div class="field-label" style="margin-top:0;">On Leave Today</div>';
+    html += !s.onLeaveToday.length ? '<div class="empty-state" style="padding:16px;">Nobody is on leave today.</div>'
+      : s.onLeaveToday.map(r=>'<div class="um-card"><div class="um-name">'+displayName(r.userId)+' <span class="role-tag">'+escapeHtml(r.department).toUpperCase()+'</span></div><div class="um-meta">'+escapeHtml(r.leaveType)+' &middot; back '+r.toDate+'</div></div>').join('');
+    html += '<div class="field-label">Upcoming Leave</div>';
+    html += !s.upcoming.length ? '<div class="empty-state" style="padding:16px;">Nothing upcoming.</div>'
+      : s.upcoming.slice(0,10).map(r=>'<div class="um-card"><div class="um-name">'+displayName(r.userId)+' <span class="role-tag">'+escapeHtml(r.department).toUpperCase()+'</span></div><div class="um-meta">'+escapeHtml(r.leaveType)+' &middot; '+r.fromDate+' &rarr; '+r.toDate+'</div></div>').join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Guest Complaint Log (report) ---- */
+function renderOpsComplaints(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Guest Complaint Log</div>';
+  const s = OpsState.complaints;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading || !s.complaints){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else {
+    if(s.byCategory && s.byCategory.length){
+      html += '<div class="chip-row">'+s.byCategory.map(c=>'<span class="chip">'+escapeHtml(c.category)+' &middot; '+c.count+'</span>').join('')+'</div>';
+    }
+    html += '<div class="field-label">All Complaints <span class="count-pill">'+s.complaints.length+'</span></div>';
+    if(!s.complaints.length) html += '<div class="empty-state" style="padding:16px;">No Guest Complaint tasks yet.</div>';
+    else html += s.complaints.map(c=>(
+      '<div class="um-card"><div class="um-name">Room '+c.room+(c.guestRoomNo?' (guest room '+c.guestRoomNo+')':'')+' <span class="role-tag">'+escapeHtml(c.category).toUpperCase()+'</span></div>'
+      +'<div class="um-meta">'+escapeHtml(c.description||'')+'</div>'
+      +'<div class="um-meta">'+c.status+' &middot; '+new Date(c.createdAt).toLocaleString()+'</div></div>'
+    )).join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Document Expiry Reminder ---- */
+function opsDaysUntil(dateStr){
+  const today = new Date(new Date().toISOString().slice(0,10)+'T00:00:00Z');
+  const d = new Date(dateStr+'T00:00:00Z');
+  return Math.round((d-today)/86400000);
+}
+function opsDocCardHtml(d){
+  const days = opsDaysUntil(d.expiryDate);
+  const urgent = days <= 0;
+  return '<div class="um-card'+(urgent?' flagged':'')+'"><div class="um-name">'+escapeHtml(d.docName)+' <span class="role-tag">'+escapeHtml(d.subjectType).toUpperCase()+'</span></div>'
+    +'<div class="um-meta">Expires '+d.expiryDate+' &middot; '+(days<0?('expired '+Math.abs(days)+'d ago'):days===0?'expires today':('in '+days+'d'))+'</div>'
+    + (d.notes ? '<div class="um-meta">'+escapeHtml(d.notes)+'</div>' : '')
+    + (isAdmin() ? '<div class="um-actions"><button class="um-actionbtn" onclick="App.opsEditDocument('+d.id+')">Edit</button><button class="um-actionbtn danger" onclick="App.opsDeleteDocument('+d.id+')">Delete</button></div>' : '')
+    +'</div>';
+}
+function renderOpsDocuments(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Document Expiry Reminder'+(isAdmin()?'<button class="um-actionbtn" onclick="App.opsOpenDocumentForm()">+ New</button>':'')+'</div>';
+  const s = OpsState.documents;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading || !s.list){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else {
+    html += '<div class="field-label" style="margin-top:0;">Due Soon <span class="count-pill">'+(s.dueSoon?s.dueSoon.length:0)+'</span></div>';
+    html += (!s.dueSoon || !s.dueSoon.length) ? '<div class="empty-state" style="padding:16px;">Nothing due soon.</div>' : s.dueSoon.map(opsDocCardHtml).join('');
+    html += '<div class="field-label">All Tracked Documents</div>';
+    html += !s.list.length ? '<div class="empty-state" style="padding:16px;">No documents tracked yet.</div>' : s.list.map(opsDocCardHtml).join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+function renderOpsDocumentForm(){
+  if(!isAdmin()){
+    document.getElementById('mainArea').innerHTML = opsBackBtn()+'<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Only Owner/Admin can add or edit tracked documents.</div>';
+    return;
+  }
+  const f = OpsState.documentForm;
+  let html = '<div class="admin-back-row" onclick="App.opsOpenDocuments()">‹ Documents</div>';
+  html += '<div class="section-title" style="margin-top:4px;">'+(f.id?'Edit Document':'New Tracked Document')+'</div>';
+  if(f.error) html += '<div class="banner-error">'+escapeHtml(f.error)+'</div>';
+  html += '<div class="field-label" style="margin-top:0;">Subject Type</div>';
+  html += '<div class="chip-row">'+['staff','asset','company'].map(t=>'<button class="chip'+(f.subjectType===t?' selected':'')+'" onclick="App.opsSetDocForm(\'subjectType\',\''+t+'\')">'+t+'</button>').join('')+'</div>';
+  html += '<div class="field-label">Subject (optional — e.g. employee id)</div>';
+  html += '<input class="text-input" value="'+escapeHtml(f.subjectId)+'" oninput="App.opsSetDocForm(\'subjectId\',this.value)">';
+  html += '<div class="field-label">Document Name</div>';
+  html += '<input class="text-input" value="'+escapeHtml(f.docName)+'" oninput="App.opsSetDocForm(\'docName\',this.value)" placeholder="e.g. Iqama, Trade License">';
+  html += '<div class="field-label">Expiry Date</div>';
+  html += '<input type="date" class="text-input" value="'+(f.expiryDate||'')+'" onchange="App.opsSetDocForm(\'expiryDate\',this.value)">';
+  html += '<div class="field-label">Remind (days before expiry)</div>';
+  html += '<input type="number" class="text-input" value="'+f.reminderDaysBefore+'" onchange="App.opsSetDocForm(\'reminderDaysBefore\',this.value)">';
+  html += '<div class="field-label">Notes</div>';
+  html += '<textarea oninput="App.opsSetDocForm(\'notes\',this.value)">'+escapeHtml(f.notes)+'</textarea>';
+  const ready = f.docName.trim() && f.expiryDate;
+  html += '<button class="btn btn-primary" '+(ready && !f.submitting?'':'disabled')+' onclick="App.opsSubmitDocument()">'+(f.submitting?'SAVING…':(f.id?'SAVE CHANGES':'ADD DOCUMENT'))+'</button>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Audit Log ---- */
+function renderOpsAuditLog(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Audit Log</div>';
+  const s = OpsState.auditLog;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading || !s.entries){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else if(!s.entries.length){
+    html += '<div class="empty-state" style="padding:40px 16px;"><div class="big">🛡️</div>No audit entries yet.</div>';
+  } else {
+    html += s.entries.map(e=>(
+      '<div class="um-card"><div class="um-name">'+escapeHtml(e.action)+'</div>'
+      +'<div class="um-meta">'+displayName(e.actorId)+' &middot; '+escapeHtml(e.entityType)+(e.entityId?' #'+escapeHtml(e.entityId):'')+'</div>'
+      +'<div class="um-meta">'+new Date(e.createdAt).toLocaleString()+(e.detail?' &middot; '+escapeHtml(e.detail):'')+'</div></div>'
+    )).join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Room QR Codes ---- */
+function renderOpsRoomQr(){
+  if(!isAdmin()){
+    document.getElementById('mainArea').innerHTML = opsBackBtn()+'<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Room QR Codes are Owner/Admin only.</div>';
+    return;
+  }
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Room QR Codes</div>';
+  html += '<div class="empty-state" style="text-align:left;padding:10px 2px;font-size:12px;">Each room has a stable scan link. Paste it into any QR-sticker print tool to produce a physical code for the door — this screen does not render the barcode image itself yet.</div>';
+  const s = OpsState.roomQr;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading || !s.rooms){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else {
+    html += s.rooms.map(r=>{
+      const link = location.origin + '/?room_scan=' + r.token;
+      return '<div class="um-card"><div class="um-name">Room '+r.number+'</div>'
+        +'<div class="um-meta" style="word-break:break-all;">'+escapeHtml(link)+'</div>'
+        +'<div class="um-actions"><button class="um-actionbtn" onclick="App.opsCopyRoomQrLink(\''+link+'\')">Copy Link</button>'
+        +'<button class="um-actionbtn danger" onclick="App.opsRegenerateRoomQr('+r.number+')">Regenerate</button></div></div>';
+    }).join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+const _prevSwitchTabForOps = App.switchTab;
+Object.assign(App, {
+  switchTab(tab){ _prevSwitchTabForOps(tab); if(tab==='ops') App.opsLoadBadge(); },
+  opsGoHub(){ OpsState.view='hub'; App.switchTab('ops'); },
+
+  /* Attendance */
+  async opsOpenAttendance(){
+    OpsState.view='attendance';
+    OpsState.attendance.loading=true; OpsState.attendance.actionError=null; renderOpsScreen();
+    try{
+      const res = await api('GET','/api/attendance/me');
+      OpsState.attendance.status = res.status; OpsState.attendance.history = res.history;
+    }catch(e){ OpsState.attendance.actionError = e.message; }
+    OpsState.attendance.loading=false; renderOpsScreen();
+  },
+  async opsCheckIn(){
+    try{ await api('POST','/api/attendance/check-in', {}); showToast('Checked in'); await App.opsOpenAttendance(); }
+    catch(e){ OpsState.attendance.actionError = e.message; renderOpsScreen(); }
+  },
+  async opsCheckOut(){
+    try{ await api('POST','/api/attendance/check-out', {}); showToast('Checked out'); await App.opsOpenAttendance(); }
+    catch(e){ OpsState.attendance.actionError = e.message; renderOpsScreen(); }
+  },
+  async opsToggleAttendanceAll(){
+    const a = OpsState.attendance;
+    a.allMode = !a.allMode;
+    if(a.allMode && !a.all){
+      a.allLoading = true; renderOpsScreen();
+      try{ const res = await api('GET','/api/attendance'); a.all = res.attendance; }
+      catch(e){ a.error = e.message; }
+      a.allLoading = false;
+    }
+    renderOpsScreen();
+  },
+
+  /* Announcements */
+  async opsOpenAnnouncements(){
+    OpsState.view='announcements';
+    OpsState.announcements.loading=true; OpsState.announcements.error=null; renderOpsScreen();
+    try{
+      const res = await api('GET','/api/announcements');
+      OpsState.announcements.list = res.announcements; OpsState.announcements.unread = res.unread;
+      api('POST','/api/announcements/read', {}).then(()=>App.opsLoadBadge()).catch(()=>{});
+    }catch(e){ OpsState.announcements.error = e.message; }
+    OpsState.announcements.loading=false; renderOpsScreen();
+  },
+  opsOpenAnnounceCompose(){
+    OpsState.announceCompose = { title:'', body:'', pinned:false, error:null, submitting:false };
+    OpsState.view='announceCompose'; renderOpsScreen();
+  },
+  opsSetAnnounceForm(key,val){
+    OpsState.announceCompose[key]=val; OpsState.announceCompose.error=null;
+    if(key==='body'){
+      const f = OpsState.announceCompose;
+      const btn = document.getElementById('opsAnnouncePublishBtn');
+      if(btn) btn.disabled = !(f.title.trim() && f.body.trim());
+      return;
+    }
+    renderOpsScreen();
+  },
+  async opsSubmitAnnouncement(){
+    const f = OpsState.announceCompose;
+    f.submitting = true; renderOpsScreen();
+    try{
+      await api('POST','/api/announcements', { title:f.title, body:f.body, pinned:f.pinned });
+      showToast('Announcement published');
+      await App.opsOpenAnnouncements();
+    }catch(e){ f.submitting=false; f.error = e.message; renderOpsScreen(); }
+  },
+  async opsDeleteAnnouncement(id){
+    if(!confirm('Delete this announcement?')) return;
+    try{ await api('DELETE','/api/announcements/'+id, undefined); await App.opsOpenAnnouncements(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* Shift Handover */
+  async opsOpenHandover(){
+    OpsState.view='handover';
+    OpsState.handover.loading=true; OpsState.handover.error=null; renderOpsScreen();
+    try{
+      const res = await api('GET','/api/shift-handovers');
+      OpsState.handover.list = res.handovers; OpsState.handover.unacknowledgedCount = res.unacknowledgedCount;
+    }catch(e){ OpsState.handover.error = e.message; }
+    OpsState.handover.loading=false; renderOpsScreen();
+  },
+  opsOpenHandoverForm(){
+    OpsState.handoverForm = { notes:'', openItemsText:'', error:null, submitting:false };
+    OpsState.view='handoverForm'; renderOpsScreen();
+  },
+  opsSetHandoverForm(key,val){
+    OpsState.handoverForm[key]=val; OpsState.handoverForm.error=null;
+    const btn = document.getElementById('opsHandoverSubmitBtn');
+    if(btn) btn.disabled = !OpsState.handoverForm.notes.trim();
+  },
+  async opsSubmitHandover(){
+    const f = OpsState.handoverForm;
+    f.submitting = true; renderOpsScreen();
+    try{
+      const openItems = f.openItemsText.split('\n').map(s=>s.trim()).filter(Boolean);
+      await api('POST','/api/shift-handovers', { notes:f.notes, openItems });
+      showToast('Handover saved');
+      await App.opsOpenHandover();
+    }catch(e){ f.submitting=false; f.error = e.message; renderOpsScreen(); }
+  },
+  async opsAcknowledgeHandover(id){
+    try{ await api('POST','/api/shift-handovers/'+id+'/acknowledge', {}); await App.opsOpenHandover(); App.opsLoadBadge(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* Staff Availability */
+  async opsOpenAvailability(){
+    OpsState.view='availability';
+    OpsState.availability.loading=true; OpsState.availability.error=null; renderOpsScreen();
+    try{
+      const res = await api('GET','/api/leave/availability');
+      OpsState.availability.onLeaveToday = res.onLeaveToday; OpsState.availability.upcoming = res.upcoming;
+    }catch(e){ OpsState.availability.error = e.message; }
+    OpsState.availability.loading=false; renderOpsScreen();
+  },
+
+  /* Guest Complaint Log */
+  async opsOpenComplaints(){
+    OpsState.view='complaints';
+    OpsState.complaints.loading=true; OpsState.complaints.error=null; renderOpsScreen();
+    try{
+      const res = await api('GET','/api/complaints');
+      OpsState.complaints.complaints = res.complaints; OpsState.complaints.byCategory = res.byCategory;
+    }catch(e){ OpsState.complaints.error = e.message; }
+    OpsState.complaints.loading=false; renderOpsScreen();
+  },
+
+  /* Document Expiry Reminder */
+  async opsOpenDocuments(){
+    OpsState.view='documents';
+    OpsState.documents.loading=true; OpsState.documents.error=null; renderOpsScreen();
+    try{
+      const [listRes, dueRes] = await Promise.all([api('GET','/api/documents'), api('GET','/api/documents/due-soon')]);
+      OpsState.documents.list = listRes.documents; OpsState.documents.dueSoon = dueRes.documents;
+    }catch(e){ OpsState.documents.error = e.message; }
+    OpsState.documents.loading=false; renderOpsScreen();
+  },
+  opsOpenDocumentForm(){
+    OpsState.documentForm = { id:null, subjectType:'staff', subjectId:'', docName:'', expiryDate:'', reminderDaysBefore:30, notes:'', error:null, submitting:false };
+    OpsState.view='documentForm'; renderOpsScreen();
+  },
+  opsEditDocument(id){
+    const d = (OpsState.documents.list||[]).find(x=>x.id===id);
+    if(!d) return;
+    OpsState.documentForm = { id:d.id, subjectType:d.subjectType, subjectId:d.subjectId||'', docName:d.docName, expiryDate:d.expiryDate, reminderDaysBefore:d.reminderDaysBefore, notes:d.notes||'', error:null, submitting:false };
+    OpsState.view='documentForm'; renderOpsScreen();
+  },
+  opsSetDocForm(key,val){ OpsState.documentForm[key]=val; OpsState.documentForm.error=null; renderOpsScreen(); },
+  async opsSubmitDocument(){
+    const f = OpsState.documentForm;
+    f.submitting = true; renderOpsScreen();
+    try{
+      const payload = { subjectType:f.subjectType, subjectId:f.subjectId||null, docName:f.docName, expiryDate:f.expiryDate, reminderDaysBefore:Number(f.reminderDaysBefore)||30, notes:f.notes };
+      if(f.id) await api('PATCH','/api/documents/'+f.id, payload);
+      else await api('POST','/api/documents', payload);
+      showToast(f.id?'Document updated':'Document added');
+      await App.opsOpenDocuments();
+    }catch(e){ f.submitting=false; f.error = e.message; renderOpsScreen(); }
+  },
+  async opsDeleteDocument(id){
+    if(!confirm('Delete this tracked document?')) return;
+    try{ await api('DELETE','/api/documents/'+id, undefined); await App.opsOpenDocuments(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* Audit Log */
+  async opsOpenAuditLog(){
+    OpsState.view='auditLog';
+    OpsState.auditLog.loading=true; OpsState.auditLog.error=null; renderOpsScreen();
+    try{ const res = await api('GET','/api/audit-log'); OpsState.auditLog.entries = res.entries; }
+    catch(e){ OpsState.auditLog.error = e.message; }
+    OpsState.auditLog.loading=false; renderOpsScreen();
+  },
+
+  /* Room QR Codes */
+  async opsOpenRoomQr(){
+    OpsState.view='roomQr';
+    OpsState.roomQr.loading=true; OpsState.roomQr.error=null; renderOpsScreen();
+    try{ const res = await api('GET','/api/admin/rooms/qr'); OpsState.roomQr.rooms = res.rooms; }
+    catch(e){ OpsState.roomQr.error = e.message; }
+    OpsState.roomQr.loading=false; renderOpsScreen();
+  },
+  async opsRegenerateRoomQr(number){
+    if(!confirm('Regenerate the QR link for Room '+number+'? Any printed sticker for it will stop working.')) return;
+    try{ await api('POST','/api/admin/rooms/'+number+'/qr/regenerate', {}); await App.opsOpenRoomQr(); }
+    catch(e){ showToast(e.message); }
+  },
+  opsCopyRoomQrLink(link){
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(link).then(()=>showToast('Link copied')).catch(()=>showToast(link));
+    } else { showToast(link); }
+  },
+
+  /* Badge (Announcements unread + own-department unacknowledged handovers) */
+  async opsLoadBadge(){
+    try{
+      const [annRes, hoRes] = await Promise.all([
+        api('GET','/api/announcements'),
+        api('GET','/api/shift-handovers'),
+      ]);
+      OpsState.announcements.unread = annRes.unread;
+      OpsState.handover.unacknowledgedCount = hoRes.unacknowledgedCount;
+      OpsState.unread = (annRes.unread||0) + (hoRes.unacknowledgedCount||0);
+      renderMain();
+    }catch(e){ /* non-fatal — badge just stays whatever it was */ }
+  },
+
+  /* Room QR scan deep-link: /?room_scan=<token> — resolved after login,
+     mirroring how the password-reset ?token= link is handled in init(). */
+  async opsResolvePendingRoomScan(){
+    if(!PendingRoomScanToken) return;
+    const token = PendingRoomScanToken; PendingRoomScanToken = null;
+    try{
+      const res = await api('GET','/api/rooms/scan/'+token);
+      showToast('Room '+res.room+' scanned');
+      App.opsOpenAttendance(); // lands somewhere useful; full "jump to New Task pre-filled" is a fast-follow
+    }catch(e){ showToast(e.message); }
+  },
+});
+
+/* =========================================================
    BOOTSTRAP
 ========================================================= */
 async function bootAppAfterAuth(){
@@ -3305,6 +3881,8 @@ async function bootAppAfterAuth(){
   startPolling();
   App.loadDashboardImagePublic(); // sets #hotelBanner's src; falls back to /hotel-bg.jpg on any error
   App.leaveLoadNotifications(); // populates the LEAVE nav tab's badge count on boot, not just on first visit
+  App.opsLoadBadge(); // populates the OPS nav tab's badge count on boot, not just on first visit
+  if(PendingRoomScanToken) App.opsResolvePendingRoomScan();
 }
 
 async function init(){
@@ -3318,6 +3896,16 @@ async function init(){
     history.replaceState(null, '', location.pathname);
     renderLogin();
     return;
+  }
+  // Room QR Code deep link — /?room_scan=<token>. Only meaningful once
+  // logged in (the resolve endpoint requires auth, same as every other
+  // API call here), so it's just remembered now and resolved from
+  // bootAppAfterAuth() once a session exists, mirroring how the
+  // password-reset ?token= link above is handled before any auth check.
+  const roomScanToken = new URLSearchParams(location.search).get('room_scan');
+  if(roomScanToken){
+    PendingRoomScanToken = roomScanToken;
+    history.replaceState(null, '', location.pathname);
   }
   renderLogin();
   if(!AUTH_TOKEN){ return; }
