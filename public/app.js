@@ -801,7 +801,12 @@ function renderAssigneeCompleteFormBody(taskId, userId){
   return html;
 }
 
-const CHECKLIST_ITEMS = [
+// Room Inspection Checklist (Phase 2 #8): this is only the zero-configuration
+// DEFAULT, kept byte-identical to the original hardcoded list so nothing
+// changes until an Admin configures a template. App.openChecklist() below
+// fetches whatever template is actually active from the server and
+// overwrites this array before rendering — see checklist-templates.js.
+let CHECKLIST_ITEMS = [
   {key:'roomCondition', label:'Room Condition'}, {key:'minibar', label:'Minibar Checked'},
   {key:'towels', label:'Towels Checked'}, {key:'linen', label:'Linen Checked'},
   {key:'damage', label:'Damage Checked'}, {key:'lostFound', label:'Lost & Found Checked'},
@@ -2003,6 +2008,45 @@ function showNewTaskBanner(tasks){
   newTaskBannerTimer = setTimeout(() => el.classList.remove('show'), 8000);
 }
 
+/* ---- Emergency Alert (Phase 2 #17) ----
+   Deliberately its own always-on UI, not gated inside the Ops tab: a
+   prominent button on every screen to trigger one, and a full-screen banner
+   for every active alert every role sees (see EmergencyState above and
+   App.emergencyPoll/emergencyRaise/emergencyResolve). */
+function renderEmergencyUi(){
+  const btn = document.getElementById('emergencyBtn');
+  if(btn) btn.classList.toggle('pulse', EmergencyState.activeAlerts.length>0);
+  const bannerWrap = document.getElementById('emergencyBanner');
+  if(!bannerWrap) return;
+  const visible = EmergencyState.activeAlerts.filter(a=>!EmergencyState.dismissedIds.has(a.id));
+  if(!visible.length && !EmergencyState.showRaiseForm){
+    bannerWrap.classList.add('hidden');
+    bannerWrap.innerHTML = '';
+    return;
+  }
+  bannerWrap.classList.remove('hidden');
+  let html = '';
+  if(visible.length){
+    html += visible.map(a => (
+      '<div class="emergency-alert-row"><div class="emergency-alert-text">🚨 <b>'+escapeHtml(a.type)+'</b>'
+        + (a.location ? ' — '+escapeHtml(a.location) : '') + ' &middot; raised by '+displayName(a.raisedBy)+'</div>'
+      + '<div class="emergency-alert-actions">'
+        + (opsCanResolveEmergency() ? '<button class="um-actionbtn safe" onclick="App.emergencyResolve('+a.id+')">Resolve</button>' : '')
+        + '<button class="um-actionbtn" onclick="App.emergencyDismissBanner('+a.id+')">Dismiss</button></div></div>'
+    )).join('');
+  }
+  if(EmergencyState.showRaiseForm){
+    const err = EmergencyState.raiseError ? '<div class="banner-error">'+escapeHtml(EmergencyState.raiseError)+'</div>' : '';
+    html += '<div class="emergency-raise-form">'+err
+      + '<input class="text-input" placeholder="Emergency type (e.g. Fire, Medical, Security)" value="'+escapeHtml(EmergencyState.raiseType)+'" oninput="App.emergencySetRaiseField(\'raiseType\',this.value)">'
+      + '<input class="text-input" style="margin-top:8px;" placeholder="Location (optional)" value="'+escapeHtml(EmergencyState.raiseLocation)+'" oninput="App.emergencySetRaiseField(\'raiseLocation\',this.value)">'
+      + '<div class="emergency-alert-actions" style="margin-top:8px;">'
+        + '<button class="btn btn-danger" '+(EmergencyState.raising?'disabled':'')+' onclick="App.emergencyRaise()">'+(EmergencyState.raising?'RAISING…':'RAISE ALERT')+'</button>'
+        + '<button class="um-actionbtn" onclick="App.emergencyCloseRaiseForm()">Cancel</button></div></div>';
+  }
+  bannerWrap.innerHTML = html;
+}
+
 /* =========================================================
    DATA REFRESH (polling for cross-device sync)
 ========================================================= */
@@ -2054,6 +2098,9 @@ async function refreshData(){
   // forms added 2026-09 — see the comment above.
   const typingInLeaveForm = activeId === 'leaveReasonInput' || activeId === 'leaveNotesInput' || activeId === 'leaveRejectReasonInput' || activeId === 'leaveTypeNameInput';
   if(!document.getElementById('appShell').classList.contains('hidden') && !typingInTaskTypeForm && !typingInLeaveForm) renderMain();
+  // Emergency Alert (Phase 2 #17): piggybacks on the same 8s poll so a
+  // newly raised alert reaches every screen, not just the Ops tab.
+  App.emergencyPoll();
 }
 function startPolling(){
   if(pollTimer) return;
@@ -2366,8 +2413,19 @@ const App = {
     }catch(e){ showToast(e.message); }
   },
   openChecklist(id){
-    ChecklistDraft = {taskId:id, items:{roomCondition:false,minibar:false,towels:false,linen:false,damage:false,lostFound:false,bathroom:false}};
+    const items = {}; CHECKLIST_ITEMS.forEach(ci=>items[ci.key]=false);
+    ChecklistDraft = {taskId:id, items};
     refreshModalBody(renderChecklistBody(id));
+    // Room Inspection Checklist (Phase 2 #8): pick up whatever template an
+    // Admin has activated. Silently keeps the default list above if this
+    // fails or nothing is configured — never blocks checkout inspection.
+    api('GET','/api/checklist-templates/active').then(res=>{
+      if(!ChecklistDraft || ChecklistDraft.taskId!==id) return; // stale response, modal moved on
+      if(res.items && res.items.length) CHECKLIST_ITEMS = res.items;
+      const freshItems = {}; CHECKLIST_ITEMS.forEach(ci=>freshItems[ci.key]=false);
+      ChecklistDraft.items = freshItems;
+      refreshModalBody(renderChecklistBody(id));
+    }).catch(()=>{});
   },
   toggleChecklistItem(key){ ChecklistDraft.items[key] = !ChecklistDraft.items[key]; refreshModalBody(renderChecklistBody(ChecklistDraft.taskId)); },
   async submitChecklist(id, result){
@@ -3319,6 +3377,9 @@ Object.assign(App, {
 ========================================================= */
 const OpsState = {
   view: 'hub', // 'hub'|'attendance'|'announcements'|'announceCompose'|'handover'|'handoverForm'|'availability'|'complaints'|'documents'|'documentForm'|'auditLog'|'roomQr'
+  //   Phase 2 (2026-09-20): |'notifications'|'roomStatus'|'checklistTemplates'
+  //   |'lostFound'|'incidents'|'incidentForm'|'transport'|'transportForm'
+  //   |'guestRequestCategories'|'recurringTasks'|'recurringTaskForm'|'escalationRules'|'escalationRuleForm'
   unread: 0,
   attendance: { status:null, history:null, loading:false, error:null, actionError:null, allMode:false, all:null, allLoading:false },
   announcements: { list:null, unread:0, loading:false, error:null },
@@ -3331,7 +3392,27 @@ const OpsState = {
   documentForm: { id:null, subjectType:'staff', subjectId:'', docName:'', expiryDate:'', reminderDaysBefore:30, notes:'', error:null, submitting:false },
   auditLog: { entries:null, loading:false, error:null },
   roomQr: { rooms:null, loading:false, error:null },
+
+  /* ---- Feature Expansion Plan, Phase 2 (2026-09-20) ---- */
+  notifications: { list:null, loading:false, error:null },
+  roomStatus: { rooms:null, loading:false, error:null, filter:'ALL' },
+  checklistTemplates: { templates:null, loading:false, error:null, newName:'', newItemDraft:{} },
+  lostFound: { items:null, unclaimedAging:null, loading:false, error:null, form:{ description:'', foundLocation:'' } },
+  incidents: { incidents:null, breakdown:null, loading:false, error:null },
+  incidentForm: { type:'', severity:'Low', description:'', location:'', error:null, submitting:false },
+  transport: { bookings:null, loading:false, error:null },
+  transportForm: { guestName:'', flightNo:'', type:'PICKUP', scheduledAt:'', vehicleNotes:'', error:null, submitting:false },
+  guestRequestCategories: { categories:null, byCategory:null, loading:false, error:null, newName:'' },
+  recurringTasks: { rules:null, loading:false, error:null },
+  recurringTaskForm: { taskType:'', room:'', priority:'Normal', frequency:'DAILY', dayOfWeek:0, timeOfDay:'09:00', descriptionTemplate:'', error:null, submitting:false },
+  escalationRules: { rules:null, log:null, loading:false, error:null },
+  escalationRuleForm: { taskType:'', minutesOverdue:30, escalateToRole:'Manager', error:null, submitting:false },
 };
+
+// Emergency Alert (Phase 2 #17) — deliberately kept OUTSIDE OpsState/Ops
+// hub, since it must be reachable from every screen (topbar button) and its
+// banner must show to every role, not just inside the Ops tab.
+const EmergencyState = { activeAlerts: [], seenAlertIds: new Set(), seeded:false, dismissedIds: new Set(), showRaiseForm:false, raiseType:'', raiseLocation:'', raiseError:null, raising:false };
 
 // ---- Client-side role gates (mirrors of the server.js checks in each
 // new route — see e.g. canPublishAnnouncements()/canViewDocuments() etc.
@@ -3341,6 +3422,15 @@ function opsCanViewAllAttendance(){ return !!(State.me && (isAdmin() || State.me
 function opsCanViewDocuments(){ return !!(State.me && (isAdmin() || State.me.role==='Accounts' || State.me.role==='Manager')); }
 function opsCanViewComplaints(){ return !!(State.me && (isAdmin() || State.me.role==='Manager' || isReception())); }
 function opsCanViewAuditLog(){ return !!(State.me && (isAdmin() || State.me.role==='Manager')); }
+
+/* ---- Phase 2 role gates (mirrors of server.js's own checks) ---- */
+function opsCanViewRoomStatus(){ return !!(State.me && (isAdmin() || State.me.role==='Manager' || State.me.role==='Housekeeping' || State.me.role==='Reception')); }
+function opsCanEditRoomStatus(){ return !!(State.me && (isAdmin() || State.me.role==='Housekeeping')); }
+function opsCanLogLostFound(){ return !!(State.me && (isAdmin() || State.me.role==='Housekeeping' || State.me.role==='Reception')); }
+function opsCanClaimLostFound(){ return !!(State.me && (isAdmin() || State.me.role==='Reception')); }
+function opsCanViewTransport(){ return !!(State.me && (isAdmin() || State.me.role==='Manager' || State.me.role==='Reception')); }
+function opsCanEditTransport(){ return !!(State.me && (isAdmin() || State.me.role==='Reception')); }
+function opsCanResolveEmergency(){ return !!(State.me && (isAdmin() || State.me.role==='Manager' || State.me.role==='Reception')); }
 
 function opsBackBtn(){ return '<div class="admin-back-row" onclick="App.opsGoHub()">‹ Ops</div>'; }
 
@@ -3356,6 +3446,19 @@ function renderOpsScreen(){
   if(OpsState.view==='documentForm') return renderOpsDocumentForm();
   if(OpsState.view==='auditLog') return renderOpsAuditLog();
   if(OpsState.view==='roomQr') return renderOpsRoomQr();
+  if(OpsState.view==='notifications') return renderOpsNotifications();
+  if(OpsState.view==='roomStatus') return renderOpsRoomStatus();
+  if(OpsState.view==='checklistTemplates') return renderOpsChecklistTemplates();
+  if(OpsState.view==='lostFound') return renderOpsLostFound();
+  if(OpsState.view==='incidents') return renderOpsIncidents();
+  if(OpsState.view==='incidentForm') return renderOpsIncidentForm();
+  if(OpsState.view==='transport') return renderOpsTransport();
+  if(OpsState.view==='transportForm') return renderOpsTransportForm();
+  if(OpsState.view==='guestRequestCategories') return renderOpsGuestRequestCategories();
+  if(OpsState.view==='recurringTasks') return renderOpsRecurringTasks();
+  if(OpsState.view==='recurringTaskForm') return renderOpsRecurringTaskForm();
+  if(OpsState.view==='escalationRules') return renderOpsEscalationRules();
+  if(OpsState.view==='escalationRuleForm') return renderOpsEscalationRuleForm();
   return renderOpsHub();
 }
 
@@ -3377,6 +3480,30 @@ function renderOpsHub(){
   }
   if(isAdmin()){
     html += adminHubCardHtml('🏷️','Room QR Codes','Scan links for every room','App.opsOpenRoomQr()');
+  }
+  html += '<div class="section-title" style="margin-top:20px;">Phase 2</div>';
+  html += adminHubCardHtml('🔔','Notifications','Housekeeping, incidents, escalations &amp; more','App.opsOpenNotifications()', OpsState.unread||null);
+  if(opsCanViewRoomStatus()){
+    html += adminHubCardHtml('🛏️','Room Status','Live housekeeping grid: Dirty / Clean / Inspected','App.opsOpenRoomStatus()');
+  }
+  if(isAdmin() || State.me.role==='Manager'){
+    html += adminHubCardHtml('☑️','Checklist Templates','Configure the checkout inspection checklist','App.opsOpenChecklistTemplates()');
+  }
+  if(opsCanLogLostFound()){
+    html += adminHubCardHtml('🧳','Lost &amp; Found','Register found items and process claims','App.opsOpenLostFound()');
+  }
+  html += adminHubCardHtml('🚧','Incident Report','Log and track operational incidents','App.opsOpenIncidents()');
+  if(opsCanViewTransport()){
+    html += adminHubCardHtml('🚐','Airport Transport','Pickup / drop bookings timeline','App.opsOpenTransport()');
+  }
+  if(isAdmin() || State.me.role==='Manager' || isReception()){
+    html += adminHubCardHtml('🏷️','Guest Request Categories','Tag &amp; report on Reception guest requests','App.opsOpenGuestRequestCategories()');
+  }
+  if(isAdmin()){
+    html += adminHubCardHtml('🔁','Recurring Tasks','Auto-generate tasks on a daily/weekly schedule','App.opsOpenRecurringTasks()');
+  }
+  if(isAdmin() || State.me.role==='Manager'){
+    html += adminHubCardHtml('⏱️','SLA Escalation Rules','Auto-notify a role when a task runs overdue','App.opsOpenEscalationRules()');
   }
   html += '</div>';
   document.getElementById('mainArea').innerHTML = html;
@@ -3644,6 +3771,324 @@ function renderOpsRoomQr(){
   document.getElementById('mainArea').innerHTML = html;
 }
 
+/* =========================================================
+   Feature Expansion Plan — Phase 2 screens (2026-09-20)
+========================================================= */
+
+/* ---- Shared Notifications ---- */
+function opsNotifIcon(type){
+  return { room_status:'🛏️', incident:'🚧', emergency:'🚨', emergency_resolved:'✅', sla_escalation:'⏱️', transport_reminder:'🚐', checklist_issue:'☑️' }[type] || '🔔';
+}
+function renderOpsNotifications(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Notifications</div>';
+  const s = OpsState.notifications;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading || !s.list){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else if(!s.list.length){
+    html += '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔔</div>Nothing yet.</div>';
+  } else {
+    html += s.list.map(n => (
+      '<div class="um-card'+(!n.readAt?' flagged':'')+'"><div class="um-name">'+opsNotifIcon(n.type)+' '+escapeHtml(n.message)+'</div>'
+      +'<div class="um-meta">'+new Date(n.createdAt).toLocaleString()+'</div></div>'
+    )).join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Housekeeping Room Status (#7) ---- */
+const ROOM_STATUS_FILTERS = ['ALL','Dirty','Clean','Inspected','Out of Service'];
+function renderOpsRoomStatus(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Room Status</div>';
+  const s = OpsState.roomStatus;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  html += '<div class="chip-row">'+ROOM_STATUS_FILTERS.map(f=>'<span class="chip'+(s.filter===f?' selected':'')+'" onclick="App.opsSetRoomStatusFilter(\''+f+'\')">'+f+'</span>').join('')+'</div>';
+  if(s.loading || !s.rooms){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else {
+    const filtered = s.filter==='ALL' ? s.rooms : s.rooms.filter(r=>r.status===s.filter);
+    if(!filtered.length) html += '<div class="empty-state" style="padding:16px;">No rooms match this filter.</div>';
+    else html += filtered.map(r => (
+      '<div class="um-card"><div class="um-name">Room '+r.roomNo+' <span class="role-tag">'+escapeHtml(r.status).toUpperCase()+'</span>'+(r.derived?' <span class="role-tag">DERIVED</span>':'')+'</div>'
+      + (r.updatedAt ? '<div class="um-meta">'+displayName(r.updatedBy)+' &middot; '+new Date(r.updatedAt).toLocaleString()+'</div>' : '')
+      + (opsCanEditRoomStatus() ? '<div class="um-actions">'+ROOM_STATUS.filter(x=>x!==r.status).map(x=>'<button class="um-actionbtn" onclick="App.opsSetRoomStatus('+r.roomNo+',\''+x+'\')">Mark '+x+'</button>').join('')+'</div>' : '')
+      +'</div>'
+    )).join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+const ROOM_STATUS = ['Dirty','Clean','Inspected','Out of Service'];
+
+/* ---- Room Inspection Checklist templates (#8) ---- */
+function renderOpsChecklistTemplates(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Checklist Templates</div>';
+  const s = OpsState.checklistTemplates;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(isAdmin()){
+    html += '<div class="field-label" style="margin-top:0;">New Template</div>';
+    html += '<input class="text-input" value="'+escapeHtml(s.newName)+'" oninput="App.opsSetChecklistNewName(this.value)" placeholder="e.g. Deluxe Room Checkout">';
+    html += '<button class="btn btn-outline" style="margin-top:8px;" onclick="App.opsCreateChecklistTemplate()" '+(s.newName.trim()?'':'disabled')+'>+ ADD TEMPLATE</button>';
+  }
+  if(s.loading || !s.templates){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else if(!s.templates.length){
+    html += '<div class="empty-state" style="padding:24px 16px;">No templates yet — the built-in default checklist is used.</div>';
+  } else {
+    html += s.templates.map(t => {
+      let c = '<div class="um-card'+(t.active?' flagged':'')+'"><div class="um-name">'+escapeHtml(t.name)+(t.active?' <span class="role-tag">ACTIVE</span>':'')+'</div>';
+      c += t.items.map(i=>'<div class="um-meta">• '+escapeHtml(i.label)+(isAdmin()?' <a href="javascript:void(0)" onclick="App.opsRemoveChecklistItem('+i.id+')">✕</a>':'')+'</div>').join('');
+      if(isAdmin()){
+        const draft = s.newItemDraft[t.id] || {key:'',label:''};
+        c += '<div class="um-actions" style="flex-wrap:wrap;gap:6px;">'
+          +'<input class="text-input" style="flex:1;min-width:80px;" placeholder="key" value="'+escapeHtml(draft.key||'')+'" oninput="App.opsSetChecklistItemDraft('+t.id+',\'key\',this.value)">'
+          +'<input class="text-input" style="flex:2;min-width:120px;" placeholder="Label" value="'+escapeHtml(draft.label||'')+'" oninput="App.opsSetChecklistItemDraft('+t.id+',\'label\',this.value)">'
+          +'<button class="um-actionbtn" onclick="App.opsAddChecklistItem('+t.id+')">+ Item</button></div>';
+        c += '<div class="um-actions">'+(t.active?'':'<button class="um-actionbtn safe" onclick="App.opsActivateChecklistTemplate('+t.id+')">Activate</button>')
+          +'<button class="um-actionbtn danger" onclick="App.opsDeleteChecklistTemplate('+t.id+')">Delete</button></div>';
+      }
+      c += '</div>';
+      return c;
+    }).join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Lost & Found (#5) ---- */
+function renderOpsLostFound(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Lost &amp; Found</div>';
+  const s = OpsState.lostFound;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  html += '<div class="field-label" style="margin-top:0;">Log a Found Item</div>';
+  html += '<input class="text-input" value="'+escapeHtml(s.form.description)+'" oninput="App.opsSetLostFoundForm(\'description\',this.value)" placeholder="Description (e.g. black phone charger)">';
+  html += '<input class="text-input" style="margin-top:8px;" value="'+escapeHtml(s.form.foundLocation)+'" oninput="App.opsSetLostFoundForm(\'foundLocation\',this.value)" placeholder="Found location (optional)">';
+  html += '<button class="btn btn-outline" style="margin-top:8px;" onclick="App.opsSubmitLostFound()" '+(s.form.description.trim()?'':'disabled')+'>+ LOG ITEM</button>';
+  if(s.loading || !s.items){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else {
+    html += '<div class="field-label">Unclaimed <span class="count-pill">'+s.items.filter(i=>i.status==='UNCLAIMED').length+'</span></div>';
+    const unclaimed = s.items.filter(i=>i.status==='UNCLAIMED');
+    if(!unclaimed.length) html += '<div class="empty-state" style="padding:16px;">Nothing unclaimed.</div>';
+    else html += unclaimed.map(i => (
+      '<div class="um-card"><div class="um-name">'+escapeHtml(i.description)+'</div>'
+      +'<div class="um-meta">'+(i.foundLocation?escapeHtml(i.foundLocation)+' &middot; ':'')+displayName(i.foundBy)+' &middot; '+new Date(i.foundAt).toLocaleString()+'</div>'
+      + (opsCanClaimLostFound() ? '<div class="um-actions"><button class="um-actionbtn safe" onclick="App.opsClaimLostFound('+i.id+')">Mark Claimed</button></div>' : '')
+      +'</div>'
+    )).join('');
+    const claimed = s.items.filter(i=>i.status==='CLAIMED');
+    if(claimed.length){
+      html += '<div class="field-label">Claimed</div>';
+      html += claimed.map(i => (
+        '<div class="um-card"><div class="um-name">'+escapeHtml(i.description)+'</div>'
+        +'<div class="um-meta">Claimed by '+escapeHtml(i.claimedByGuest)+' &middot; '+new Date(i.claimedAt).toLocaleString()+'</div></div>'
+      )).join('');
+    }
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Incident Report (#11) ---- */
+function renderOpsIncidents(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Incident Report<button class="um-actionbtn" onclick="App.opsOpenIncidentForm()">+ New</button></div>';
+  const s = OpsState.incidents;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading || !s.incidents){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else {
+    if(s.breakdown && s.breakdown.byType && s.breakdown.byType.length){
+      html += '<div class="chip-row">'+s.breakdown.byType.map(c=>'<span class="chip">'+escapeHtml(c.key)+' &middot; '+c.count+'</span>').join('')+'</div>';
+    }
+    if(!s.incidents.length) html += '<div class="empty-state" style="padding:40px 16px;"><div class="big">🚧</div>No incidents reported.</div>';
+    else html += s.incidents.map(i => (
+      '<div class="um-card'+(i.severity==='High'&&i.status==='OPEN'?' flagged':'')+'"><div class="um-name">'+escapeHtml(i.type)+' <span class="role-tag">'+escapeHtml(i.severity).toUpperCase()+'</span> <span class="role-tag">'+i.status+'</span></div>'
+      +'<div class="um-meta">'+escapeHtml(i.description)+'</div>'
+      +'<div class="um-meta">'+escapeHtml(i.dept)+(i.location?' &middot; '+escapeHtml(i.location):'')+' &middot; '+displayName(i.reportedBy)+' &middot; '+new Date(i.createdAt).toLocaleString()+'</div>'
+      + (i.status==='OPEN' ? '<div class="um-actions"><button class="um-actionbtn safe" onclick="App.opsResolveIncident('+i.id+')">Resolve</button></div>' : '')
+      +'</div>'
+    )).join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+function renderOpsIncidentForm(){
+  const f = OpsState.incidentForm;
+  let html = '<div class="admin-back-row" onclick="App.opsOpenIncidents()">‹ Incident Report</div>';
+  html += '<div class="section-title" style="margin-top:4px;">Report Incident</div>';
+  if(f.error) html += '<div class="banner-error">'+escapeHtml(f.error)+'</div>';
+  html += '<div class="field-label" style="margin-top:0;">Type</div>';
+  html += '<input class="text-input" value="'+escapeHtml(f.type)+'" oninput="App.opsSetIncidentForm(\'type\',this.value)" placeholder="e.g. Slip &amp; fall, fire alarm, security">';
+  html += '<div class="field-label">Severity</div>';
+  html += '<select class="text-input" onchange="App.opsSetIncidentForm(\'severity\',this.value)">'+['Low','Medium','High'].map(sv=>'<option value="'+sv+'" '+(f.severity===sv?'selected':'')+'>'+sv+'</option>').join('')+'</select>';
+  html += '<div class="field-label">Location (optional)</div>';
+  html += '<input class="text-input" value="'+escapeHtml(f.location)+'" oninput="App.opsSetIncidentForm(\'location\',this.value)" placeholder="e.g. Lobby, Room 205">';
+  html += '<div class="field-label">Description</div>';
+  html += '<textarea oninput="App.opsSetIncidentForm(\'description\',this.value)" placeholder="What happened?">'+escapeHtml(f.description)+'</textarea>';
+  const ready = f.type.trim() && f.description.trim();
+  html += '<button class="btn btn-primary" '+(ready && !f.submitting?'':'disabled')+' onclick="App.opsSubmitIncident()">'+(f.submitting?'SUBMITTING…':'SUBMIT REPORT')+'</button>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Airport Pickup / Drop Tracker (#29) ---- */
+function renderOpsTransport(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Airport Transport'+(opsCanEditTransport()?'<button class="um-actionbtn" onclick="App.opsOpenTransportForm()">+ New</button>':'')+'</div>';
+  const s = OpsState.transport;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading || !s.bookings){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else if(!s.bookings.length){
+    html += '<div class="empty-state" style="padding:40px 16px;"><div class="big">🚐</div>No bookings scheduled.</div>';
+  } else {
+    html += s.bookings.map(b => (
+      '<div class="um-card"><div class="um-name">'+(b.type==='PICKUP'?'🛬 Pickup':'🛫 Drop')+' &middot; '+escapeHtml(b.guestName)+' <span class="role-tag">'+b.status+'</span></div>'
+      +'<div class="um-meta">'+new Date(b.scheduledAt).toLocaleString()+(b.flightNo?' &middot; Flight '+escapeHtml(b.flightNo):'')+'</div>'
+      + (b.vehicleNotes ? '<div class="um-meta">'+escapeHtml(b.vehicleNotes)+'</div>' : '')
+      + (opsCanEditTransport() && b.status!=='COMPLETED' && b.status!=='CANCELLED' ? '<div class="um-actions">'
+          + (b.status==='SCHEDULED' ? '<button class="um-actionbtn" onclick="App.opsUpdateTransport('+b.id+',\'IN_PROGRESS\')">Start</button>' : '')
+          + '<button class="um-actionbtn safe" onclick="App.opsUpdateTransport('+b.id+',\'COMPLETED\')">Complete</button>'
+          + '<button class="um-actionbtn danger" onclick="App.opsUpdateTransport('+b.id+',\'CANCELLED\')">Cancel</button></div>' : '')
+      +'</div>'
+    )).join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+function renderOpsTransportForm(){
+  const f = OpsState.transportForm;
+  let html = '<div class="admin-back-row" onclick="App.opsOpenTransport()">‹ Airport Transport</div>';
+  html += '<div class="section-title" style="margin-top:4px;">New Booking</div>';
+  if(f.error) html += '<div class="banner-error">'+escapeHtml(f.error)+'</div>';
+  html += '<div class="field-label" style="margin-top:0;">Guest Name</div>';
+  html += '<input class="text-input" value="'+escapeHtml(f.guestName)+'" oninput="App.opsSetTransportForm(\'guestName\',this.value)">';
+  html += '<div class="field-label">Type</div>';
+  html += '<select class="text-input" onchange="App.opsSetTransportForm(\'type\',this.value)"><option value="PICKUP" '+(f.type==='PICKUP'?'selected':'')+'>Pickup</option><option value="DROP" '+(f.type==='DROP'?'selected':'')+'>Drop</option></select>';
+  html += '<div class="field-label">Flight No. (optional)</div>';
+  html += '<input class="text-input" value="'+escapeHtml(f.flightNo)+'" oninput="App.opsSetTransportForm(\'flightNo\',this.value)">';
+  html += '<div class="field-label">Scheduled Time</div>';
+  html += '<input class="text-input" type="datetime-local" value="'+f.scheduledAt+'" oninput="App.opsSetTransportForm(\'scheduledAt\',this.value)">';
+  html += '<div class="field-label">Vehicle Notes (optional)</div>';
+  html += '<textarea oninput="App.opsSetTransportForm(\'vehicleNotes\',this.value)">'+escapeHtml(f.vehicleNotes)+'</textarea>';
+  const ready = f.guestName.trim() && f.scheduledAt;
+  html += '<button class="btn btn-primary" '+(ready && !f.submitting?'':'disabled')+' onclick="App.opsSubmitTransport()">'+(f.submitting?'SAVING…':'SAVE BOOKING')+'</button>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Guest Request Categories (#28) ---- */
+function renderOpsGuestRequestCategories(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Guest Request Categories</div>';
+  const s = OpsState.guestRequestCategories;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(isAdmin()){
+    html += '<div class="field-label" style="margin-top:0;">New Category</div>';
+    html += '<input class="text-input" value="'+escapeHtml(s.newName)+'" oninput="App.opsSetGuestCategoryNewName(this.value)" placeholder="e.g. Late Checkout">';
+    html += '<button class="btn btn-outline" style="margin-top:8px;" onclick="App.opsCreateGuestCategory()" '+(s.newName.trim()?'':'disabled')+'>+ ADD CATEGORY</button>';
+  }
+  if(s.loading || !s.categories){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else {
+    html += (s.categories||[]).map(c => (
+      '<div class="um-card"><div class="um-name">'+escapeHtml(c.name)+(c.enabled?'':' <span class="role-tag">DISABLED</span>')+'</div>'
+      + (isAdmin() ? '<div class="um-actions"><button class="um-actionbtn'+(c.enabled?' danger':' safe')+'" onclick="App.opsToggleGuestCategory('+c.id+','+(!c.enabled)+')">'+(c.enabled?'Disable':'Enable')+'</button></div>' : '')
+      +'</div>'
+    )).join('');
+    if(s.byCategory && s.byCategory.length){
+      html += '<div class="field-label">Request Volume</div>';
+      html += '<div class="chip-row">'+s.byCategory.map(c=>'<span class="chip">'+escapeHtml(c.category)+' &middot; '+c.count+'</span>').join('')+'</div>';
+    }
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- Recurring Tasks (#20) ---- */
+function renderOpsRecurringTasks(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">Recurring Tasks<button class="um-actionbtn" onclick="App.opsOpenRecurringTaskForm()">+ New</button></div>';
+  const s = OpsState.recurringTasks;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading || !s.rules){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else if(!s.rules.length){
+    html += '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔁</div>No recurring task rules yet.</div>';
+  } else {
+    html += s.rules.map(r => (
+      '<div class="um-card"><div class="um-name">'+escapeHtml(r.taskType)+' &middot; Room '+r.room+(r.active?'':' <span class="role-tag">PAUSED</span>')+'</div>'
+      +'<div class="um-meta">'+r.frequency+(r.frequency==='WEEKLY'?' &middot; '+(DAY_NAMES_FULL[r.dayOfWeek]||''):'')+' at '+r.timeOfDay+'</div>'
+      +'<div class="um-meta">Next run: '+new Date(r.nextRunAt).toLocaleString()+'</div>'
+      +'<div class="um-actions"><button class="um-actionbtn" onclick="App.opsToggleRecurringTask('+r.id+','+(!r.active)+')">'+(r.active?'Pause':'Resume')+'</button>'
+      +'<button class="um-actionbtn danger" onclick="App.opsDeleteRecurringTask('+r.id+')">Delete</button></div></div>'
+    )).join('');
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+function renderOpsRecurringTaskForm(){
+  const f = OpsState.recurringTaskForm;
+  let html = '<div class="admin-back-row" onclick="App.opsOpenRecurringTasks()">‹ Recurring Tasks</div>';
+  html += '<div class="section-title" style="margin-top:4px;">New Recurring Task Rule</div>';
+  if(f.error) html += '<div class="banner-error">'+escapeHtml(f.error)+'</div>';
+  html += '<div class="field-label" style="margin-top:0;">Task Type</div>';
+  html += '<select class="text-input" onchange="App.opsSetRecurringTaskForm(\'taskType\',this.value)"><option value="">Select…</option>'+TASK_TYPES.map(t=>'<option value="'+escapeHtml(t.name)+'" '+(f.taskType===t.name?'selected':'')+'>'+escapeHtml(t.name)+'</option>').join('')+'</select>';
+  html += '<div class="field-label">Room</div>';
+  html += '<input class="text-input" type="number" value="'+escapeHtml(String(f.room))+'" oninput="App.opsSetRecurringTaskForm(\'room\',this.value)" placeholder="e.g. 101">';
+  html += '<div class="field-label">Priority</div>';
+  html += '<select class="text-input" onchange="App.opsSetRecurringTaskForm(\'priority\',this.value)"><option value="Normal" '+(f.priority==='Normal'?'selected':'')+'>Normal</option><option value="Urgent" '+(f.priority==='Urgent'?'selected':'')+'>Urgent</option></select>';
+  html += '<div class="field-label">Frequency</div>';
+  html += '<select class="text-input" onchange="App.opsSetRecurringTaskForm(\'frequency\',this.value)"><option value="DAILY" '+(f.frequency==='DAILY'?'selected':'')+'>Daily</option><option value="WEEKLY" '+(f.frequency==='WEEKLY'?'selected':'')+'>Weekly</option></select>';
+  if(f.frequency==='WEEKLY'){
+    html += '<div class="field-label">Day of Week</div>';
+    html += '<select class="text-input" onchange="App.opsSetRecurringTaskForm(\'dayOfWeek\',this.value)">'+DAY_NAMES_FULL.map((d,i)=>'<option value="'+i+'" '+(Number(f.dayOfWeek)===i?'selected':'')+'>'+d+'</option>').join('')+'</select>';
+  }
+  html += '<div class="field-label">Time of Day</div>';
+  html += '<input class="text-input" type="time" value="'+f.timeOfDay+'" oninput="App.opsSetRecurringTaskForm(\'timeOfDay\',this.value)">';
+  html += '<div class="field-label">Description (optional)</div>';
+  html += '<textarea oninput="App.opsSetRecurringTaskForm(\'descriptionTemplate\',this.value)">'+escapeHtml(f.descriptionTemplate)+'</textarea>';
+  const ready = f.taskType && f.room && f.timeOfDay;
+  html += '<button class="btn btn-primary" '+(ready && !f.submitting?'':'disabled')+' onclick="App.opsSubmitRecurringTask()">'+(f.submitting?'SAVING…':'SAVE RULE')+'</button>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
+/* ---- SLA Escalation Rules (#21) ---- */
+function renderOpsEscalationRules(){
+  let html = opsBackBtn();
+  html += '<div class="section-title" style="margin-top:4px;">SLA Escalation Rules'+(isAdmin()?'<button class="um-actionbtn" onclick="App.opsOpenEscalationRuleForm()">+ New</button>':'')+'</div>';
+  const s = OpsState.escalationRules;
+  if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
+  if(s.loading || !s.rules){
+    html += '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  } else {
+    if(!s.rules.length) html += '<div class="empty-state" style="padding:24px 16px;">No escalation rules configured.</div>';
+    else html += s.rules.map(r => (
+      '<div class="um-card"><div class="um-name">'+(r.taskType?escapeHtml(r.taskType):'Any task type')+(r.active?'':' <span class="role-tag">PAUSED</span>')+'</div>'
+      +'<div class="um-meta">Overdue '+r.minutesOverdue+' min &rarr; notify '+escapeHtml(r.escalateToRole)+'</div>'
+      + (isAdmin() ? '<div class="um-actions"><button class="um-actionbtn" onclick="App.opsToggleEscalationRule('+r.id+','+(!r.active)+')">'+(r.active?'Pause':'Resume')+'</button>'
+        +'<button class="um-actionbtn danger" onclick="App.opsDeleteEscalationRule('+r.id+')">Delete</button></div>' : '')
+      +'</div>'
+    )).join('');
+    if(s.log && s.log.length){
+      html += '<div class="field-label">Recent Escalations</div>';
+      html += s.log.slice(0,20).map(e => '<div class="um-card"><div class="um-name">Task #'+e.taskId+' &middot; '+escapeHtml(e.taskType)+'</div><div class="um-meta">'+escapeHtml(e.dept)+' &rarr; '+escapeHtml(e.escalateToRole)+' &middot; '+new Date(e.escalatedAt).toLocaleString()+'</div></div>').join('');
+    }
+  }
+  document.getElementById('mainArea').innerHTML = html;
+}
+function renderOpsEscalationRuleForm(){
+  const f = OpsState.escalationRuleForm;
+  let html = '<div class="admin-back-row" onclick="App.opsOpenEscalationRules()">‹ SLA Escalation Rules</div>';
+  html += '<div class="section-title" style="margin-top:4px;">New Escalation Rule</div>';
+  if(f.error) html += '<div class="banner-error">'+escapeHtml(f.error)+'</div>';
+  html += '<div class="field-label" style="margin-top:0;">Task Type (optional — blank applies to all)</div>';
+  html += '<select class="text-input" onchange="App.opsSetEscalationRuleForm(\'taskType\',this.value)"><option value="">Any task type</option>'+TASK_TYPES.map(t=>'<option value="'+escapeHtml(t.name)+'" '+(f.taskType===t.name?'selected':'')+'>'+escapeHtml(t.name)+'</option>').join('')+'</select>';
+  html += '<div class="field-label">Minutes Overdue</div>';
+  html += '<input class="text-input" type="number" value="'+f.minutesOverdue+'" oninput="App.opsSetEscalationRuleForm(\'minutesOverdue\',this.value)">';
+  html += '<div class="field-label">Escalate To Role</div>';
+  html += '<select class="text-input" onchange="App.opsSetEscalationRuleForm(\'escalateToRole\',this.value)">'+ROLES.map(r=>'<option value="'+escapeHtml(r)+'" '+(f.escalateToRole===r?'selected':'')+'>'+escapeHtml(r)+'</option>').join('')+'</select>';
+  const ready = Number(f.minutesOverdue) > 0 && f.escalateToRole;
+  html += '<button class="btn btn-primary" '+(ready && !f.submitting?'':'disabled')+' onclick="App.opsSubmitEscalationRule()">'+(f.submitting?'SAVING…':'SAVE RULE')+'</button>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+
 const _prevSwitchTabForOps = App.switchTab;
 Object.assign(App, {
   switchTab(tab){ _prevSwitchTabForOps(tab); if(tab==='ops') App.opsLoadBadge(); },
@@ -3841,16 +4286,299 @@ Object.assign(App, {
     } else { showToast(link); }
   },
 
-  /* Badge (Announcements unread + own-department unacknowledged handovers) */
+  /* ==================== Feature Expansion Plan, Phase 2 (2026-09-20) ==================== */
+
+  /* ---- Shared Notifications ---- */
+  async opsOpenNotifications(){
+    OpsState.view='notifications';
+    OpsState.notifications.loading=true; OpsState.notifications.error=null; renderOpsScreen();
+    try{
+      const res = await api('GET','/api/notifications');
+      OpsState.notifications.list = res.notifications;
+      api('POST','/api/notifications/read', {}).then(()=>App.opsLoadBadge()).catch(()=>{});
+    }catch(e){ OpsState.notifications.error = e.message; }
+    OpsState.notifications.loading=false; renderOpsScreen();
+  },
+
+  /* ---- Housekeeping Room Status (#7) ---- */
+  async opsOpenRoomStatus(){
+    OpsState.view='roomStatus';
+    OpsState.roomStatus.loading=true; OpsState.roomStatus.error=null; renderOpsScreen();
+    try{ const res = await api('GET','/api/rooms/status'); OpsState.roomStatus.rooms = res.rooms; }
+    catch(e){ OpsState.roomStatus.error = e.message; }
+    OpsState.roomStatus.loading=false; renderOpsScreen();
+  },
+  opsSetRoomStatusFilter(f){ OpsState.roomStatus.filter=f; renderOpsScreen(); },
+  async opsSetRoomStatus(roomNo, status){
+    try{ await api('PATCH','/api/rooms/'+roomNo+'/status', {status}); showToast('Room '+roomNo+' marked '+status); await App.opsOpenRoomStatus(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* ---- Room Inspection Checklist templates (#8) ---- */
+  async opsOpenChecklistTemplates(){
+    OpsState.view='checklistTemplates';
+    OpsState.checklistTemplates.loading=true; OpsState.checklistTemplates.error=null; renderOpsScreen();
+    try{ const res = await api('GET','/api/admin/checklist-templates'); OpsState.checklistTemplates.templates = res.templates; }
+    catch(e){ OpsState.checklistTemplates.error = e.message; }
+    OpsState.checklistTemplates.loading=false; renderOpsScreen();
+  },
+  opsSetChecklistNewName(v){ OpsState.checklistTemplates.newName=v; },
+  async opsCreateChecklistTemplate(){
+    const s = OpsState.checklistTemplates;
+    try{ await api('POST','/api/admin/checklist-templates', {name:s.newName}); s.newName=''; showToast('Template created'); await App.opsOpenChecklistTemplates(); }
+    catch(e){ showToast(e.message); }
+  },
+  async opsDeleteChecklistTemplate(id){
+    if(!confirm('Delete this template?')) return;
+    try{ await api('DELETE','/api/admin/checklist-templates/'+id, undefined); await App.opsOpenChecklistTemplates(); }
+    catch(e){ showToast(e.message); }
+  },
+  async opsActivateChecklistTemplate(id){
+    try{ await api('POST','/api/admin/checklist-templates/'+id+'/activate', {}); showToast('Template activated'); await App.opsOpenChecklistTemplates(); }
+    catch(e){ showToast(e.message); }
+  },
+  opsSetChecklistItemDraft(templateId, key, val){
+    const s = OpsState.checklistTemplates;
+    if(!s.newItemDraft[templateId]) s.newItemDraft[templateId] = {key:'',label:''};
+    s.newItemDraft[templateId][key] = val;
+  },
+  async opsAddChecklistItem(templateId){
+    const draft = OpsState.checklistTemplates.newItemDraft[templateId] || {};
+    if(!draft.key || !draft.label){ showToast('Item key and label are required.'); return; }
+    try{
+      await api('POST','/api/admin/checklist-templates/'+templateId+'/items', {key:draft.key, label:draft.label});
+      OpsState.checklistTemplates.newItemDraft[templateId] = {key:'',label:''};
+      await App.opsOpenChecklistTemplates();
+    }catch(e){ showToast(e.message); }
+  },
+  async opsRemoveChecklistItem(itemId){
+    try{ await api('DELETE','/api/admin/checklist-templates/items/'+itemId, undefined); await App.opsOpenChecklistTemplates(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* ---- Lost & Found (#5) ---- */
+  async opsOpenLostFound(){
+    OpsState.view='lostFound';
+    OpsState.lostFound.loading=true; OpsState.lostFound.error=null; renderOpsScreen();
+    try{ const res = await api('GET','/api/lost-found'); OpsState.lostFound.items = res.items; OpsState.lostFound.unclaimedAging = res.unclaimedAging; }
+    catch(e){ OpsState.lostFound.error = e.message; }
+    OpsState.lostFound.loading=false; renderOpsScreen();
+  },
+  opsSetLostFoundForm(key,val){ OpsState.lostFound.form[key]=val; },
+  async opsSubmitLostFound(){
+    const f = OpsState.lostFound.form;
+    try{
+      await api('POST','/api/lost-found', {description:f.description, foundLocation:f.foundLocation});
+      OpsState.lostFound.form = {description:'', foundLocation:''};
+      showToast('Item logged'); await App.opsOpenLostFound();
+    }catch(e){ showToast(e.message); }
+  },
+  async opsClaimLostFound(id){
+    const claimant = prompt('Claimed by (guest name/description):');
+    if(!claimant) return;
+    try{ await api('POST','/api/lost-found/'+id+'/claim', {claimedByGuest:claimant}); showToast('Marked claimed'); await App.opsOpenLostFound(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* ---- Incident Report (#11) ---- */
+  async opsOpenIncidents(){
+    OpsState.view='incidents';
+    OpsState.incidents.loading=true; OpsState.incidents.error=null; renderOpsScreen();
+    try{ const res = await api('GET','/api/incidents'); OpsState.incidents.incidents = res.incidents; OpsState.incidents.breakdown = res.breakdown; }
+    catch(e){ OpsState.incidents.error = e.message; }
+    OpsState.incidents.loading=false; renderOpsScreen();
+  },
+  opsOpenIncidentForm(){
+    OpsState.incidentForm = { type:'', severity:'Low', description:'', location:'', error:null, submitting:false };
+    OpsState.view='incidentForm'; renderOpsScreen();
+  },
+  opsSetIncidentForm(key,val){ OpsState.incidentForm[key]=val; },
+  async opsSubmitIncident(){
+    const f = OpsState.incidentForm;
+    f.submitting = true; renderOpsScreen();
+    try{
+      await api('POST','/api/incidents', {type:f.type, severity:f.severity, description:f.description, location:f.location});
+      showToast('Incident reported'); await App.opsOpenIncidents();
+    }catch(e){ f.submitting=false; f.error=e.message; renderOpsScreen(); }
+  },
+  async opsResolveIncident(id){
+    const note = prompt('Resolution note (optional):') || '';
+    try{ await api('POST','/api/incidents/'+id+'/resolve', {note}); showToast('Incident resolved'); await App.opsOpenIncidents(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* ---- Airport Pickup / Drop Tracker (#29) ---- */
+  async opsOpenTransport(){
+    OpsState.view='transport';
+    OpsState.transport.loading=true; OpsState.transport.error=null; renderOpsScreen();
+    try{ const res = await api('GET','/api/transport-bookings'); OpsState.transport.bookings = res.bookings; }
+    catch(e){ OpsState.transport.error = e.message; }
+    OpsState.transport.loading=false; renderOpsScreen();
+  },
+  opsOpenTransportForm(){
+    OpsState.transportForm = { guestName:'', flightNo:'', type:'PICKUP', scheduledAt:'', vehicleNotes:'', error:null, submitting:false };
+    OpsState.view='transportForm'; renderOpsScreen();
+  },
+  opsSetTransportForm(key,val){ OpsState.transportForm[key]=val; },
+  async opsSubmitTransport(){
+    const f = OpsState.transportForm;
+    f.submitting = true; renderOpsScreen();
+    try{
+      const scheduledAt = new Date(f.scheduledAt).getTime();
+      await api('POST','/api/transport-bookings', {guestName:f.guestName, flightNo:f.flightNo, type:f.type, scheduledAt, vehicleNotes:f.vehicleNotes});
+      showToast('Booking saved'); await App.opsOpenTransport();
+    }catch(e){ f.submitting=false; f.error=e.message; renderOpsScreen(); }
+  },
+  async opsUpdateTransport(id, status){
+    try{ await api('PATCH','/api/transport-bookings/'+id, {status}); showToast('Booking updated'); await App.opsOpenTransport(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* ---- Guest Request Categories (#28) ---- */
+  async opsOpenGuestRequestCategories(){
+    OpsState.view='guestRequestCategories';
+    OpsState.guestRequestCategories.loading=true; OpsState.guestRequestCategories.error=null; renderOpsScreen();
+    try{
+      const [catRes, reportRes] = await Promise.all([
+        api('GET', isAdmin() ? '/api/admin/guest-request-categories' : '/api/guest-request-categories'),
+        api('GET','/api/guest-request-categories/report').catch(()=>({byCategory:null})),
+      ]);
+      OpsState.guestRequestCategories.categories = isAdmin() ? catRes.categories : (catRes.categories||[]).map(name=>({id:null,name,enabled:true}));
+      OpsState.guestRequestCategories.byCategory = reportRes.byCategory;
+    }catch(e){ OpsState.guestRequestCategories.error = e.message; }
+    OpsState.guestRequestCategories.loading=false; renderOpsScreen();
+  },
+  opsSetGuestCategoryNewName(v){ OpsState.guestRequestCategories.newName=v; },
+  async opsCreateGuestCategory(){
+    const s = OpsState.guestRequestCategories;
+    try{ await api('POST','/api/admin/guest-request-categories', {name:s.newName}); s.newName=''; showToast('Category added'); await App.opsOpenGuestRequestCategories(); }
+    catch(e){ showToast(e.message); }
+  },
+  async opsToggleGuestCategory(id, enabled){
+    try{ await api('POST','/api/admin/guest-request-categories/'+id+'/'+(enabled?'enable':'disable'), {}); await App.opsOpenGuestRequestCategories(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* ---- Recurring Tasks (#20) ---- */
+  async opsOpenRecurringTasks(){
+    OpsState.view='recurringTasks';
+    OpsState.recurringTasks.loading=true; OpsState.recurringTasks.error=null; renderOpsScreen();
+    try{ const res = await api('GET','/api/admin/recurring-tasks'); OpsState.recurringTasks.rules = res.rules; }
+    catch(e){ OpsState.recurringTasks.error = e.message; }
+    OpsState.recurringTasks.loading=false; renderOpsScreen();
+  },
+  opsOpenRecurringTaskForm(){
+    OpsState.recurringTaskForm = { taskType:'', room:'', priority:'Normal', frequency:'DAILY', dayOfWeek:0, timeOfDay:'09:00', descriptionTemplate:'', error:null, submitting:false };
+    OpsState.view='recurringTaskForm'; renderOpsScreen();
+  },
+  opsSetRecurringTaskForm(key,val){ OpsState.recurringTaskForm[key]=val; renderOpsScreen(); },
+  async opsSubmitRecurringTask(){
+    const f = OpsState.recurringTaskForm;
+    f.submitting = true; renderOpsScreen();
+    try{
+      await api('POST','/api/admin/recurring-tasks', {
+        taskType:f.taskType, room:Number(f.room), priority:f.priority, frequency:f.frequency,
+        dayOfWeek:Number(f.dayOfWeek), timeOfDay:f.timeOfDay, descriptionTemplate:f.descriptionTemplate,
+      });
+      showToast('Recurring rule saved'); await App.opsOpenRecurringTasks();
+    }catch(e){ f.submitting=false; f.error=e.message; renderOpsScreen(); }
+  },
+  async opsToggleRecurringTask(id, active){
+    try{ await api('POST','/api/admin/recurring-tasks/'+id+'/'+(active?'enable':'disable'), {}); await App.opsOpenRecurringTasks(); }
+    catch(e){ showToast(e.message); }
+  },
+  async opsDeleteRecurringTask(id){
+    if(!confirm('Delete this recurring rule?')) return;
+    try{ await api('DELETE','/api/admin/recurring-tasks/'+id, undefined); await App.opsOpenRecurringTasks(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* ---- SLA Escalation Rules (#21) ---- */
+  async opsOpenEscalationRules(){
+    OpsState.view='escalationRules';
+    OpsState.escalationRules.loading=true; OpsState.escalationRules.error=null; renderOpsScreen();
+    try{
+      const rulesRes = await api('GET','/api/admin/escalation-rules');
+      OpsState.escalationRules.rules = rulesRes.rules;
+      if(State.me.role==='Manager' || isAdmin()){
+        const logRes = await api('GET','/api/admin/escalation-log').catch(()=>({entries:[]}));
+        OpsState.escalationRules.log = logRes.entries;
+      }
+    }catch(e){ OpsState.escalationRules.error = e.message; }
+    OpsState.escalationRules.loading=false; renderOpsScreen();
+  },
+  opsOpenEscalationRuleForm(){
+    OpsState.escalationRuleForm = { taskType:'', minutesOverdue:30, escalateToRole:'Manager', error:null, submitting:false };
+    OpsState.view='escalationRuleForm'; renderOpsScreen();
+  },
+  opsSetEscalationRuleForm(key,val){ OpsState.escalationRuleForm[key]=val; },
+  async opsSubmitEscalationRule(){
+    const f = OpsState.escalationRuleForm;
+    f.submitting = true; renderOpsScreen();
+    try{
+      await api('POST','/api/admin/escalation-rules', {taskType:f.taskType||null, minutesOverdue:Number(f.minutesOverdue), escalateToRole:f.escalateToRole});
+      showToast('Escalation rule saved'); await App.opsOpenEscalationRules();
+    }catch(e){ f.submitting=false; f.error=e.message; renderOpsScreen(); }
+  },
+  async opsToggleEscalationRule(id, active){
+    try{ await api('POST','/api/admin/escalation-rules/'+id+'/'+(active?'enable':'disable'), {}); await App.opsOpenEscalationRules(); }
+    catch(e){ showToast(e.message); }
+  },
+  async opsDeleteEscalationRule(id){
+    if(!confirm('Delete this escalation rule?')) return;
+    try{ await api('DELETE','/api/admin/escalation-rules/'+id, undefined); await App.opsOpenEscalationRules(); }
+    catch(e){ showToast(e.message); }
+  },
+
+  /* ---- Emergency Alert (#17) — reachable from every screen, not just Ops ---- */
+  emergencyOpenRaiseForm(){ EmergencyState.showRaiseForm=true; EmergencyState.raiseType=''; EmergencyState.raiseLocation=''; EmergencyState.raiseError=null; renderEmergencyUi(); },
+  emergencyCloseRaiseForm(){ EmergencyState.showRaiseForm=false; renderEmergencyUi(); },
+  emergencySetRaiseField(key,val){ EmergencyState[key]=val; },
+  async emergencyRaise(){
+    if(!EmergencyState.raiseType.trim()){ EmergencyState.raiseError='Alert type is required.'; renderEmergencyUi(); return; }
+    EmergencyState.raising = true; renderEmergencyUi();
+    try{
+      await api('POST','/api/emergency-alerts', {type:EmergencyState.raiseType, location:EmergencyState.raiseLocation});
+      EmergencyState.showRaiseForm=false; EmergencyState.raising=false;
+      showToast('Emergency alert raised — everyone has been notified.');
+      await App.emergencyPoll();
+    }catch(e){ EmergencyState.raising=false; EmergencyState.raiseError=e.message; renderEmergencyUi(); }
+  },
+  async emergencyResolve(id){
+    if(!confirm('Mark this emergency alert as resolved?')) return;
+    try{ await api('POST','/api/emergency-alerts/'+id+'/resolve', {}); showToast('Alert resolved'); await App.emergencyPoll(); }
+    catch(e){ showToast(e.message); }
+  },
+  emergencyDismissBanner(id){ EmergencyState.dismissedIds.add(id); renderEmergencyUi(); },
+  async emergencyPoll(){
+    if(!AUTH_TOKEN) return;
+    try{
+      const res = await api('GET','/api/emergency-alerts/active');
+      const fetched = res.alerts || [];
+      if(!EmergencyState.seeded){
+        fetched.forEach(a=>EmergencyState.seenAlertIds.add(a.id));
+        EmergencyState.seeded = true;
+      } else {
+        const brandNew = fetched.filter(a=>!EmergencyState.seenAlertIds.has(a.id));
+        fetched.forEach(a=>EmergencyState.seenAlertIds.add(a.id));
+        if(brandNew.length){ playChime(); }
+      }
+      EmergencyState.activeAlerts = fetched;
+    }catch(e){ /* non-fatal — banner just stays whatever it was */ }
+    renderEmergencyUi();
+  },
+
+  /* Badge (Announcements unread + own-department unacknowledged handovers + Phase 2 shared notifications) */
   async opsLoadBadge(){
     try{
-      const [annRes, hoRes] = await Promise.all([
+      const [annRes, hoRes, notifRes] = await Promise.all([
         api('GET','/api/announcements'),
         api('GET','/api/shift-handovers'),
+        api('GET','/api/notifications'),
       ]);
       OpsState.announcements.unread = annRes.unread;
       OpsState.handover.unacknowledgedCount = hoRes.unacknowledgedCount;
-      OpsState.unread = (annRes.unread||0) + (hoRes.unacknowledgedCount||0);
+      OpsState.unread = (annRes.unread||0) + (hoRes.unacknowledgedCount||0) + (notifRes.unread||0);
       renderMain();
     }catch(e){ /* non-fatal — badge just stays whatever it was */ }
   },
@@ -3882,6 +4610,7 @@ async function bootAppAfterAuth(){
   App.loadDashboardImagePublic(); // sets #hotelBanner's src; falls back to /hotel-bg.jpg on any error
   App.leaveLoadNotifications(); // populates the LEAVE nav tab's badge count on boot, not just on first visit
   App.opsLoadBadge(); // populates the OPS nav tab's badge count on boot, not just on first visit
+  App.emergencyPoll(); // Emergency Alert (Phase 2 #17): picks up any already-active alert immediately on boot
   if(PendingRoomScanToken) App.opsResolvePendingRoomScan();
 }
 
