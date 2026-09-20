@@ -68,6 +68,11 @@ Defaf Hospitality logo file — no redesign, no new logo. -->
 </div>
 <button class="ntb-close" onclick="event.stopPropagation(); App.dismissNewTaskBanner(false)">✕</button>
 </div>
+
+<!-- Emergency Alert banner (Phase 2 #17) — sits above every screen while
+any alert is active, or while the raise form is open. Populated entirely
+by renderEmergencyUi() in app.js; empty/hidden otherwise. -->
+<div class="emergency-banner hidden" id="emergencyBanner"></div>
 <div id="app">
 <div class="topbar">
 <div class="brand">
@@ -80,6 +85,11 @@ Defaf Hospitality logo file — no redesign, no new logo. -->
 </div>
 </div>
 <div class="topbar-right">
+<!-- Emergency Alert (Feature Expansion Plan Phase 2 #17, 2026-09-20).
+Reachable from every screen (not just the Ops hub) — "any role Create
+(trigger)" per the plan. Pulses via renderEmergencyUi() in app.js
+whenever there's an active alert anywhere on the property. -->
+<button class="emergency-btn" id="emergencyBtn" onclick="App.emergencyOpenRaiseForm()" aria-label="Raise Emergency Alert">🚨</button>
 <button class="bell-btn" id="bellBtn" onclick="App.openNotifications()" aria-label="Notifications">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
 <span class="bell-badge hidden" id="bellBadge">0</span>
