@@ -169,6 +169,23 @@ overdue-tasks bell. -->
 LEAVE
 <span class="nav-badge hidden" id="leaveBadge">0</span>
 </button>
+<!-- Ops Hub (Feature Expansion Plan Phase 1, 2026-09-20). Visible to
+every logged-in user, same as LEAVE — Attendance/Announcements/Shift
+Handover/Staff Availability are for everyone, and the hub itself
+hides the Owner/Admin/Manager/Accounts/Reception-only cards
+(Guest Complaint Log, Document Expiry Reminder, Audit Log, Room QR
+Codes) via role checks inside renderOpsHub() in app.js — the real
+access control is server-side on each /api/* route those cards call
+(see attachments.js/audit.js/announcements.js/handover.js/
+attendance.js/documents.js/complaints.js/qr.js and their server.js
+routes), so hiding a card here is not what makes any of it private.
+The badge mirrors #leaveBadge's pattern (Announcements unread +
+own-department unacknowledged Shift Handovers). -->
+<button class="nav-btn" data-tab="ops" id="navOpsBtn" onclick="App.switchTab('ops')">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+OPS
+<span class="nav-badge hidden" id="opsBadge">0</span>
+</button>
 </div>
 </nav>
 </div>
