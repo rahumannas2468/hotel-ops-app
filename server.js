@@ -49,6 +49,24 @@ const DOCUMENTS = require('./documents');
 const COMPLAINTS = require('./complaints');
 const QR = require('./qr');
 
+// ---- Feature Expansion Plan, Phase 2 (2026-09-20) ----
+// Same additive-migration-per-module principle as Phase 1 above. NOTIFY and
+// SCHEDULER are new shared infrastructure (a generalized notify/notifyRole
+// primitive, and this codebase's first background-job scheduler) that
+// several of the modules below depend on — see notify.js/scheduler.js for
+// why they're shared instead of duplicated per feature.
+const NOTIFY = require('./notify');
+const SCHEDULER = require('./scheduler');
+const ROOM_STATUS = require('./room-status');
+const CHECKLIST_TEMPLATES = require('./checklist-templates');
+const LOST_FOUND = require('./lost-found');
+const INCIDENTS = require('./incidents');
+const EMERGENCY = require('./emergency');
+const GUEST_REQUESTS = require('./guest-requests');
+const TRANSPORT = require('./transport');
+const RECURRING_TASKS = require('./recurring-tasks');
+const ESCALATION = require('./escalation');
+
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -149,6 +167,9 @@ function taskObj(r){
     // Guest Complaint Log (Phase 1): null for every task except a Guest
     // Complaint that had a category/guest room number entered.
     complaintCategory:r.complaint_category || null, guestRoomNo:r.guest_room_no || null,
+    // Guest Request Categories (Phase 2 #28): null unless a Reception-
+    // originated guest request task was tagged with one at creation time.
+    guestRequestCategory:r.guest_request_category || null,
     // Housekeeping Multi-Staff Task Assignment (2026-09): empty array for
     // every existing/legacy single-assignee task (nothing about those rows
     // changes at all — they keep using assignedId/status above exactly as
@@ -580,6 +601,9 @@ route('POST', /^\/api\/tasks$/, async (req,res) => {
   // only ever set when the caller sends them — every other task type is
   // completely unaffected (both columns stay NULL, exactly like today).
   const complaintFields = COMPLAINTS.normalizeComplaintFields(body);
+  // Guest Request Categories (Phase 2 #28): optional tag, only ever set
+  // when the caller sends one — every other task is unaffected.
+  const guestRequestCategory = GUEST_REQUESTS.normalizeGuestRequestCategory(body);
 
   // Housekeeping Multi-Staff Task Assignment (2026-09). Deliberately scoped
   // as narrowly as possible so the pre-existing single-assignee path is
@@ -635,9 +659,9 @@ route('POST', /^\/api\/tasks$/, async (req,res) => {
     }
   }
   const info = db.prepare(`INSERT INTO tasks
-    (room,type,dept,priority,description,assigned_id,status,created_by,created_at,assigned_at,due_at,sla_min_snapshot,accepted_at,accepted_by,complaint_category,guest_room_no)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(room, type, dept, priority, description, isMultiStaff ? null : assignedId, status, u.id, now, assignedAt, dueAt, slaSnapshot, acceptedAt, acceptedBy, complaintFields.complaintCategory, complaintFields.guestRoomNo);
+    (room,type,dept,priority,description,assigned_id,status,created_by,created_at,assigned_at,due_at,sla_min_snapshot,accepted_at,accepted_by,complaint_category,guest_room_no,guest_request_category)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(room, type, dept, priority, description, isMultiStaff ? null : assignedId, status, u.id, now, assignedAt, dueAt, slaSnapshot, acceptedAt, acceptedBy, complaintFields.complaintCategory, complaintFields.guestRoomNo, guestRequestCategory);
   const taskId = info.lastInsertRowid;
   if(isMultiStaff){
     const insertAssignee = db.prepare(`INSERT INTO task_assignees (task_id, user_id, status, assigned_at) VALUES (?,?,'ASSIGNED',?)`);
@@ -886,6 +910,11 @@ route('POST', /^\/api\/tasks\/(\d+)\/checklist$/, async (req,res,params) => {
   const note = result === 'CLEAR' ? 'Room clear for checkout.' : 'Issue reported during checkout inspection — follow-up required.';
   db.prepare('UPDATE tasks SET status=?, completed_at=?, completed_by=?, completion_note=?, checklist=?, checklist_result=? WHERE id=?')
     .run('COMPLETED', Date.now(), u.id, note, JSON.stringify(items), result, row.id);
+  // Room Inspection Checklist (Phase 2 #8): a failed item routes an alert to
+  // Manager, same as any other Phase 2 role-targeted push (notify.js).
+  if(result === 'ISSUE'){
+    NOTIFY.notifyRole('Manager', 'checklist_issue', `Checkout inspection for room ${row.room} found an issue.`, { refType:'task', refId:row.id, severity:'high', excludeUserId: u.id });
+  }
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 
@@ -1671,6 +1700,358 @@ route('GET', /^\/api\/rooms\/scan\/([a-f0-9]+)$/, async (req,res,params) => {
   if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
   sendJSON(res, 200, { room: result.number });
 });
+
+/* ===========================================================
+   Feature Expansion Plan — Phase 2 routes (2026-09-20)
+   Same principle as every route above and every Phase 1 route: each one
+   enforces its own role check server-side, so a direct API call from a
+   role the RBAC matrix doesn't grant gets 401/403 regardless of what the
+   UI happens to show that role.
+=========================================================== */
+
+/* ---- Shared Notifications (backs every Phase 2 push below) ---- */
+route('GET', /^\/api\/notifications$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, { notifications: NOTIFY.listForUser(auth.user.id, u.searchParams.get('limit')), unread: NOTIFY.unreadCount(auth.user.id) });
+});
+route('POST', /^\/api\/notifications\/read$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  NOTIFY.markAllRead(auth.user.id);
+  sendJSON(res, 200, { ok:true });
+});
+
+/* ---- Housekeeping Room Status (#7) ---- */
+function canViewRoomStatus(role){ return role === 'Housekeeping' || role === 'Reception' || role === 'Owner / Admin' || role === 'Manager'; }
+function canEditRoomStatus(role){ return role === 'Housekeeping' || role === 'Owner / Admin'; }
+route('GET', /^\/api\/rooms\/status$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canViewRoomStatus(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view room status.' });
+  sendJSON(res, 200, { rooms: ROOM_STATUS.listGrid() });
+});
+route('PATCH', /^\/api\/rooms\/(\d+)\/status$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canEditRoomStatus(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to change room status.' });
+  const body = await readBody(req);
+  const result = ROOM_STATUS.setStatus(Number(params[0]), body.status, auth.user.id);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'room_status.set', 'room', params[0], body.status);
+  sendJSON(res, 200, { room: result.room });
+});
+
+/* ---- Room Inspection Checklist (#8) ----
+   Filling in a checklist on task completion still goes through the
+   existing POST /api/tasks/:id/checklist route above (unchanged) — these
+   are the Admin template-builder routes plus the read used to render
+   whichever template is active. */
+route('GET', /^\/api\/checklist-templates\/active$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  sendJSON(res, 200, { items: CHECKLIST_TEMPLATES.getActiveItems() });
+});
+route('GET', /^\/api\/admin\/checklist-templates$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager') return sendJSON(res, 403, { error:'Not permitted to view checklist templates.' });
+  sendJSON(res, 200, { templates: CHECKLIST_TEMPLATES.listAdmin() });
+});
+route('POST', /^\/api\/admin\/checklist-templates$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = CHECKLIST_TEMPLATES.createTemplate(body.name);
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'checklist_template.create', 'checklist_template', result.template.id, result.template.name);
+  sendJSON(res, 201, { template: result.template });
+});
+route('DELETE', /^\/api\/admin\/checklist-templates\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = CHECKLIST_TEMPLATES.deleteTemplate(Number(params[0]));
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'checklist_template.delete', 'checklist_template', params[0], null);
+  sendJSON(res, 200, { ok:true });
+});
+route('POST', /^\/api\/admin\/checklist-templates\/(\d+)\/activate$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = CHECKLIST_TEMPLATES.setActive(Number(params[0]));
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'checklist_template.activate', 'checklist_template', params[0], null);
+  sendJSON(res, 200, { template: result.template });
+});
+route('POST', /^\/api\/admin\/checklist-templates\/(\d+)\/items$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = CHECKLIST_TEMPLATES.addItem(Number(params[0]), body.key, body.label);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 201, { template: result.template });
+});
+route('DELETE', /^\/api\/admin\/checklist-templates\/items\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = CHECKLIST_TEMPLATES.removeItem(Number(params[0]));
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, { template: result.template });
+});
+
+/* ---- Lost & Found (#5) ---- */
+function canLogLostFound(role){ return role === 'Housekeeping' || role === 'Reception' || role === 'Owner / Admin'; }
+function canClaimLostFound(role){ return role === 'Reception' || role === 'Owner / Admin'; }
+route('GET', /^\/api\/lost-found$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canLogLostFound(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view the Lost & Found register.' });
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, { items: LOST_FOUND.listAll({ status: u.searchParams.get('status') || undefined }), unclaimedAging: LOST_FOUND.unclaimedAging() });
+});
+route('POST', /^\/api\/lost-found$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canLogLostFound(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to log a Lost & Found item.' });
+  const body = await readBody(req);
+  const result = LOST_FOUND.create({ description: body.description, foundLocation: body.foundLocation, foundBy: auth.user.id });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'lost_found.create', 'lost_found_item', result.item.id, result.item.description);
+  sendJSON(res, 201, { item: result.item });
+});
+route('POST', /^\/api\/lost-found\/(\d+)\/claim$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canClaimLostFound(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to process a claim.' });
+  const body = await readBody(req);
+  const result = LOST_FOUND.claim(Number(params[0]), body.claimedByGuest);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'lost_found.claim', 'lost_found_item', params[0], body.claimedByGuest);
+  sendJSON(res, 200, { item: result.item });
+});
+
+/* ---- Incident Report (#11) ---- */
+route('POST', /^\/api\/incidents$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const body = await readBody(req);
+  const result = INCIDENTS.create({
+    type: body.type, severity: body.severity, description: body.description,
+    reportedBy: auth.user.id, dept: auth.user.department, location: body.location,
+  });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'incident.create', 'incident', result.incident.id, result.incident.type);
+  sendJSON(res, 201, { incident: result.incident });
+});
+route('GET', /^\/api\/incidents$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const orgWide = auth.user.role === 'Owner / Admin' || auth.user.role === 'Manager';
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  const filters = {
+    status: u.searchParams.get('status') || undefined, from: u.searchParams.get('from') || undefined, to: u.searchParams.get('to') || undefined,
+    dept: orgWide ? (u.searchParams.get('dept') || undefined) : auth.user.department,
+  };
+  sendJSON(res, 200, { incidents: INCIDENTS.listAll(filters), breakdown: orgWide ? INCIDENTS.breakdown(filters) : undefined });
+});
+route('POST', /^\/api\/incidents\/(\d+)\/resolve$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const all = INCIDENTS.listAll({});
+  const row = all.find(i => i.id === Number(params[0]));
+  if(!row) return sendJSON(res, 404, { error:'Incident not found.' });
+  const orgWide = auth.user.role === 'Owner / Admin' || auth.user.role === 'Manager';
+  if(!orgWide && auth.user.department !== row.dept) return sendJSON(res, 403, { error:'Not permitted to resolve an incident outside your department.' });
+  const body = await readBody(req);
+  const result = INCIDENTS.resolve(Number(params[0]), auth.user.id, body.note);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'incident.resolve', 'incident', params[0], null);
+  sendJSON(res, 200, { incident: result.incident });
+});
+
+/* ---- Emergency Alert (#17) ---- */
+function canResolveEmergency(role){ return role === 'Owner / Admin' || role === 'Manager' || role === 'Reception'; }
+route('POST', /^\/api\/emergency-alerts$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const body = await readBody(req);
+  const result = EMERGENCY.raise({ type: body.type, raisedBy: auth.user.id, location: body.location });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'emergency_alert.raise', 'emergency_alert', result.alert.id, result.alert.type);
+  sendJSON(res, 201, { alert: result.alert });
+});
+// Open to every authenticated user (not just Manager/Owner/Admin) — every
+// role's screen shows the full-screen alert banner while one is active.
+route('GET', /^\/api\/emergency-alerts\/active$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  sendJSON(res, 200, { alerts: EMERGENCY.listActive() });
+});
+route('GET', /^\/api\/emergency-alerts\/log$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager') return sendJSON(res, 403, { error:'Not permitted to view the alert log.' });
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, { alerts: EMERGENCY.listLog(u.searchParams.get('limit')) });
+});
+route('POST', /^\/api\/emergency-alerts\/(\d+)\/resolve$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canResolveEmergency(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to resolve an emergency alert.' });
+  const result = EMERGENCY.resolve(Number(params[0]), auth.user.id);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'emergency_alert.resolve', 'emergency_alert', params[0], null);
+  sendJSON(res, 200, { alert: result.alert });
+});
+
+/* ---- Guest Request Categories (#28) ---- */
+route('GET', /^\/api\/guest-request-categories$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  sendJSON(res, 200, { categories: GUEST_REQUESTS.listPublic() });
+});
+route('GET', /^\/api\/admin\/guest-request-categories$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, { categories: GUEST_REQUESTS.listAdmin() });
+});
+route('POST', /^\/api\/admin\/guest-request-categories$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = GUEST_REQUESTS.addCategory(body.name);
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'guest_request_category.create', 'guest_request_category', result.category.id, result.category.name);
+  sendJSON(res, 201, { category: result.category });
+});
+route('POST', /^\/api\/admin\/guest-request-categories\/(\d+)\/(enable|disable)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = GUEST_REQUESTS.setCategoryEnabled(Number(params[0]), params[1] === 'enable');
+  if(!result) return sendJSON(res, 404, { error:'Category not found.' });
+  sendJSON(res, 200, { category: result });
+});
+route('GET', /^\/api\/guest-request-categories\/report$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager' && auth.user.role !== 'Reception'){
+    return sendJSON(res, 403, { error:'Not permitted to view this report.' });
+  }
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, { byCategory: GUEST_REQUESTS.requestVolumeByCategory({ from: u.searchParams.get('from') || undefined, to: u.searchParams.get('to') || undefined }) });
+});
+
+/* ---- Airport Pickup / Drop Tracker (#29) ---- */
+function canEditTransport(role){ return role === 'Reception' || role === 'Owner / Admin'; }
+function canViewTransport(role){ return role === 'Reception' || role === 'Owner / Admin' || role === 'Manager'; }
+route('GET', /^\/api\/transport-bookings$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canViewTransport(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view transport bookings.' });
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, {
+    bookings: TRANSPORT.listAll({ status: u.searchParams.get('status') || undefined, from: u.searchParams.get('from') || undefined, to: u.searchParams.get('to') || undefined }),
+    onTime: TRANSPORT.onTimeStats(),
+  });
+});
+route('POST', /^\/api\/transport-bookings$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canEditTransport(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to create a transport booking.' });
+  const body = await readBody(req);
+  const result = TRANSPORT.create({ guestName: body.guestName, flightNo: body.flightNo, type: body.type, scheduledAt: body.scheduledAt, vehicleNotes: body.vehicleNotes, createdBy: auth.user.id });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'transport_booking.create', 'transport_booking', result.booking.id, result.booking.guestName);
+  sendJSON(res, 201, { booking: result.booking });
+});
+route('PATCH', /^\/api\/transport-bookings\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canEditTransport(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to edit transport bookings.' });
+  const body = await readBody(req);
+  const result = TRANSPORT.update(Number(params[0]), { status: body.status, vehicleNotes: body.vehicleNotes, scheduledAt: body.scheduledAt });
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'transport_booking.update', 'transport_booking', params[0], body.status);
+  sendJSON(res, 200, { booking: result.booking });
+});
+
+/* ---- Recurring Tasks (#20) ---- */
+route('GET', /^\/api\/admin\/recurring-tasks$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, { rules: RECURRING_TASKS.listAll() });
+});
+route('POST', /^\/api\/admin\/recurring-tasks$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = RECURRING_TASKS.create({
+    taskType: body.taskType, room: body.room, priority: body.priority, frequency: body.frequency,
+    dayOfWeek: body.dayOfWeek, timeOfDay: body.timeOfDay, descriptionTemplate: body.descriptionTemplate, createdBy: auth.user.id,
+  });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'recurring_task.create', 'recurring_task_rule', result.rule.id, result.rule.taskType);
+  sendJSON(res, 201, { rule: result.rule });
+});
+route('POST', /^\/api\/admin\/recurring-tasks\/(\d+)\/(enable|disable)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = RECURRING_TASKS.setActive(Number(params[0]), params[1] === 'enable');
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, { rule: result.rule });
+});
+route('DELETE', /^\/api\/admin\/recurring-tasks\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = RECURRING_TASKS.remove(Number(params[0]));
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'recurring_task.delete', 'recurring_task_rule', params[0], null);
+  sendJSON(res, 200, { ok:true });
+});
+
+/* ---- SLA Escalation Rules (#21) ---- */
+route('GET', /^\/api\/admin\/escalation-rules$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, { rules: ESCALATION.listAll() });
+});
+route('POST', /^\/api\/admin\/escalation-rules$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = ESCALATION.create({ taskType: body.taskType, minutesOverdue: body.minutesOverdue, escalateToRole: body.escalateToRole });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'escalation_rule.create', 'escalation_rule', result.rule.id, result.rule.escalateToRole);
+  sendJSON(res, 201, { rule: result.rule });
+});
+route('POST', /^\/api\/admin\/escalation-rules\/(\d+)\/(enable|disable)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = ESCALATION.setActive(Number(params[0]), params[1] === 'enable');
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, { rule: result.rule });
+});
+route('DELETE', /^\/api\/admin\/escalation-rules\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = ESCALATION.remove(Number(params[0]));
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'escalation_rule.delete', 'escalation_rule', params[0], null);
+  sendJSON(res, 200, { ok:true });
+});
+route('GET', /^\/api\/admin\/escalation-log$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager') return sendJSON(res, 403, { error:'Not permitted to view the escalation log.' });
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, { entries: ESCALATION.escalationLog(u.searchParams.get('limit')) });
+});
+
+// Starts the shared background scheduler (Recurring Tasks + SLA Escalation +
+// Transport reminders all tick from here) — one interval for every
+// registered feature, see scheduler.js.
+SCHEDULER.startScheduler();
 
 /* ---------------------------------------------------------
    Server
