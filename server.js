@@ -35,6 +35,20 @@ const REPORTS = require('./reports');
 const EMAIL = require('./email');
 const LEAVE = require('./leave'); // Leave Request / Leave Management (2026-09)
 
+// ---- Feature Expansion Plan, Phase 1 (2026-09-20) ----
+// Each module below owns its own additive schema (CREATE TABLE IF NOT
+// EXISTS / guarded ALTER), exactly like LEAVE and CONFIG above — requiring
+// it here is what makes its migration run on boot. See each file's own
+// header comment for what it adds and why.
+const ATTACHMENTS = require('./attachments');
+const AUDIT = require('./audit');
+const ANNOUNCEMENTS = require('./announcements');
+const HANDOVER = require('./handover');
+const ATTENDANCE = require('./attendance');
+const DOCUMENTS = require('./documents');
+const COMPLAINTS = require('./complaints');
+const QR = require('./qr');
+
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -132,6 +146,9 @@ function taskObj(r){
     completionNote:r.completion_note || '', photo:r.photo || null,
     checklist:r.checklist ? JSON.parse(r.checklist) : null,
     checklistResult:r.checklist_result || null,
+    // Guest Complaint Log (Phase 1): null for every task except a Guest
+    // Complaint that had a category/guest room number entered.
+    complaintCategory:r.complaint_category || null, guestRoomNo:r.guest_room_no || null,
     // Housekeeping Multi-Staff Task Assignment (2026-09): empty array for
     // every existing/legacy single-assignee task (nothing about those rows
     // changes at all — they keep using assignedId/status above exactly as
@@ -342,6 +359,7 @@ route('GET', /^\/api\/constants$/, async (req,res) => {
     dashboardCards: CONFIG.listDashboardCardsPublic(),
     leaveTypes: LEAVE.listLeaveTypesPublic(), leaveRequesterRoles: SHARED.LEAVE_REQUESTER_ROLES,
     multiStaffDepts: SHARED.MULTI_STAFF_DEPTS,
+    complaintCategories: COMPLAINTS.COMPLAINT_CATEGORIES,
   });
 });
 
@@ -558,6 +576,10 @@ route('POST', /^\/api\/tasks$/, async (req,res) => {
   const taskTypeRow = CONFIG.findEnabledTaskType(type);
   if(!taskTypeRow) return sendJSON(res, 400, { error:'Invalid task type.' });
   const dept = SHARED.DEPARTMENTS.includes(body.dept) ? body.dept : taskTypeRow.category;
+  // Guest Complaint Log (Phase 1): optional category + guest room number,
+  // only ever set when the caller sends them — every other task type is
+  // completely unaffected (both columns stay NULL, exactly like today).
+  const complaintFields = COMPLAINTS.normalizeComplaintFields(body);
 
   // Housekeeping Multi-Staff Task Assignment (2026-09). Deliberately scoped
   // as narrowly as possible so the pre-existing single-assignee path is
@@ -613,9 +635,9 @@ route('POST', /^\/api\/tasks$/, async (req,res) => {
     }
   }
   const info = db.prepare(`INSERT INTO tasks
-    (room,type,dept,priority,description,assigned_id,status,created_by,created_at,assigned_at,due_at,sla_min_snapshot,accepted_at,accepted_by)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(room, type, dept, priority, description, isMultiStaff ? null : assignedId, status, u.id, now, assignedAt, dueAt, slaSnapshot, acceptedAt, acceptedBy);
+    (room,type,dept,priority,description,assigned_id,status,created_by,created_at,assigned_at,due_at,sla_min_snapshot,accepted_at,accepted_by,complaint_category,guest_room_no)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(room, type, dept, priority, description, isMultiStaff ? null : assignedId, status, u.id, now, assignedAt, dueAt, slaSnapshot, acceptedAt, acceptedBy, complaintFields.complaintCategory, complaintFields.guestRoomNo);
   const taskId = info.lastInsertRowid;
   if(isMultiStaff){
     const insertAssignee = db.prepare(`INSERT INTO task_assignees (task_id, user_id, status, assigned_at) VALUES (?,?,'ASSIGNED',?)`);
@@ -1361,6 +1383,293 @@ route('POST', /^\/api\/leave\/notifications\/read$/, async (req,res) => {
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
   LEAVE.markNotificationsRead(auth.user.id);
   sendJSON(res, 200, { ok:true });
+});
+
+/* ===========================================================
+   Feature Expansion Plan — Phase 1 routes (2026-09-20)
+   Every route below enforces its own role check server-side, the same
+   principle used throughout this file: a direct API call from a role that
+   doesn't satisfy the check gets 401/403, never a silent allow just
+   because the UI happens to hide a button.
+=========================================================== */
+
+/* ---- File Attachments (#26) ---- */
+route('POST', /^\/api\/attachments$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const body = await readBody(req);
+  const result = ATTACHMENTS.addAttachment({
+    entityType: body.entityType, entityId: body.entityId, uploadedBy: auth.user.id,
+    filename: body.filename, dataUri: body.dataUri,
+  });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'attachment.create', result.attachment.entityType, result.attachment.entityId, result.attachment.filename);
+  sendJSON(res, 201, { attachment: result.attachment });
+});
+route('GET', /^\/api\/attachments$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  const entityType = u.searchParams.get('entityType');
+  const entityId = u.searchParams.get('entityId');
+  if(!entityType || !entityId) return sendJSON(res, 400, { error:'entityType and entityId query params are required.' });
+  sendJSON(res, 200, { attachments: ATTACHMENTS.listForEntity(entityType, entityId) });
+});
+route('GET', /^\/api\/attachments\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const row = ATTACHMENTS.getById(Number(params[0]));
+  if(!row) return sendJSON(res, 404, { error:'Attachment not found.' });
+  sendJSON(res, 200, { attachment: ATTACHMENTS.attachmentObjWithData(row) });
+});
+route('DELETE', /^\/api\/attachments\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const row = ATTACHMENTS.getById(Number(params[0]));
+  if(!row) return sendJSON(res, 404, { error:'Attachment not found.' });
+  if(row.uploaded_by !== auth.user.id && auth.user.role !== 'Owner / Admin'){
+    return sendJSON(res, 403, { error:'Only the uploader or an Admin can delete this attachment.' });
+  }
+  const result = ATTACHMENTS.removeAttachment(Number(params[0]));
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'attachment.delete', row.entity_type, row.entity_id, row.filename);
+  sendJSON(res, 200, { ok:true });
+});
+
+/* ---- Audit Log (#24) ---- */
+route('GET', /^\/api\/audit-log$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  // Owner/Admin sees everything; Manager sees only their own department's
+  // actors (approximated here via entityType filters callers can pass —
+  // full department-scoped filtering can be added once more modules log
+  // department on each entry).
+  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager'){
+    return sendJSON(res, 403, { error:'Audit Log access required.' });
+  }
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, { entries: AUDIT.listAuditLog({
+    actorId: u.searchParams.get('actorId') || undefined,
+    entityType: u.searchParams.get('entityType') || undefined,
+    entityId: u.searchParams.get('entityId') || undefined,
+    since: u.searchParams.get('since') || undefined,
+    limit: u.searchParams.get('limit') || undefined,
+  }) });
+});
+
+/* ---- Announcements / Notice Board (#15) ---- */
+function canPublishAnnouncements(role){ return role === 'Owner / Admin' || role === 'Manager'; }
+route('GET', /^\/api\/announcements$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  sendJSON(res, 200, { announcements: ANNOUNCEMENTS.listVisible(auth.user), unread: ANNOUNCEMENTS.unreadCount(auth.user) });
+});
+route('GET', /^\/api\/admin\/announcements$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, { announcements: ANNOUNCEMENTS.listAllAdmin() });
+});
+route('POST', /^\/api\/announcements$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canPublishAnnouncements(auth.user.role)) return sendJSON(res, 403, { error:'Only Owner/Admin or Manager can publish announcements.' });
+  const body = await readBody(req);
+  // A Manager can only ever publish scoped to their own department — never
+  // org-wide and never another department, enforced here regardless of
+  // whatever deptScope the client sends.
+  const deptScope = auth.user.role === 'Manager' ? auth.user.department : (body.deptScope || null);
+  const result = ANNOUNCEMENTS.createAnnouncement({
+    title: body.title, body: body.body, deptScope, createdBy: auth.user.id,
+    pinned: body.pinned, expiresAt: body.expiresAt ? Number(body.expiresAt) : null,
+  });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'announcement.create', 'announcement', result.announcement.id, result.announcement.title);
+  sendJSON(res, 201, { announcement: result.announcement });
+});
+route('DELETE', /^\/api\/announcements\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const all = ANNOUNCEMENTS.listAllAdmin();
+  const row = all.find(a => a.id === Number(params[0]));
+  if(!row) return sendJSON(res, 404, { error:'Announcement not found.' });
+  const isOwnerOfIt = auth.user.role === 'Manager' && row.createdBy === auth.user.id;
+  if(auth.user.role !== 'Owner / Admin' && !isOwnerOfIt) return sendJSON(res, 403, { error:'Not permitted to delete this announcement.' });
+  ANNOUNCEMENTS.deleteAnnouncement(Number(params[0]));
+  AUDIT.logAudit(auth.user.id, 'announcement.delete', 'announcement', params[0], row.title);
+  sendJSON(res, 200, { ok:true });
+});
+route('POST', /^\/api\/announcements\/read$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  ANNOUNCEMENTS.markRead(auth.user.id);
+  sendJSON(res, 200, { ok:true });
+});
+
+/* ---- Shift Handover (#3) ---- */
+route('POST', /^\/api\/shift-handovers$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const body = await readBody(req);
+  const result = HANDOVER.createHandover({ dept: auth.user.department, fromUser: auth.user.id, notes: body.notes, openItems: body.openItems });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'handover.create', 'shift_handover', result.handover.id, auth.user.department);
+  sendJSON(res, 201, { handover: result.handover });
+});
+route('GET', /^\/api\/shift-handovers$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  const limit = u.searchParams.get('limit');
+  const handovers = auth.user.role === 'Owner / Admin' ? HANDOVER.listAllAdmin(limit) : HANDOVER.listForDept(auth.user.department, limit);
+  sendJSON(res, 200, { handovers, unacknowledgedCount: HANDOVER.unacknowledgedCountForDept(auth.user.department) });
+});
+route('POST', /^\/api\/shift-handovers\/(\d+)\/acknowledge$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const result = HANDOVER.acknowledge(Number(params[0]), auth.user.id);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, { handover: result.handover });
+});
+
+/* ---- Attendance / Check-in & Check-out (#2) ---- */
+route('POST', /^\/api\/attendance\/check-in$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const body = await readBody(req);
+  const result = ATTENDANCE.checkIn(auth.user.id, body.method);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 201, { attendance: result.attendance });
+});
+route('POST', /^\/api\/attendance\/check-out$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const body = await readBody(req);
+  const result = ATTENDANCE.checkOut(auth.user.id, body.notes);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, { attendance: result.attendance });
+});
+route('GET', /^\/api\/attendance\/me$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  sendJSON(res, 200, { status: ATTENDANCE.currentStatus(auth.user.id), history: ATTENDANCE.listForUser(auth.user.id) });
+});
+function canViewAllAttendance(role){ return role === 'Owner / Admin' || role === 'Manager'; }
+route('GET', /^\/api\/attendance$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canViewAllAttendance(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view all attendance.' });
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, { attendance: ATTENDANCE.listAll({
+    from: u.searchParams.get('from') || undefined, to: u.searchParams.get('to') || undefined, userId: u.searchParams.get('userId') || undefined,
+  }) });
+});
+route('PATCH', /^\/api\/attendance\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = ATTENDANCE.correct(Number(params[0]), { checkInAt: body.checkInAt, checkOutAt: body.checkOutAt });
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'attendance.correct', 'attendance', params[0], null);
+  sendJSON(res, 200, { attendance: result.attendance });
+});
+
+/* ---- Document Expiry Reminder (#12) ---- */
+function canViewDocuments(role){ return role === 'Owner / Admin' || role === 'Accounts' || role === 'Manager'; }
+route('GET', /^\/api\/documents$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canViewDocuments(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view tracked documents.' });
+  sendJSON(res, 200, { documents: DOCUMENTS.listAll() });
+});
+route('GET', /^\/api\/documents\/due-soon$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canViewDocuments(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view tracked documents.' });
+  const todayStr = new Date().toISOString().slice(0,10);
+  sendJSON(res, 200, { documents: DOCUMENTS.listDueSoon(todayStr) });
+});
+route('POST', /^\/api\/documents$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = DOCUMENTS.create({
+    subjectType: body.subjectType, subjectId: body.subjectId, docName: body.docName,
+    expiryDate: body.expiryDate, reminderDaysBefore: body.reminderDaysBefore, notes: body.notes, createdBy: auth.user.id,
+  });
+  if(result.error) return sendJSON(res, 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'document.create', 'tracked_document', result.document.id, result.document.docName);
+  sendJSON(res, 201, { document: result.document });
+});
+route('PATCH', /^\/api\/documents\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = DOCUMENTS.update(Number(params[0]), { docName: body.docName, expiryDate: body.expiryDate, reminderDaysBefore: body.reminderDaysBefore, notes: body.notes });
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'document.update', 'tracked_document', params[0], null);
+  sendJSON(res, 200, { document: result.document });
+});
+route('DELETE', /^\/api\/documents\/(\d+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = DOCUMENTS.remove(Number(params[0]));
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'document.delete', 'tracked_document', params[0], null);
+  sendJSON(res, 200, { ok:true });
+});
+
+/* ---- Staff Availability / On Leave (#22) ----
+   Pure read layer over LEAVE.listCurrentlyOnLeave/listUpcomingLeave — no
+   new schema. Every operational role sees their own department; Manager
+   and Owner/Admin see the whole property, matching the RBAC matrix. */
+route('GET', /^\/api\/leave\/availability$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const todayStr = new Date().toISOString().slice(0,10);
+  const orgWide = auth.user.role === 'Owner / Admin' || auth.user.role === 'Manager';
+  let onLeave = LEAVE.listCurrentlyOnLeave(todayStr);
+  let upcoming = LEAVE.listUpcomingLeave(todayStr);
+  if(!orgWide){
+    onLeave = onLeave.filter(r => r.department === auth.user.department);
+    upcoming = upcoming.filter(r => r.department === auth.user.department);
+  }
+  sendJSON(res, 200, { onLeaveToday: onLeave, upcoming });
+});
+
+/* ---- Guest Complaint Log (#4) — reporting view ----
+   Complaint creation/assignment/completion already goes through the normal
+   /api/tasks routes above (unchanged) — this is only the category-grouped
+   reporting view called out in the plan. */
+function canViewComplaintsReport(role){ return role === 'Owner / Admin' || role === 'Manager' || role === 'Reception'; }
+route('GET', /^\/api\/complaints$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(!canViewComplaintsReport(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view the complaint log.' });
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  const filters = { from: u.searchParams.get('from') || undefined, to: u.searchParams.get('to') || undefined };
+  sendJSON(res, 200, { complaints: COMPLAINTS.listComplaints(filters), byCategory: COMPLAINTS.categoryBreakdown(filters), categories: COMPLAINTS.COMPLAINT_CATEGORIES });
+});
+
+/* ---- QR Code per Room (#19) ---- */
+route('GET', /^\/api\/admin\/rooms\/qr$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, { rooms: QR.listAllWithTokens() });
+});
+route('POST', /^\/api\/admin\/rooms\/(\d+)\/qr\/regenerate$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = QR.regenerateToken(Number(params[0]));
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  AUDIT.logAudit(auth.user.id, 'room.qr_regenerate', 'room', params[0], null);
+  sendJSON(res, 200, { room: result });
+});
+route('GET', /^\/api\/rooms\/scan\/([a-f0-9]+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  const result = QR.resolveToken(params[0]);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, { room: result.number });
 });
 
 /* ---------------------------------------------------------
