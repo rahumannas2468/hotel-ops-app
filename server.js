@@ -67,6 +67,13 @@ const TRANSPORT = require('./transport');
 const RECURRING_TASKS = require('./recurring-tasks');
 const ESCALATION = require('./escalation');
 
+// ---- WhatsApp Guest Services (2026-10) ----
+// Guest-facing WhatsApp (Meta Cloud API) that turns verified guest requests
+// into ordinary tasks here and messages the guest when staff start/complete
+// them. Additive wa_* tables only; fully inert unless WHATSAPP_ENABLED=1.
+// See whatsapp.js for the trust model (Reception verification, no QR/OTP).
+const WHATSAPP = require('./whatsapp');
+
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -343,7 +350,7 @@ function serveStatic(req, res, urlPath){
     // data already had). Root-caused during the 2026-09 admin-config
     // rollout — see the Tamil deployment report for the full trail
     // (shared-data.js -> /api/constants -> loadConstants() -> here).
-    else if(rel === '/index.html' || rel === '/app.js' || rel === '/style.css'){
+    else if(rel === '/index.html' || rel === '/app.js' || rel === '/style.css' || rel === '/whatsapp-ui.js'){
       headers['Cache-Control'] = 'no-cache, must-revalidate';
     }
     res.writeHead(200, headers);
@@ -700,6 +707,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/accept$/, async (req,res,params) => {
   const dueAt = now + slaMin*60000;
   db.prepare('UPDATE tasks SET status=?, accepted_at=?, accepted_by=?, assigned_id=?, assigned_at=?, due_at=?, sla_min_snapshot=? WHERE id=?')
     .run('IN_PROGRESS', now, u.id, assignedId, now, dueAt, slaMin, row.id);
+  WHATSAPP.onTaskUpdated(row.id).catch(e => console.error('[whatsapp] status update failed:', e));
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 
@@ -738,6 +746,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/reassign$/, async (req,res,params) => {
     db.prepare('UPDATE tasks SET status=?, assigned_id=?, assigned_at=?, due_at=?, sla_min_snapshot=?, accepted_at=?, accepted_by=? WHERE id=?')
       .run('IN_PROGRESS', newAssignedId, now, dueAt, slaMin, now, u.id, row.id);
   }
+  WHATSAPP.onTaskUpdated(row.id).catch(e => console.error('[whatsapp] status update failed:', e));
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 
@@ -757,6 +766,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/reset-timer$/, async (req,res,params) => {
   const dueAt = now + slaMin*60000;
   db.prepare('UPDATE tasks SET assigned_at=?, due_at=?, sla_min_snapshot=?, status=? WHERE id=?')
     .run(now, dueAt, slaMin, 'IN_PROGRESS', row.id);
+  WHATSAPP.onTaskUpdated(row.id).catch(e => console.error('[whatsapp] status update failed:', e));
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 
@@ -786,6 +796,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/complete$/, async (req,res,params) => {
   if(!note.trim()) return sendJSON(res, 400, { error:'A completion note is required.' });
   db.prepare('UPDATE tasks SET status=?, completed_at=?, completed_by=?, completion_note=?, photo=? WHERE id=?')
     .run('COMPLETED', Date.now(), u.id, note, photo, row.id);
+  WHATSAPP.onTaskUpdated(row.id).catch(e => console.error('[whatsapp] status update failed:', e));
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 
@@ -849,6 +860,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/assignees\/([^/]+)\/complete$/, async (req,
   // ONE employee completing does not complete the whole task — only once
   // every assigned employee has (see requirements): recompute here.
   recomputeMultiTaskCompletion(row.id, auth.user.id);
+  WHATSAPP.onTaskUpdated(row.id).catch(e => console.error('[whatsapp] status update failed:', e));
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 // Admin-only roster changes (adding/removing a staff member from a
@@ -888,6 +900,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/assignees\/([^/]+)\/remove$/, async (req,re
   // Removing the only still-pending assignee can itself complete the task
   // (everyone who's left already finished).
   recomputeMultiTaskCompletion(row.id, auth.user.id);
+  WHATSAPP.onTaskUpdated(row.id).catch(e => console.error('[whatsapp] status update failed:', e));
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 
@@ -912,6 +925,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/checklist$/, async (req,res,params) => {
     .run('COMPLETED', Date.now(), u.id, note, JSON.stringify(items), result, row.id);
   // Room Inspection Checklist (Phase 2 #8): a failed item routes an alert to
   // Manager, same as any other Phase 2 role-targeted push (notify.js).
+  WHATSAPP.onTaskUpdated(row.id).catch(e => console.error('[whatsapp] status update failed:', e));
   if(result === 'ISSUE'){
     NOTIFY.notifyRole('Manager', 'checklist_issue', `Checkout inspection for room ${row.room} found an issue.`, { refType:'task', refId:row.id, severity:'high', excludeUserId: u.id });
   }
@@ -2047,6 +2061,133 @@ route('GET', /^\/api\/admin\/escalation-log$/, async (req,res) => {
   const u = new URL(req.url, `http://${req.headers.host}`);
   sendJSON(res, 200, { entries: ESCALATION.escalationLog(u.searchParams.get('limit')) });
 });
+
+
+/* ---------------------------------------------------------
+   WhatsApp Guest Services (2026-10)
+   Public: Meta webhook (signature-checked on the RAW body — this handler
+   reads the request stream itself instead of readBody()).
+   Staff: Reception verification, linked numbers, inbox (Reception +
+   Owner/Admin act; Manager can view). Admin: menu items, hotel info,
+   settings, message log. Simulator: only with WA_SIM_ENABLED=1 in mock mode.
+--------------------------------------------------------- */
+function waCanView(role){ return role === 'Owner / Admin' || role === 'Reception' || role === 'Manager'; }
+function waCanAct(role){ return role === 'Owner / Admin' || role === 'Reception'; }
+function waGuard(auth, res, { act = false } = {}){
+  if(!auth){ sendJSON(res, 401, { error:'Not authenticated.' }); return false; }
+  if(!(act ? waCanAct(auth.user.role) : waCanView(auth.user.role))){ sendJSON(res, 403, { error:'Not permitted for WhatsApp Guest Services.' }); return false; }
+  return true;
+}
+function waSend(res, result, okStatus = 200){
+  if(result && result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, okStatus, result);
+}
+route('GET', /^\/api\/whatsapp\/webhook$/, async (req,res) => {
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  const r = WHATSAPP.handshake(u.searchParams);
+  res.writeHead(r.status, Object.assign({ 'Content-Type':'text/plain; charset=utf-8' }, securityHeaders()));
+  res.end(r.body);
+});
+route('POST', /^\/api\/whatsapp\/webhook$/, async (req,res) => {
+  let raw;
+  try{ raw = await WHATSAPP.readRaw(req); }catch(e){ return sendJSON(res, 413, { error:'Too large.' }); }
+  const r = WHATSAPP.receive(raw, req.headers['x-hub-signature-256']);
+  res.writeHead(r.status, securityHeaders());
+  res.end();
+});
+route('GET', /^\/api\/whatsapp\/overview$/, async (req,res) => {
+  const auth = authenticate(req); if(!waGuard(auth, res)) return;
+  sendJSON(res, 200, await WHATSAPP.overview());
+});
+route('GET', /^\/api\/whatsapp\/verifications$/, async (req,res) => {
+  const auth = authenticate(req); if(!waGuard(auth, res)) return;
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, { verifications: await WHATSAPP.listVerifications(u.searchParams.get('status') || 'pending') });
+});
+route('POST', /^\/api\/whatsapp\/verifications\/(\d+)\/approve$/, async (req,res,params) => {
+  const auth = authenticate(req); if(!waGuard(auth, res, { act:true })) return;
+  const body = await readBody(req);
+  waSend(res, await WHATSAPP.approveVerification(params[0], auth.user.id, { room: body.room, checkoutDate: body.checkoutDate, guestName: body.guestName }));
+});
+route('POST', /^\/api\/whatsapp\/verifications\/(\d+)\/reject$/, async (req,res,params) => {
+  const auth = authenticate(req); if(!waGuard(auth, res, { act:true })) return;
+  const body = await readBody(req);
+  waSend(res, await WHATSAPP.rejectVerification(params[0], auth.user.id, body.note));
+});
+route('GET', /^\/api\/whatsapp\/links$/, async (req,res) => {
+  const auth = authenticate(req); if(!waGuard(auth, res)) return;
+  sendJSON(res, 200, { links: WHATSAPP.listLinks() });
+});
+route('POST', /^\/api\/whatsapp\/links$/, async (req,res) => {
+  const auth = authenticate(req); if(!waGuard(auth, res, { act:true })) return;
+  const body = await readBody(req);
+  waSend(res, await WHATSAPP.linkNumber(body.phone, auth.user.id, { room: body.room, checkoutDate: body.checkoutDate, guestName: body.guestName }), 201);
+});
+route('POST', /^\/api\/whatsapp\/links\/(\d+)\/revoke$/, async (req,res,params) => {
+  const auth = authenticate(req); if(!waGuard(auth, res, { act:true })) return;
+  waSend(res, await WHATSAPP.revokeLink(params[0], auth.user.id, 'revoked'));
+});
+route('POST', /^\/api\/whatsapp\/rooms\/(\d+)\/checkout$/, async (req,res,params) => {
+  const auth = authenticate(req); if(!waGuard(auth, res, { act:true })) return;
+  waSend(res, await WHATSAPP.checkoutRoom(params[0], auth.user.id));
+});
+route('GET', /^\/api\/whatsapp\/inbox$/, async (req,res) => {
+  const auth = authenticate(req); if(!waGuard(auth, res)) return;
+  sendJSON(res, 200, { messages: WHATSAPP.listInbox() });
+});
+route('POST', /^\/api\/whatsapp\/inbox\/reply$/, async (req,res) => {
+  const auth = authenticate(req); if(!waGuard(auth, res, { act:true })) return;
+  const body = await readBody(req);
+  waSend(res, await WHATSAPP.replyToGuest(body.phone, auth.user.id, body.text));
+});
+route('GET', /^\/api\/whatsapp\/admin\/catalog$/, async (req,res) => {
+  const auth = authenticate(req); if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, { items: WHATSAPP.listCatalog() });
+});
+route('PATCH', /^\/api\/whatsapp\/admin\/catalog\/([a-z0-9_]+)$/, async (req,res,params) => {
+  const auth = authenticate(req); if(!requireAdmin(auth, res)) return;
+  const result = WHATSAPP.updateCatalogItem(params[0], await readBody(req));
+  if(!result.error) AUDIT.logAudit(auth.user.id, 'whatsapp.catalog.update', 'whatsapp', params[0], null);
+  waSend(res, result);
+});
+route('GET', /^\/api\/whatsapp\/admin\/info$/, async (req,res) => {
+  const auth = authenticate(req); if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, { topics: WHATSAPP.listInfo() });
+});
+route('PATCH', /^\/api\/whatsapp\/admin\/info\/([a-z0-9_]+)$/, async (req,res,params) => {
+  const auth = authenticate(req); if(!requireAdmin(auth, res)) return;
+  const result = WHATSAPP.updateInfo(params[0], await readBody(req));
+  if(!result.error) AUDIT.logAudit(auth.user.id, 'whatsapp.info.update', 'whatsapp', params[0], null);
+  waSend(res, result);
+});
+route('GET', /^\/api\/whatsapp\/admin\/settings$/, async (req,res) => {
+  const auth = authenticate(req); if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, { settings: WHATSAPP.getSettings() });
+});
+route('PUT', /^\/api\/whatsapp\/admin\/settings$/, async (req,res) => {
+  const auth = authenticate(req); if(!requireAdmin(auth, res)) return;
+  const result = WHATSAPP.updateSettings(await readBody(req));
+  if(!result.error) AUDIT.logAudit(auth.user.id, 'whatsapp.settings.update', 'whatsapp', null, null);
+  waSend(res, result);
+});
+route('GET', /^\/api\/whatsapp\/admin\/log$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager') return sendJSON(res, 403, { error:'Not permitted.' });
+  sendJSON(res, 200, { entries: WHATSAPP.messageLog() });
+});
+route('POST', /^\/api\/whatsapp\/sim\/send$/, async (req,res) => {
+  const auth = authenticate(req); if(!waGuard(auth, res, { act:true })) return;
+  if(!WHATSAPP.simEnabled()) return sendJSON(res, 404, { error:'Simulator is disabled.' });
+  waSend(res, await WHATSAPP.simSend(await readBody(req)));
+});
+route('GET', /^\/api\/whatsapp\/sim\/outbox$/, async (req,res) => {
+  const auth = authenticate(req); if(!waGuard(auth, res, { act:true })) return;
+  if(!WHATSAPP.simEnabled()) return sendJSON(res, 404, { error:'Simulator is disabled.' });
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, { messages: WHATSAPP.simOutbox(u.searchParams.get('phone'), u.searchParams.get('after')) });
+});
+SCHEDULER.registerTick('whatsapp', WHATSAPP.tick);
 
 // Starts the shared background scheduler (Recurring Tasks + SLA Escalation +
 // Transport reminders all tick from here) — one interval for every

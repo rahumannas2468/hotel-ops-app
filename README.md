@@ -229,3 +229,53 @@ hotel-app/
     style.css      All styling (unchanged visual system from the original app)
     app.js         Client: auth flow, API calls, all screens/modals
 ```
+
+
+## WhatsApp Guest Services (2026-10)
+
+Guests message the hotel's official WhatsApp number (Meta WhatsApp Cloud
+API). Verified requests become **ordinary Hotel Ops tasks** in the right
+department; staff accept and complete them in the normal Tasks screens; the
+guest gets a WhatsApp update when work starts and when it is completed.
+
+**Trust model — no QR code, no stay code, no OTP.**
+- Anyone can choose Arabic/English, read hotel information and message Reception.
+- Housekeeping, Maintenance and Coffee Shop requests and "My requests" need a
+  WhatsApp number that **Reception has linked to a room** (until a check-out
+  date). A room number typed by the guest is never trusted on its own.
+- Not linked yet → the guest sends the room number → the request is held and a
+  **Guest Verification** request appears for Reception (with a notification).
+  Reception confirms the guest (call the room / check the PMS) → *Approve &
+  link* → the held requests become tasks. Paid Coffee Shop orders are never
+  created automatically: the guest confirms the order again after approval.
+- Reception can also link a number at check-in, reject a claim, revoke access,
+  or check out a room. The link also ends automatically at the check-out time.
+
+**Where it lives in the app:** Ops → *WhatsApp Guest Services* (Reception and
+Owner/Admin act; Manager can view): Guest Verification, Linked WhatsApp
+Numbers, WhatsApp Inbox, WhatsApp Settings (Owner/Admin: menu items mapped to
+existing Task Types, hotel information, settings, masked message log) and a
+WhatsApp Simulator (test mode only). WhatsApp tasks show a green **WHATSAPP**
+badge and "Created by: WhatsApp guest".
+
+**Code:** `whatsapp.js` (schema, conversation, Reception actions, task bridge,
+webhook), `whatsapp-sender.js` (mock/live sending), `whatsapp-i18n.js`
+(Arabic/English texts), `public/whatsapp-ui.js` (screens). `server.js` only
+adds the `/api/whatsapp/*` routes, one status-update hook line in each task
+route that can change a task's status, and a scheduler tick. Database changes
+are additive `wa_*` tables only — no existing table is altered.
+
+**Security:** the webhook verifies `X-Hub-Signature-256` (HMAC-SHA256 with the
+App Secret) on the raw request body before parsing; every Meta message id is
+processed once; per-number rate limit; Meta's 24-hour messaging window is
+respected (outside it, only an approved template); phone numbers are masked in
+logs; tokens only come from environment variables.
+
+**Switching it on:** see the WhatsApp block in `.env.example`. Without
+`WHATSAPP_ENABLED=1` the webhook answers 404 and nothing is received or sent.
+Tests: `tests/whatsapp.spec.js` (run by `tests/run-all.js` with WhatsApp in
+mock mode); every other spec runs with WhatsApp off.
+
+**Before go-live:** confirm the Coffee Shop menu and prices (test values now),
+enter the real Breakfast / Coffee Shop hours (hidden until confirmed), and
+connect the hotel's real WhatsApp number in Meta.
