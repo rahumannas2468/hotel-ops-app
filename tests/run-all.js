@@ -17,7 +17,14 @@ const path = require('path');
 const http = require('http');
 
 const REPO_ROOT = path.join(__dirname, '..');
-const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js', 'task-timer.spec.js', 'dashboard-image.spec.js', 'leave.spec.js', 'multi-staff.spec.js', 'phase1-ops.spec.js', 'phase2-ops.spec.js'];
+const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js', 'task-timer.spec.js', 'dashboard-image.spec.js', 'leave.spec.js', 'multi-staff.spec.js', 'phase1-ops.spec.js', 'phase2-ops.spec.js', 'whatsapp.spec.js'];
+// WhatsApp Guest Services (2026-10): only whatsapp.spec.js's server gets the
+// WhatsApp feature switched on — in MOCK mode (nothing is ever sent to Meta)
+// with test-only secrets. Every other spec runs with WhatsApp OFF, proving the
+// feature is fully inert unless WHATSAPP_ENABLED=1.
+const SPEC_ENV = {
+  'whatsapp.spec.js': { WHATSAPP_ENABLED: '1', WA_SEND_MODE: 'mock', WA_SIM_ENABLED: '1', WA_APP_SECRET: 'ci-test-app-secret', WA_VERIFY_TOKEN: 'ci-test-verify-token' },
+};
 const PORT = process.env.PORT || 8080;
 const BASE_URL = process.env.HOTEL_BASE_URL || `http://localhost:${PORT}`;
 
@@ -46,7 +53,7 @@ async function runSpec(specName, index) {
   const logFd = fs.openSync(logPath, 'a');
   const server = spawn(process.execPath, ['server.js'], {
     cwd: REPO_ROOT,
-    env: { ...process.env, HOTEL_DB_PATH: dbPath, PORT: String(PORT) },
+    env: { ...process.env, HOTEL_DB_PATH: dbPath, PORT: String(PORT), ...(SPEC_ENV[specName] || {}) },
     stdio: ['ignore', logFd, logFd],
     detached: true,
   });
@@ -63,7 +70,7 @@ async function runSpec(specName, index) {
     console.log(`\n=== Running ${specName} (fresh DB: ${dbPath}) ===`);
     const result = spawnSync(process.execPath, [path.join(__dirname, specName)], {
       stdio: 'inherit',
-      env: { ...process.env, HOTEL_BASE_URL: BASE_URL, HOTEL_SERVER_LOG: logPath, HOTEL_DB_PATH: dbPath, HOTEL_REPO_ROOT: REPO_ROOT, HOTEL_PORT: String(PORT) },
+      env: { ...process.env, HOTEL_BASE_URL: BASE_URL, HOTEL_SERVER_LOG: logPath, HOTEL_DB_PATH: dbPath, HOTEL_REPO_ROOT: REPO_ROOT, HOTEL_PORT: String(PORT), ...(SPEC_ENV[specName] || {}) },
     });
     exitCode = result.status;
   } catch (e) {
