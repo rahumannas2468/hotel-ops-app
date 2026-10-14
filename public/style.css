@@ -580,3 +580,5 @@ html.rm #splashScreen,html.rm .splash-mark,html.rm .splash-caption{transition-du
 .emergency-raise-form{padding-top:8px;}
 .emergency-raise-form .text-input{background:#fff;color:var(--text);}
 .pw-toggle.is-visible .icon-off{display:block;}
+/* WhatsApp Guest Services (2026-10): marks tasks that came from a guest's WhatsApp request */
+.badge-wa{background:#25D366;color:#fff;}

@@ -89,7 +89,7 @@ function myApprovalStage(){
   return null;
 }
 function staffById(id){ return State.staff.find(e => e.id === id); }
-function displayName(id){ if(!id) return null; const e = staffById(id); return escapeHtml(e ? e.name : id); }
+function displayName(id){ if(!id) return null; if(id === 'whatsapp') return 'WhatsApp guest'; const e = staffById(id); return escapeHtml(e ? e.name : id); }
 function canViewEmployeeDetail(targetId){ return isAdmin() || (State.me && State.me.id === targetId); }
 
 /* =========================================================
@@ -419,6 +419,7 @@ function taskCardHtml(t){
       +'<div><div class="task-room-lbl">ROOM</div><div class="task-room">'+t.room+'</div></div>'
       +'<div class="badge-row">'
         +(t.priority==='Urgent' && t.status!=='COMPLETED' ? '<span class="badge badge-urgent">URGENT</span>' : '')
+        +(t.createdBy==='whatsapp' ? '<span class="badge badge-wa">WHATSAPP</span>' : '') // WhatsApp Guest Services (2026-10)
         +statusBadge(t)
       +'</div>'
     +'</div>'
@@ -3459,6 +3460,8 @@ function renderOpsScreen(){
   if(OpsState.view==='recurringTaskForm') return renderOpsRecurringTaskForm();
   if(OpsState.view==='escalationRules') return renderOpsEscalationRules();
   if(OpsState.view==='escalationRuleForm') return renderOpsEscalationRuleForm();
+  // WhatsApp Guest Services (2026-10) — screens live in whatsapp-ui.js
+  if(String(OpsState.view).startsWith('wa') && typeof renderWaScreen === 'function') return renderWaScreen();
   return renderOpsHub();
 }
 
@@ -3505,6 +3508,8 @@ function renderOpsHub(){
   if(isAdmin() || State.me.role==='Manager'){
     html += adminHubCardHtml('⏱️','SLA Escalation Rules','Auto-notify a role when a task runs overdue','App.opsOpenEscalationRules()');
   }
+  // WhatsApp Guest Services (2026-10) — see whatsapp-ui.js
+  if(typeof waHubCardsHtml === 'function') html += waHubCardsHtml();
   html += '</div>';
   document.getElementById('mainArea').innerHTML = html;
 }
@@ -4092,7 +4097,7 @@ function renderOpsEscalationRuleForm(){
 const _prevSwitchTabForOps = App.switchTab;
 Object.assign(App, {
   switchTab(tab){ _prevSwitchTabForOps(tab); if(tab==='ops') App.opsLoadBadge(); },
-  opsGoHub(){ OpsState.view='hub'; App.switchTab('ops'); },
+  opsGoHub(){ OpsState.view='hub'; App.switchTab('ops'); if(App.waLoadOverview) App.waLoadOverview().then(()=>{ if(State.activeTab==='ops' && OpsState.view==='hub') renderOpsScreen(); }); },
 
   /* Attendance */
   async opsOpenAttendance(){
