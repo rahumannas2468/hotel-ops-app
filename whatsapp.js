@@ -144,6 +144,22 @@ CREATE TABLE IF NOT EXISTS wa_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+-- Conversations (2026-10). wa_chat itself lives in whatsapp-sender.js.
+-- wa_handoff: a member of staff replied from the WhatsApp Business phone app,
+-- so the bot stays quiet for free text until \`until\` (button taps still work).
+CREATE TABLE IF NOT EXISTS wa_handoff (
+  phone TEXT PRIMARY KEY,
+  until INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+-- wa_chat_seen: last conversation message opened by staff (unread counts).
+CREATE TABLE IF NOT EXISTS wa_chat_seen (
+  phone TEXT PRIMARY KEY,
+  last_seen_id INTEGER NOT NULL,
+  seen_by TEXT,
+  seen_at INTEGER NOT NULL
+);
 `);
 
 // Each item maps to an EXISTING Hotel Ops task type (config.js task_types), so
@@ -196,8 +212,9 @@ const INFO_SEED = [
 const SETTINGS_DEFAULTS = {
   service_enabled: '1', duplicate_window_min: '10', verification_expiry_hours: '12', max_held_requests: '3',
   max_room_attempts: '3', rate_limit_per_min: '20', checkout_time: '12:00',
+  phone_reply_pause_min: '30',
 };
-const SETTINGS_LIMITS = { service_enabled:[0,1], duplicate_window_min:[1,120], verification_expiry_hours:[1,72], max_held_requests:[1,5], max_room_attempts:[1,10], rate_limit_per_min:[5,120] };
+const SETTINGS_LIMITS = { service_enabled:[0,1], duplicate_window_min:[1,120], verification_expiry_hours:[1,72], max_held_requests:[1,5], max_room_attempts:[1,10], rate_limit_per_min:[5,120], phone_reply_pause_min:[0,240] };
 
 (function seed(){
   if(!db.prepare('SELECT COUNT(*) n FROM wa_catalog').get().n){
@@ -403,11 +420,37 @@ function inputOf(m){
   if(m.type === 'text') return { kind:'text', text: normDigits(String(m.text && m.text.body || '').trim()) };
   if(m.type === 'interactive'){
     const r = m.interactive && (m.interactive.button_reply || m.interactive.list_reply);
-    return r ? { kind:'reply', id:String(r.id) } : { kind:'other' };
+    return r ? { kind:'reply', id:String(r.id), title:String(r.title || r.id) } : { kind:'other' };
   }
   if(m.type === 'button') return { kind:'text', text: String(m.button && m.button.text || '').trim() };
   if(m.type === 'image') return { kind:'image', mediaId: m.image && m.image.id, caption: String(m.image && m.image.caption || '').trim() };
   return { kind:'other' };
+}
+// What staff see in the conversation view for any incoming / echoed message.
+function chatBodyOf(m){
+  const cap = (o) => (o && o.caption ? ': ' + String(o.caption).trim() : '');
+  switch(m.type){
+    case 'text': return String(m.text && m.text.body || '');
+    case 'interactive': { const r = m.interactive && (m.interactive.button_reply || m.interactive.list_reply); return r ? '[tapped] ' + (r.title || r.id) : '[interactive]'; }
+    case 'button': return '[tapped] ' + String(m.button && m.button.text || '');
+    case 'image': return '📷 Photo' + cap(m.image);
+    case 'video': return '🎬 Video' + cap(m.video);
+    case 'document': return '📄 Document' + (m.document && m.document.filename ? ': ' + m.document.filename : '') + cap(m.document);
+    case 'audio': return m.audio && m.audio.voice ? '🎤 Voice message' : '🎵 Audio';
+    case 'sticker': return '[sticker]';
+    case 'location': { const l = m.location || {}; return '📍 Location' + (l.name ? ': ' + l.name : '') + (l.latitude != null ? ` (${l.latitude}, ${l.longitude})` : ''); }
+    case 'contacts': return '👤 Contact card';
+    case 'reaction': return 'Reacted ' + String(m.reaction && m.reaction.emoji || '');
+    default: return `[${m.type || 'message'}]`;
+  }
+}
+const tsOf = (m) => (m && Number(m.timestamp) > 0 ? Number(m.timestamp) * 1000 : clock.now());
+function handoffUntil(phone){ const r = db.prepare('SELECT until FROM wa_handoff WHERE phone=?').get(phone); return r && r.until > clock.now() ? r.until : null; }
+function startHandoff(phone, source){
+  const min = Number(setting('phone_reply_pause_min'));
+  if(!(min > 0)) return;
+  const until = clock.now() + min * 60000;
+  db.prepare('INSERT INTO wa_handoff (phone,until,source,updated_at) VALUES (?,?,?,?) ON CONFLICT(phone) DO UPDATE SET until=excluded.until, source=excluded.source, updated_at=excluded.updated_at').run(phone, until, source, clock.now());
 }
 
 async function handleMessage(m, profile = {}){
@@ -415,6 +458,7 @@ async function handleMessage(m, profile = {}){
   if(q.dedupe.run(String(m.id), clock.now()).changes === 0) return 'duplicate';
   const phone = normPhone(m.from);
   q.newContact.run(phone, clock.now());
+  WA.recordChat(phone, 'in', 'guest', m.type || '?', chatBodyOf(m), { wamid: m.id, at: clock.now() });
   if(rateLimited(phone)){ WA.logLine('in', phone, m.type || '?', 'rate limited', false, 'rate_limit'); return 'rate_limited'; }
   const input = inputOf(m);
   WA.logLine('in', phone, m.type || '?', input.kind === 'reply' ? `[reply] ${input.id}` : (input.text || input.caption || `[${input.kind}]`), true, null);
@@ -431,6 +475,14 @@ async function handleMessage(m, profile = {}){
   if(input.kind === 'reply' && (input.id === 'lang_ar' || input.id === 'lang_en')){
     update(phone, { lang: input.id === 'lang_ar' ? 'ar' : 'en', state:'idle', state_data:'{}' });
     await sendMenu(q.contact.get(phone)); return 'menu';
+  }
+  // Staff are chatting from the WhatsApp Business phone app: the bot does not
+  // answer free text in that window (button taps and an ongoing bot step,
+  // e.g. waiting for a room number, still work). Reception sees it in Inbox.
+  if(handoffUntil(phone) && input.kind !== 'reply' && ['idle', 'choose_lang', null, ''].includes(c.state || null)){
+    const link = await activeLink(phone, { notify:false });
+    q.insMsg.run(phone, link ? link.room : null, link ? link.id : null, 'in', chatBodyOf(m).slice(0, 1000), null, clock.now());
+    return 'handoff';
   }
   if(!c.lang){ update(phone, { state:'choose_lang' }); await sendWelcome(c); return 'welcome'; }
   const lang = L(c);
@@ -682,7 +734,7 @@ async function replyToGuest(phoneRaw, actorId, text){
   if(!body) return httpErr(400, 'Message text is required.');
   const link = await activeLink(phone, { notify:false });
   q.insMsg.run(phone, link ? link.room : null, link ? link.id : null, 'out', body, actorId, clock.now());
-  const r = await WA.text(phone, t(L(c), 'reception_reply', { text: body }));
+  const r = await WA.text(phone, t(L(c), 'reception_reply', { text: body }), { source:'staff', staffId: actorId });
   audit(actorId, 'reply', phone.slice(-4), null);
   return { ok: r.ok };
 }
@@ -722,8 +774,63 @@ async function overview(){
     requests24h: n('SELECT COUNT(*) n FROM wa_requests WHERE created_at>?', since),
     openTasks: n(`SELECT COUNT(*) n FROM wa_requests r JOIN tasks t ON t.id=r.task_id WHERE t.status<>'COMPLETED'`),
     failed24h: n('SELECT COUNT(*) n FROM wa_message_log WHERE ok=0 AND created_at>?', since),
+    unreadConversations: unreadConversations(),
   };
 }
+// ---------------------------------------------------------------- conversations
+function chatSeenId(phone){ const r = db.prepare('SELECT last_seen_id FROM wa_chat_seen WHERE phone=?').get(phone); return r ? r.last_seen_id : 0; }
+function listConversations(search){
+  const qs = String(search || '').trim().toLowerCase().slice(0, 40);
+  const digits = qs.replace(/\D/g, '');
+  const rows = db.prepare(`SELECT ch.phone, MAX(ch.id) AS last_id, COUNT(*) AS total,
+      c.profile_name, c.last_inbound_at, c.lang,
+      (SELECT COUNT(*) FROM wa_chat x WHERE x.phone=ch.phone AND x.direction='in' AND x.id > COALESCE((SELECT last_seen_id FROM wa_chat_seen s WHERE s.phone=ch.phone), 0)) AS unread
+    FROM wa_chat ch LEFT JOIN wa_contacts c ON c.phone=ch.phone
+    GROUP BY ch.phone ORDER BY last_id DESC LIMIT 300`).all();
+  const now = clock.now();
+  return rows.filter(r => !qs || (digits && r.phone.includes(digits)) || String(r.profile_name || '').toLowerCase().includes(qs)).slice(0, 100).map(r => {
+    const last = db.prepare('SELECT * FROM wa_chat WHERE id=?').get(r.last_id);
+    const link = q.openLinkForPhone.get(r.phone);
+    return {
+      phone: r.phone, profileName: r.profile_name, lang: r.lang,
+      room: link && link.checkout_at > now ? link.room : null,
+      lastMessage: { direction: last.direction, source: last.source, body: last.body.slice(0, 140), createdAt: last.created_at },
+      unread: r.unread, total: r.total,
+      canReply: !!(r.last_inbound_at && now - r.last_inbound_at < WINDOW_MS),
+      staffOnPhoneUntil: handoffUntil(r.phone),
+    };
+  });
+}
+async function getConversation(phoneRaw, actorId, { before } = {}){
+  const phone = normPhone(phoneRaw);
+  const c = q.contact.get(phone);
+  const lim = 200;
+  const msgs = (Number(before) > 0
+    ? db.prepare('SELECT * FROM wa_chat WHERE phone=? AND id<? ORDER BY id DESC LIMIT ?').all(phone, Number(before), lim)
+    : db.prepare('SELECT * FROM wa_chat WHERE phone=? ORDER BY id DESC LIMIT ?').all(phone, lim)).reverse();
+  if(!c && !msgs.length) return httpErr(404, 'No conversation for this number.');
+  const link = await activeLink(phone, { notify:false });
+  const maxId = msgs.length ? msgs[msgs.length - 1].id : 0;
+  if(!before && maxId > chatSeenId(phone)){
+    db.prepare('INSERT INTO wa_chat_seen (phone,last_seen_id,seen_by,seen_at) VALUES (?,?,?,?) ON CONFLICT(phone) DO UPDATE SET last_seen_id=excluded.last_seen_id, seen_by=excluded.seen_by, seen_at=excluded.seen_at').run(phone, maxId, actorId || null, clock.now());
+  }
+  return {
+    phone, profileName: c ? c.profile_name : null, lang: c ? c.lang : null,
+    room: link ? link.room : null, checkoutAt: link ? link.checkout_at : null, guestName: link ? link.guest_name : null,
+    canReply: inWindow(c), staffOnPhoneUntil: handoffUntil(phone), hasMore: msgs.length === lim,
+    messages: msgs.map(m => ({ id:m.id, direction:m.direction, source:m.source, kind:m.kind, body:m.body, staffId:m.staff_id, status:m.status, createdAt:m.created_at })),
+  };
+}
+function resumeBot(phoneRaw, actorId){
+  const phone = normPhone(phoneRaw);
+  const changes = db.prepare('DELETE FROM wa_handoff WHERE phone=?').run(phone).changes;
+  if(changes) audit(actorId, 'resume_bot', phone.slice(-4), null);
+  return { ok:true, resumed: changes > 0 };
+}
+function unreadConversations(){
+  return db.prepare(`SELECT COUNT(DISTINCT x.phone) n FROM wa_chat x LEFT JOIN wa_chat_seen s ON s.phone=x.phone WHERE x.direction='in' AND x.id > COALESCE(s.last_seen_id, 0)`).get().n;
+}
+
 function messageLog(limit){ return db.prepare('SELECT * FROM wa_message_log ORDER BY id DESC LIMIT ?').all(Math.min(Math.max(Number(limit) || 200, 1), 500)); }
 
 // ---------------------------------------------------------------- admin config
@@ -799,16 +906,48 @@ async function processPayload(payload){
   if(!payload || payload.object !== 'whatsapp_business_account') return;
   for(const entry of payload.entry || []){
     for(const change of entry.changes || []){
-      if(change.field !== 'messages') continue;
       const v = change.value || {};
+      if(change.field === 'smb_message_echoes'){ handleEchoes(v); continue; }
+      if(change.field === 'history'){ handleHistory(v); continue; }
+      if(change.field !== 'messages') continue;
       const profiles = new Map((v.contacts || []).map(c => [normPhone(c.wa_id), { name: c.profile && c.profile.name, user_id: c.user_id }]));
       for(const m of v.messages || []) await handleMessage(m, profiles.get(normPhone(m.from)) || {});
       for(const s of v.statuses || []){
         const err = s.errors && s.errors[0] ? `${s.errors[0].code} ${s.errors[0].title || ''}` : null;
         WA.logLine('status', s.recipient_id, s.status || '?', `delivery ${s.status}`, s.status !== 'failed', err);
+        WA.setChatStatus(s.id, s.status);
       }
     }
   }
+}
+// Coexistence: a message typed by staff in the WhatsApp Business phone app on
+// the hotel number. Shown in the conversation; the bot pauses for that guest.
+function handleEchoes(v){
+  for(const e of v.message_echoes || []){
+    const phone = normPhone(e.to);
+    if(!phone || !e.id) continue;
+    q.newContact.run(phone, clock.now());
+    const added = WA.recordChat(phone, 'out', 'phone_app', e.type || '?', chatBodyOf(e), { wamid: e.id, status:'sent', at: tsOf(e) });
+    if(added){ WA.logLine('echo', phone, e.type || '?', 'reply from the WhatsApp Business app', true, null); startHandoff(phone, 'phone_app'); }
+  }
+}
+// Coexistence onboarding: up to 6 months of earlier phone-app chats. Stored
+// for the conversation view only; never triggers the bot or a task.
+function handleHistory(v){
+  let n = 0;
+  for(const h of v.history || []){
+    for(const th of h.threads || []){
+      const customer = normPhone(th.id);
+      if(!customer) continue;
+      q.newContact.run(customer, clock.now());
+      for(const m of th.messages || []){
+        if(!m.id) continue;
+        const inbound = normPhone(m.from) === customer;
+        n += WA.recordChat(customer, inbound ? 'in' : 'out', 'history', m.type || '?', chatBodyOf(m), { wamid: m.id, at: tsOf(m), status: inbound ? null : 'sent' });
+      }
+    }
+  }
+  if(n) WA.logLine('history', '-', 'history', `imported ${n} earlier phone-app messages`, true, null);
 }
 function readRaw(req, max = 5 * 1024 * 1024){
   return new Promise((resolve, reject) => {
@@ -833,6 +972,14 @@ let simSeq = 0;
 async function simSend(body){
   const from = normPhone(body.phone);
   if(!/^9665000000\d\d$/.test(from)) return httpErr(400, 'Use a fake test number 9665000000XX.');
+  if(body.kind === 'echo'){
+    const e = { from:'966000000000', to: from, id: `wamid.SIMECHO${Date.now()}${++simSeq}`, timestamp: String(Math.floor(clock.now() / 1000)), type:'text', text:{ body:String(body.text || '').slice(0, 1000) } };
+    const payload = { object:'whatsapp_business_account', entry:[{ id:'SIM', changes:[{ field:'smb_message_echoes', value:{ messaging_product:'whatsapp', metadata:{ phone_number_id:'SIM' }, message_echoes:[e] } }] }] };
+    const raw = Buffer.from(JSON.stringify(payload));
+    const r = receive(raw, sign(raw));
+    await r.done;
+    return { ok: r.status === 200, wamid: e.id };
+  }
   const msg = { from, id: body.wamid || `wamid.SIM${Date.now()}${++simSeq}`, timestamp: String(Math.floor(Date.now() / 1000)) };
   if(body.kind === 'reply') Object.assign(msg, { type:'interactive', interactive:{ type:'list_reply', list_reply:{ id:String(body.id), title:String(body.title || body.id) } } });
   else if(body.kind === 'image') Object.assign(msg, { type:'image', image:{ id:'SIM-MEDIA-' + simSeq, mime_type:'image/jpeg', caption:String(body.text || '') } });
@@ -863,6 +1010,7 @@ module.exports = {
   onTaskUpdated, syncSweep, tick,
   approveVerification, rejectVerification, linkNumber, revokeLink, checkoutRoom, replyToGuest,
   listVerifications, listLinks, listInbox, overview, messageLog,
+  listConversations, getConversation, resumeBot, handoffUntil,
   listCatalog, updateCatalogItem, listInfo, updateInfo, getSettings, updateSettings,
   simSend, simOutbox, CATALOG_SEED, INFO_SEED, T,
 };

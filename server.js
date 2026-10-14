@@ -2140,6 +2140,27 @@ route('POST', /^\/api\/whatsapp\/inbox\/reply$/, async (req,res) => {
   const body = await readBody(req);
   waSend(res, await WHATSAPP.replyToGuest(body.phone, auth.user.id, body.text));
 });
+// Conversations: every message with a guest number (guest, bot, Reception,
+// WhatsApp Business phone app). View: Reception / Admin / Manager.
+route('GET', /^\/api\/whatsapp\/chats$/, async (req,res) => {
+  const auth = authenticate(req); if(!waGuard(auth, res)) return;
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  sendJSON(res, 200, { conversations: WHATSAPP.listConversations(u.searchParams.get('q')) });
+});
+route('GET', /^\/api\/whatsapp\/chats\/(\d{6,20})$/, async (req,res,params) => {
+  const auth = authenticate(req); if(!waGuard(auth, res)) return;
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  waSend(res, await WHATSAPP.getConversation(params[0], auth.user.id, { before: u.searchParams.get('before') }));
+});
+route('POST', /^\/api\/whatsapp\/chats\/(\d{6,20})\/reply$/, async (req,res,params) => {
+  const auth = authenticate(req); if(!waGuard(auth, res, { act:true })) return;
+  const body = await readBody(req);
+  waSend(res, await WHATSAPP.replyToGuest(params[0], auth.user.id, body.text));
+});
+route('POST', /^\/api\/whatsapp\/chats\/(\d{6,20})\/resume-bot$/, async (req,res,params) => {
+  const auth = authenticate(req); if(!waGuard(auth, res, { act:true })) return;
+  waSend(res, WHATSAPP.resumeBot(params[0], auth.user.id));
+});
 route('GET', /^\/api\/whatsapp\/admin\/catalog$/, async (req,res) => {
   const auth = authenticate(req); if(!requireAdmin(auth, res)) return;
   sendJSON(res, 200, { items: WHATSAPP.listCatalog() });
