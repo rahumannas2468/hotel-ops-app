@@ -290,6 +290,86 @@ async function start(phone, lang = 'en'){ await text(phone, 'Hi'); await tap(pho
     const sim = await apiAs(pageSaudi, 'POST', '/api/whatsapp/sim/send', { phone:'966500000099', kind:'text', text:'hi' });
     log('Simulator goes through the same signed webhook path', sim.ok && out('966500000099')[0].interactive.type === 'button');
 
+    // ======================================================= conversations (every message in Hotel Ops)
+    const signedPost = (field, value) => post({ object:'whatsapp_business_account', entry:[{ id:'WABA', changes:[{ field, value }] }] });
+    const echo = (to, body, id) => signedPost('smb_message_echoes', { messaging_product:'whatsapp', metadata:{}, message_echoes:[{ from:'966000000000', to, id: id || `wamid.E${++seq}`, timestamp:String(Math.floor(Date.now() / 1000)), type:'text', text:{ body } }] });
+    const chats = await apiAs(pageSaudi, 'GET', '/api/whatsapp/chats');
+    const gRow = chats.ok && chats.data.conversations.find(c => c.phone === G);
+    log('Conversations list shows the guest with profile name and unread count', !!gRow && gRow.profileName === 'Guest 10' && gRow.unread > 0);
+    const gChat = await apiAs(pageSaudi, 'GET', '/api/whatsapp/chats/' + G);
+    const gmsg = gChat.ok ? gChat.data.messages : [];
+    log('Conversation has the guest messages, bot replies and the Reception reply in order',
+      gmsg.length > 5 && gmsg[0].direction === 'in' && gmsg[0].body === 'Hi' && gmsg[1].source === 'bot'
+      && gmsg.some(m => m.direction === 'in' && m.body === 'Do you have airport transfer?')
+      && gmsg.some(m => m.source === 'staff' && m.staffId === 'saudi' && /^Reception: Yes/.test(m.body))
+      && gmsg.some(m => m.direction === 'in' && m.body === '[tapped] menu_hk'));
+    const afterOpen = await apiAs(pageSaudi, 'GET', '/api/whatsapp/chats');
+    log('Opening a conversation marks it read', afterOpen.data.conversations.find(c => c.phone === G).unread === 0);
+    const hkChats = await apiAs(pageAbdul, 'GET', '/api/whatsapp/chats');
+    const anonChats = await fetch(BASE_URL + '/api/whatsapp/chats/' + G);
+    log('Housekeeping gets 403 on conversations; not logged in → 401', !hkChats.ok && hkChats.status === 403 && anonChats.status === 401);
+
+    // staff reply from the WhatsApp Business phone app (coexistence echo)
+    const H = '966500000030';
+    await start(H);
+    const echoId = 'wamid.ECHO1';
+    await echo(H, 'Hello, this is Sara from Reception. How can I help?', echoId);
+    await echo(H, 'Hello, this is Sara from Reception. How can I help?', echoId);
+    const hChat = (await apiAs(pageSaudi, 'GET', '/api/whatsapp/chats/' + H)).data;
+    log('Phone-app reply appears in the conversation once (echo de-duplicated)',
+      hChat.messages.filter(m => m.source === 'phone_app').length === 1 && hChat.messages.some(m => m.source === 'phone_app' && /Sara from Reception/.test(m.body)));
+    log('Phone-app reply pauses the bot for this guest', !!hChat.staffOnPhoneUntil && hChat.staffOnPhoneUntil > Date.now() + 25 * 60000);
+    const hBefore = outCount(H);
+    await text(H, 'I need a late check-out please'); await sleep(300);
+    const hInbox = db.prepare(`SELECT 1 FROM wa_messages WHERE phone=? AND direction='in' AND body='I need a late check-out please'`).get(H);
+    const hThread = (await apiAs(pageSaudi, 'GET', '/api/whatsapp/chats/' + H)).data;
+    log('While staff chat from the phone, guest free text gets no bot reply but reaches the Inbox',
+      outCount(H) === hBefore && !!hInbox && hThread.messages.some(m => m.direction === 'in' && m.body === 'I need a late check-out please'),
+      `out=${outCount(H)}/${hBefore} inbox=${!!hInbox}`);
+    await tap(H, 'menu_info');
+    log('Button taps still work during the pause', outCount(H) === hBefore + 1);
+    const hk403 = await apiAs(pageAbdul, 'POST', `/api/whatsapp/chats/${H}/resume-bot`, {});
+    const resumed = await apiAs(pageSaudi, 'POST', `/api/whatsapp/chats/${H}/resume-bot`, {});
+    await text(H, 'menu');
+    log('Reception can resume the bot (Housekeeping cannot)', !hk403.ok && hk403.status === 403 && resumed.ok && resumed.data.resumed && outCount(H) === hBefore + 2);
+    await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { phone_reply_pause_min:0 });
+    await echo(H, 'Second phone-app reply');
+    log('Pause can be switched off (0 minutes) by the Admin', !(await apiAs(pageSaudi, 'GET', '/api/whatsapp/chats/' + H)).data.staffOnPhoneUntil);
+    await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { phone_reply_pause_min:30 });
+    const badPause = await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { phone_reply_pause_min:999 });
+    log('Pause longer than 240 minutes is refused', !badPause.ok && badPause.status === 400);
+
+    // earlier phone-app chats imported at onboarding + delivery ticks
+    const Hist = '966500000031';
+    await signedPost('history', { messaging_product:'whatsapp', metadata:{}, history:[{ metadata:{ phase:0, chunk_order:1, progress:100 }, threads:[{ id:Hist, messages:[
+      { from:Hist, id:'wamid.H1', timestamp:'1760000000', type:'text', text:{ body:'Is breakfast included?' }, history_context:{ status:'READ' } },
+      { from:'966000000000', to:Hist, id:'wamid.H2', timestamp:'1760000100', type:'text', text:{ body:'Yes, for two guests.' }, history_context:{ status:'READ' } },
+    ] }] }] });
+    const histChat = (await apiAs(pageSaudi, 'GET', '/api/whatsapp/chats/' + Hist)).data;
+    log('Earlier phone-app chats are imported into the conversation (no bot reply, no task)',
+      histChat && histChat.messages.length === 2 && histChat.messages[0].direction === 'in' && histChat.messages[1].direction === 'out'
+      && histChat.messages.every(m => m.source === 'history') && histChat.messages[0].createdAt === 1760000000000 && outCount(Hist) === 0);
+    const status = (id, st) => signedPost('messages', { messaging_product:'whatsapp', metadata:{}, statuses:[{ id, status:st, recipient_id:Hist, timestamp:'1' }] });
+    await status('wamid.H2', 'read'); await status('wamid.H2', 'delivered');
+    log('Delivery ticks: "read" is kept when a late "delivered" arrives', db.prepare(`SELECT status FROM wa_chat WHERE wamid='wamid.H2'`).get().status === 'read');
+
+    // Reception uses the Conversations screen (UI)
+    await pageSaudi.reload({ waitUntil:'networkidle' });
+    await pageSaudi.click('[data-tab="ops"]'); await pageSaudi.waitForTimeout(600);
+    await pageSaudi.click('.admin-hub-card:has-text("WhatsApp Guest Services")'); await pageSaudi.waitForTimeout(600);
+    await pageSaudi.click('.admin-hub-card:has-text("Conversations")'); await pageSaudi.waitForTimeout(800);
+    log('Conversations screen lists guests', (await pageSaudi.textContent('#mainArea')).includes('Guest 30'));
+    await pageSaudi.click('.wa-chat-row[data-waphone="' + H + '"]'); await pageSaudi.waitForTimeout(800);
+    const thread = await pageSaudi.textContent('#mainArea');
+    log('Thread shows guest, bot and phone-app messages', thread.includes('I need a late check-out please') && thread.includes('📱 Phone app') && thread.includes('🤖 Bot'));
+    await pageSaudi.fill('#waChatReply', 'Late check-out until 2 PM is fine.');
+    await pageSaudi.click('button:has-text("SEND")'); await pageSaudi.waitForTimeout(800);
+    log('Reception replies from the thread → guest receives it and it shows in the thread',
+      last(H) === 'Reception: Late check-out until 2 PM is fine.' && (await pageSaudi.textContent('#waChatMsgs')).includes('Late check-out until 2 PM is fine.'));
+    db.prepare('UPDATE wa_contacts SET last_inbound_at=? WHERE phone=?').run(Date.now() - 25 * 3600000, H);
+    const late = await apiAs(pageSaudi, 'POST', `/api/whatsapp/chats/${H}/reply`, { text:'Hello again' });
+    log('Thread reply is refused after 24 hours (template window)', !late.ok && late.status === 409);
+
     // ======================================================= no regressions on normal tasks
     const normal = await apiAs(pageSaudi, 'POST', '/api/tasks', { room:110, type:'Extra Towels', priority:'Normal', description:'Front desk request' });
     log('Ordinary Reception-created tasks still work exactly as before', normal.ok && normal.data.task.createdBy === 'saudi' && normal.data.task.status === 'NEW');
