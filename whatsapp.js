@@ -213,8 +213,13 @@ const SETTINGS_DEFAULTS = {
   service_enabled: '1', duplicate_window_min: '10', verification_expiry_hours: '12', max_held_requests: '3',
   max_room_attempts: '3', rate_limit_per_min: '20', checkout_time: '12:00',
   phone_reply_pause_min: '30', chat_retention_days: '365',
+  // Pilot (go-live safety): while pilot_mode=1 the bot only answers the numbers
+  // in pilot_numbers (plus the fake simulator numbers in mock mode). Every other
+  // guest keeps talking to staff in the WhatsApp Business phone app as before;
+  // their messages are still shown in Conversations.
+  pilot_mode: '1', pilot_numbers: '',
 };
-const SETTINGS_LIMITS = { service_enabled:[0,1], duplicate_window_min:[1,120], verification_expiry_hours:[1,72], max_held_requests:[1,5], max_room_attempts:[1,10], rate_limit_per_min:[5,120], phone_reply_pause_min:[0,240], chat_retention_days:[30,1095] };
+const SETTINGS_LIMITS = { service_enabled:[0,1], duplicate_window_min:[1,120], verification_expiry_hours:[1,72], max_held_requests:[1,5], max_room_attempts:[1,10], rate_limit_per_min:[5,120], phone_reply_pause_min:[0,240], chat_retention_days:[30,1095], pilot_mode:[0,1] };
 
 (function seed(){
   if(!db.prepare('SELECT COUNT(*) n FROM wa_catalog').get().n){
@@ -441,9 +446,24 @@ function chatBodyOf(m){
     case 'location': { const l = m.location || {}; return '📍 Location' + (l.name ? ': ' + l.name : '') + (l.latitude != null ? ` (${l.latitude}, ${l.longitude})` : ''); }
     case 'contacts': return '👤 Contact card';
     case 'reaction': return 'Reacted ' + String(m.reaction && m.reaction.emoji || '');
+    case 'edit': { const em = m.edit && m.edit.message; return '✏️ Edited: ' + (em ? chatBodyOf(em) : ''); }
+    case 'revoke': return '🗑 Message deleted by the sender';
+    case 'unsupported': return '[message not supported by the API — see the WhatsApp Business app]';
     default: return `[${m.type || 'message'}]`;
   }
 }
+function parsePilot(v){
+  const list = String(v ?? '').split(/[,;\n]+/).map(x => normPhone(normDigits(x))).filter(Boolean);
+  if(list.length > 20 || list.some(x => x.length < 8 || x.length > 15)) return null;
+  return [...new Set(list)];
+}
+function botServes(phone){
+  if(setting('pilot_mode') !== '1') return true;
+  if(WA.sendMode() !== 'live' && /^9665000000\d\d$/.test(phone)) return true; // simulator / test numbers
+  return (setting('pilot_numbers') || '').split(',').includes(phone);
+}
+// Message types that are recorded in Conversations but never answered by the bot.
+const SILENT_TYPES = new Set(['reaction', 'edit', 'revoke', 'unsupported', 'system', 'ephemeral', 'request_welcome']);
 const tsOf = (m) => (m && Number(m.timestamp) > 0 ? Number(m.timestamp) * 1000 : clock.now());
 function handoffUntil(phone){ const r = db.prepare('SELECT until FROM wa_handoff WHERE phone=?').get(phone); return r && r.until > clock.now() ? r.until : null; }
 function startHandoff(phone, source){
@@ -459,6 +479,12 @@ async function handleMessage(m, profile = {}){
   const phone = normPhone(m.from);
   q.newContact.run(phone, clock.now());
   WA.recordChat(phone, 'in', 'guest', m.type || '?', chatBodyOf(m), { wamid: m.id, at: clock.now() });
+  if(SILENT_TYPES.has(m.type)) return 'recorded';
+  if(!botServes(phone)){
+    // Pilot: not a pilot number — leave the conversation to staff on the phone app.
+    if(profile.name) update(phone, { profile_name: String(profile.name).slice(0, 80) });
+    return 'not_in_pilot';
+  }
   if(rateLimited(phone)){ WA.logLine('in', phone, m.type || '?', 'rate limited', false, 'rate_limit'); return 'rate_limited'; }
   const input = inputOf(m);
   WA.logLine('in', phone, m.type || '?', input.kind === 'reply' ? `[reply] ${input.id}` : (input.text || input.caption || `[${input.kind}]`), true, null);
@@ -769,6 +795,7 @@ async function overview(){
   return {
     enabled: isEnabled(), sendMode: WA.sendMode(), serviceOn: setting('service_enabled') === '1',
     simulator: simEnabled(),
+    pilot: setting('pilot_mode') === '1', pilotCount: (setting('pilot_numbers') || '').split(',').filter(Boolean).length,
     pendingVerifications: n(`SELECT COUNT(*) n FROM wa_verifications WHERE status='pending'`),
     linkedNumbers: n('SELECT COUNT(*) n FROM wa_links WHERE revoked_at IS NULL AND checkout_at>?', clock.now()),
     requests24h: n('SELECT COUNT(*) n FROM wa_requests WHERE created_at>?', since),
@@ -869,11 +896,15 @@ function getSettings(){ return Object.fromEntries(db.prepare('SELECT key, value 
 function updateSettings(body){
   for(const [k, v] of Object.entries(body || {})){
     if(k === 'checkout_time'){ if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v))) return httpErr(400, 'checkout_time must be HH:MM.'); continue; }
+    if(k === 'pilot_numbers'){ if(parsePilot(v) === null) return httpErr(400, 'pilot_numbers: up to 20 WhatsApp numbers with country code (8-15 digits), separated by commas.'); continue; }
     if(!SETTINGS_LIMITS[k]) return httpErr(400, `Unknown setting ${k}.`);
     const n = Number(v);
     if(!Number.isInteger(n) || n < SETTINGS_LIMITS[k][0] || n > SETTINGS_LIMITS[k][1]) return httpErr(400, `Bad value for ${k}.`);
   }
-  for(const [k, v] of Object.entries(body || {})) db.prepare('UPDATE wa_settings SET value=? WHERE key=?').run(k === 'checkout_time' ? String(v) : String(Number(v)), k);
+  for(const [k, v] of Object.entries(body || {})){
+    const val = k === 'checkout_time' ? String(v) : k === 'pilot_numbers' ? parsePilot(v).join(',') : String(Number(v));
+    db.prepare('UPDATE wa_settings SET value=? WHERE key=?').run(val, k);
+  }
   purgeOldMessages(true);
   return { settings: getSettings() };
 }
@@ -910,6 +941,7 @@ async function processPayload(payload){
       const v = change.value || {};
       if(change.field === 'smb_message_echoes'){ handleEchoes(v); continue; }
       if(change.field === 'history'){ handleHistory(v); continue; }
+      if(change.field === 'account_update'){ handleAccountUpdate(v); continue; }
       if(change.field !== 'messages') continue;
       const profiles = new Map((v.contacts || []).map(c => [normPhone(c.wa_id), { name: c.profile && c.profile.name, user_id: c.user_id }]));
       for(const m of v.messages || []) await handleMessage(m, profiles.get(normPhone(m.from)) || {});
@@ -934,9 +966,21 @@ function handleEchoes(v){
 }
 // Coexistence onboarding: up to 6 months of earlier phone-app chats. Stored
 // for the conversation view only; never triggers the bot or a task.
+// Lifecycle of the hotel number (e.g. PARTNER_REMOVED when the phone app
+// disconnects from the API, or the phone was not opened for 14 days).
+function handleAccountUpdate(v){
+  const ev = String(v.event || 'UNKNOWN');
+  const why = v.disconnection_info ? ` (${v.disconnection_info.reason || ''} by ${v.disconnection_info.initiated_by || ''})` : '';
+  WA.logLine('account', '-', ev, `account update: ${ev}${why}`, !/REMOVED|OFFBOARDED|DISABLED|BANNED/.test(ev), null);
+  if(/REMOVED|OFFBOARDED|DISABLED|BANNED|RESTRICT/.test(ev)){
+    NOTIFY.notifyRole('Owner / Admin', 'whatsapp_account', `WhatsApp: the hotel number is no longer connected to Hotel Ops (${ev}${why}). Guests still reach the WhatsApp Business app.`, { severity:'high' });
+  }
+  audit(SYSTEM_ACTOR, 'account_update', null, ev + why);
+}
 function handleHistory(v){
   let n = 0;
   for(const h of v.history || []){
+    if(h.errors && h.errors.length){ WA.logLine('history', '-', 'history', `history sync not shared (${h.errors[0].code})`, false, h.errors[0].title || null); continue; }
     for(const th of h.threads || []){
       const customer = normPhone(th.id);
       if(!customer) continue;

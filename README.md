@@ -277,6 +277,19 @@ rows (`wa_chat`, `wa_messages`, `wa_message_log`, `wa_outbox`) are deleted
 after `chat_retention_days` (default 365, 30–1095; hourly check and on every
 settings save). Service requests and Hotel Ops tasks are not deleted.
 
+**Go-live safety — pilot mode:** `pilot_mode` (default 1) + `pilot_numbers`
+(Owner/Admin → WhatsApp Settings). While on, the bot only answers the listed
+numbers (and the fake simulator numbers in mock mode); every other guest keeps
+chatting with staff in the WhatsApp Business app, and their messages still
+appear in Conversations. Reactions, edits and deletions are recorded but never
+answered. `account_update` webhooks (e.g. the hotel number disconnected after
+14 days without opening the phone app) alert Owner/Admin.
+
+**Meta setup (coexistence, own business — no Tech Provider / App Review):**
+the hotel number is already `is_on_biz_app=true, platform_type=CLOUD_API` in
+the hotel's own verified WhatsApp account. Webhook fields to subscribe:
+`messages`, `smb_message_echoes`, `history`, `account_update`.
+
 **Code:** `whatsapp.js` (schema, conversation, Reception actions, task bridge,
 webhook), `whatsapp-sender.js` (mock/live sending), `whatsapp-i18n.js`
 (Arabic/English texts), `public/whatsapp-ui.js` (screens). `server.js` only
