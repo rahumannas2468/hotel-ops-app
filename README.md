@@ -271,6 +271,12 @@ Reception can *Resume bot now*). Photos/voice notes show as a label
 (“📷 Photo: caption”) — the media itself stays on WhatsApp. Tables:
 `wa_chat`, `wa_handoff`, `wa_chat_seen` (additive).
 
+**Privacy & retention:** public policy page at `/privacy` (EN/AR,
+`public/privacy.html`, linked from the Meta app settings). WhatsApp message
+rows (`wa_chat`, `wa_messages`, `wa_message_log`, `wa_outbox`) are deleted
+after `chat_retention_days` (default 365, 30–1095; hourly check and on every
+settings save). Service requests and Hotel Ops tasks are not deleted.
+
 **Code:** `whatsapp.js` (schema, conversation, Reception actions, task bridge,
 webhook), `whatsapp-sender.js` (mock/live sending), `whatsapp-i18n.js`
 (Arabic/English texts), `public/whatsapp-ui.js` (screens). `server.js` only

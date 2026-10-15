@@ -327,7 +327,8 @@ const MIME = {
   '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon',
 };
 function serveStatic(req, res, urlPath){
-  let rel = urlPath === '/' ? '/index.html' : urlPath;
+  // Public privacy policy (needed for Meta App Review / WhatsApp): /privacy
+  let rel = urlPath === '/' ? '/index.html' : (urlPath === '/privacy' || urlPath === '/privacy/') ? '/privacy.html' : urlPath;
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
   if(!filePath.startsWith(PUBLIC_DIR)){ res.writeHead(403, securityHeaders()); return res.end('Forbidden'); }
   fs.readFile(filePath, (err, data) => {

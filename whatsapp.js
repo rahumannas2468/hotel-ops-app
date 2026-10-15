@@ -212,9 +212,9 @@ const INFO_SEED = [
 const SETTINGS_DEFAULTS = {
   service_enabled: '1', duplicate_window_min: '10', verification_expiry_hours: '12', max_held_requests: '3',
   max_room_attempts: '3', rate_limit_per_min: '20', checkout_time: '12:00',
-  phone_reply_pause_min: '30',
+  phone_reply_pause_min: '30', chat_retention_days: '365',
 };
-const SETTINGS_LIMITS = { service_enabled:[0,1], duplicate_window_min:[1,120], verification_expiry_hours:[1,72], max_held_requests:[1,5], max_room_attempts:[1,10], rate_limit_per_min:[5,120], phone_reply_pause_min:[0,240] };
+const SETTINGS_LIMITS = { service_enabled:[0,1], duplicate_window_min:[1,120], verification_expiry_hours:[1,72], max_held_requests:[1,5], max_room_attempts:[1,10], rate_limit_per_min:[5,120], phone_reply_pause_min:[0,240], chat_retention_days:[30,1095] };
 
 (function seed(){
   if(!db.prepare('SELECT COUNT(*) n FROM wa_catalog').get().n){
@@ -874,6 +874,7 @@ function updateSettings(body){
     if(!Number.isInteger(n) || n < SETTINGS_LIMITS[k][0] || n > SETTINGS_LIMITS[k][1]) return httpErr(400, `Bad value for ${k}.`);
   }
   for(const [k, v] of Object.entries(body || {})) db.prepare('UPDATE wa_settings SET value=? WHERE key=?').run(k === 'checkout_time' ? String(v) : String(Number(v)), k);
+  purgeOldMessages(true);
   return { settings: getSettings() };
 }
 
@@ -995,6 +996,25 @@ function simOutbox(phone, after){
   return db.prepare('SELECT id, kind, payload, created_at FROM wa_outbox WHERE phone=? AND id>? ORDER BY id').all(normPhone(phone), Number(after) || 0).map(r => ({ ...r, payload: JSON.parse(r.payload) }));
 }
 
+// Privacy policy: WhatsApp message content is kept for chat_retention_days
+// (default 365) and then deleted. Service requests and their Hotel Ops tasks
+// are hotel operational records and are NOT touched here.
+let lastPurge = 0;
+function purgeOldMessages(force = false){
+  const now = clock.now();
+  if(!force && now - lastPurge < 3600000) return 0;
+  lastPurge = now;
+  const cutoff = now - Number(setting('chat_retention_days')) * 86400000;
+  let n = 0;
+  for(const table of ['wa_chat', 'wa_messages', 'wa_message_log', 'wa_outbox']){
+    n += db.prepare(`DELETE FROM ${table} WHERE created_at < ?`).run(cutoff).changes;
+  }
+  db.prepare('DELETE FROM wa_processed WHERE received_at < ?').run(cutoff);
+  db.prepare('DELETE FROM wa_handoff WHERE until < ?').run(now);
+  if(n) console.log(`[whatsapp] retention: deleted ${n} message rows older than ${setting('chat_retention_days')} days`);
+  return n;
+}
+
 // Background safety net: expire stale verifications, close links whose
 // check-out passed, and resend any missed status update.
 function tick(){
@@ -1002,6 +1022,7 @@ function tick(){
   expireOldVerifications().catch(() => {});
   db.prepare('SELECT phone FROM wa_links WHERE revoked_at IS NULL AND checkout_at<=?').all(clock.now()).forEach(r => { activeLink(r.phone).catch(() => {}); });
   syncSweep().catch(() => {});
+  try{ purgeOldMessages(); }catch(e){ console.error('[whatsapp] retention purge failed:', e); }
 }
 
 module.exports = {
