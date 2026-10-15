@@ -370,6 +370,40 @@ async function start(phone, lang = 'en'){ await text(phone, 'Hi'); await tap(pho
     const late = await apiAs(pageSaudi, 'POST', `/api/whatsapp/chats/${H}/reply`, { text:'Hello again' });
     log('Thread reply is refused after 24 hours (template window)', !late.ok && late.status === 409);
 
+    // ======================================================= pilot mode (go-live safety)
+    const PR1 = '966511112222'; // a "real-looking" guest number, not a simulator number
+    await text(PR1, 'Hi');
+    log('Pilot on (default): a non-pilot number gets NO bot reply but is shown in Conversations',
+      outCount(PR1) === 0 && db.prepare(`SELECT 1 FROM wa_chat WHERE phone=? AND body='Hi'`).get(PR1)
+      && (await apiAs(pageSaudi, 'GET', '/api/whatsapp/chats')).data.conversations.some(c => c.phone === PR1));
+    const badPilot = await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { pilot_numbers:'12345' });
+    log('Pilot numbers must be full numbers with country code', !badPilot.ok && badPilot.status === 400);
+    const okPilot = await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { pilot_numbers:'+966 51 111 2222, 966500000077' });
+    log('Admin adds a pilot number (normalised)', okPilot.ok && okPilot.data.settings.pilot_numbers === '966511112222,966500000077');
+    const rcPilot = await apiAs(pageSaudi, 'PUT', '/api/whatsapp/admin/settings', { pilot_numbers:'966599999999' });
+    log('Reception cannot change pilot numbers', !rcPilot.ok && rcPilot.status === 403);
+    await text(PR1, 'Hi');
+    log('Pilot number gets the bot welcome', outCount(PR1) === 1 && out(PR1)[0].interactive.type === 'button');
+    await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { pilot_numbers:'', pilot_mode:0 });
+    await text('966522223333', 'Hi');
+    log('Pilot off: every number gets the bot', outCount('966522223333') === 1);
+    await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { pilot_mode:1 });
+
+    // reactions / edits / deletions are recorded silently (no "unsupported" reply)
+    const beforeSilent = outCount(G);
+    await post(payloadFor({ from:G, id:`wamid.PR1${++seq}`, timestamp:'1', type:'reaction', reaction:{ message_id:'wamid.X', emoji:'👍' } }));
+    await post(payloadFor({ from:G, id:`wamid.PR1${++seq}`, timestamp:'1', type:'edit', edit:{ original_message_id:'wamid.X', message:{ type:'text', text:{ body:'fixed typo' } } } }));
+    await post(payloadFor({ from:G, id:`wamid.PR1${++seq}`, timestamp:'1', type:'revoke', revoke:{ original_message_id:'wamid.X' } }));
+    log('Reaction, edit and delete are shown in the thread but never answered',
+      outCount(G) === beforeSilent && ['Reacted 👍', '✏️ Edited: fixed typo', '🗑 Message deleted by the sender'].every(b => db.prepare('SELECT 1 FROM wa_chat WHERE phone=? AND body=?').get(G, b)));
+
+    // the hotel number disconnects from the API (e.g. phone not opened for 14 days)
+    await signedPost('account_update', { phone_number:'966000000000', event:'PARTNER_REMOVED', disconnection_info:{ reason:'PRIMARY_INACTIVITY', initiated_by:'SYSTEM' } });
+    const ownerNotifs = await apiAs(pageOwner, 'GET', '/api/notifications');
+    log('Disconnection of the hotel number alerts the Owner/Admin', ownerNotifs.ok && ownerNotifs.data.notifications.some(n => n.type === 'whatsapp_account' && /PRIMARY_INACTIVITY/.test(n.message || n.body || JSON.stringify(n))));
+    await signedPost('history', { messaging_product:'whatsapp', metadata:{}, history:[{ errors:[{ code:2593109, title:'History sync is turned off by the business' }] }] });
+    log('History sharing declined is logged, nothing crashes', !!db.prepare(`SELECT 1 FROM wa_message_log WHERE kind='history' AND ok=0`).get());
+
     // ======================================================= retention (privacy policy: 12 months)
     const oldTs = Date.now() - 400 * 86400000;
     db.prepare(`INSERT INTO wa_chat (phone,direction,source,kind,body,created_at) VALUES ('966500000040','in','guest','text','very old message',?)`).run(oldTs);
