@@ -370,6 +370,23 @@ async function start(phone, lang = 'en'){ await text(phone, 'Hi'); await tap(pho
     const late = await apiAs(pageSaudi, 'POST', `/api/whatsapp/chats/${H}/reply`, { text:'Hello again' });
     log('Thread reply is refused after 24 hours (template window)', !late.ok && late.status === 409);
 
+    // ======================================================= retention (privacy policy: 12 months)
+    const oldTs = Date.now() - 400 * 86400000;
+    db.prepare(`INSERT INTO wa_chat (phone,direction,source,kind,body,created_at) VALUES ('966500000040','in','guest','text','very old message',?)`).run(oldTs);
+    db.prepare(`INSERT INTO wa_chat (phone,direction,source,kind,body,created_at) VALUES ('966500000040','in','guest','text','recent message',?)`).run(Date.now() - 10 * 86400000);
+    const tasksBeforePurge = db.prepare('SELECT COUNT(*) n FROM tasks').get().n;
+    const reqBeforePurge = db.prepare('SELECT COUNT(*) n FROM wa_requests').get().n;
+    const ret = await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { chat_retention_days:365 });
+    log('Retention: messages older than 365 days are deleted, newer kept; tasks and requests untouched',
+      ret.ok && ret.data.settings.chat_retention_days === '365'
+      && !db.prepare(`SELECT 1 FROM wa_chat WHERE body='very old message'`).get() && !!db.prepare(`SELECT 1 FROM wa_chat WHERE body='recent message'`).get()
+      && db.prepare('SELECT COUNT(*) n FROM tasks').get().n === tasksBeforePurge && db.prepare('SELECT COUNT(*) n FROM wa_requests').get().n === reqBeforePurge);
+    const badRet = await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { chat_retention_days:7 });
+    log('Retention shorter than 30 days is refused', !badRet.ok && badRet.status === 400);
+    const priv = await fetch(BASE_URL + '/privacy');
+    const privText = await priv.text();
+    log('Public privacy policy page is served without login (EN + AR)', priv.status === 200 && privText.includes('Privacy Policy') && privText.includes('حقوقك') && privText.includes('info@hotelnas.com.sa'));
+
     // ======================================================= no regressions on normal tasks
     const normal = await apiAs(pageSaudi, 'POST', '/api/tasks', { room:110, type:'Extra Towels', priority:'Normal', description:'Front desk request' });
     log('Ordinary Reception-created tasks still work exactly as before', normal.ok && normal.data.task.createdBy === 'saudi' && normal.data.task.status === 'NEW');
