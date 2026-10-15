@@ -12,6 +12,7 @@ const WaState = {
   reply: { phone:'', text:'' },
   admin: { tab:'catalog', catalog:null, info:null, settings:null, log:null },
   sim: { phone:'966500000001', name:'Test Guest A', after:0, bubbles:[], text:'' },
+  chats: null, chatSearch: '', chat: null, chatPhone: null, chatReply: '', pollTimer: null,
 };
 
 function waCanView(){ return !!(State.me && (isAdmin() || State.me.role === 'Reception' || State.me.role === 'Manager')); }
@@ -27,9 +28,10 @@ function waHubCardsHtml(){
     WaState.triedOverview = true;
     App.waLoadOverview().then(() => { if(WaState.overview && State.activeTab === 'ops' && OpsState.view === 'hub') renderOpsScreen(); });
   }
-  const pending = WaState.overview ? WaState.overview.pendingVerifications : null;
+  const o = WaState.overview;
+  const badge = o ? (o.pendingVerifications || 0) + (o.unreadConversations || 0) : null;
   let html = '<div class="section-title" style="margin-top:20px;">WhatsApp Guest Services</div>';
-  html += adminHubCardHtml('💬','WhatsApp Guest Services','Guest verification, linked numbers, inbox','App.waOpen(\'waHub\')', pending || null);
+  html += adminHubCardHtml('💬','WhatsApp Guest Services','Conversations, guest verification, linked numbers','App.waOpen(\'waHub\')', badge || null);
   return html;
 }
 
@@ -40,6 +42,8 @@ function renderWaScreen(){
   if(v === 'waInbox') return renderWaInbox();
   if(v === 'waAdmin') return renderWaAdmin();
   if(v === 'waSim') return renderWaSim();
+  if(v === 'waChats') return renderWaChats();
+  if(v === 'waChat') return renderWaChat();
   return renderWaHub();
 }
 function waStatusBanner(){
@@ -57,6 +61,7 @@ function renderWaHub(){
   if(WaState.error) html += '<div class="banner-error">' + escapeHtml(WaState.error) + '</div>';
   html += waStatusBanner();
   html += '<div class="admin-hub-list">';
+  html += adminHubCardHtml('💬','Conversations','Every WhatsApp chat with guests — bot, Reception and phone-app replies','App.waOpen(\'waChats\')', o.unreadConversations || null);
   html += adminHubCardHtml('🔐','Guest Verification','Confirm guests and link their WhatsApp number to a room','App.waOpen(\'waVerify\')', o.pendingVerifications || null);
   html += adminHubCardHtml('🔗','Linked WhatsApp Numbers','Who can request room services · revoke · check-out','App.waOpen(\'waLinks\')', o.linkedNumbers || null);
   html += adminHubCardHtml('📨','WhatsApp Inbox','Guest messages to Reception and replies','App.waOpen(\'waInbox\')');
@@ -141,6 +146,93 @@ function renderWaInbox(){
   document.getElementById('mainArea').innerHTML = html;
 }
 
+/* ---- Conversations ---- */
+function waAgo(ms){
+  if(!ms) return '';
+  const d = Date.now() - ms;
+  if(d < 60000) return 'now';
+  if(d < 3600000) return Math.floor(d / 60000) + ' min';
+  if(d < 86400000) return new Date(ms).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
+  return new Date(ms).toLocaleDateString();
+}
+function waWho(m){
+  if(m.direction === 'in') return m.source === 'history' ? 'Guest · earlier' : 'Guest';
+  if(m.source === 'bot') return '🤖 Bot';
+  if(m.source === 'staff') return 'Reception · ' + displayName(m.staffId);
+  if(m.source === 'phone_app') return '📱 Phone app';
+  if(m.source === 'history') return '📱 Phone app · earlier';
+  return m.source;
+}
+function waTick(m){
+  if(m.direction !== 'out') return '';
+  return { sent:' ✓', delivered:' ✓✓', read:' <span style="color:#34B7F1;">✓✓</span>', failed:' <span style="color:var(--danger,#c0392b);">⚠ not delivered</span>' }[m.status] || '';
+}
+function renderWaChats(){
+  let html = waBack();
+  html += '<div class="section-title" style="margin-top:4px;">Conversations</div>';
+  if(WaState.error) html += '<div class="banner-error">' + escapeHtml(WaState.error) + '</div>';
+  html += waStatusBanner();
+  html += '<input class="text-input" id="waChatSearch" placeholder="Search name or number" value="' + escapeHtml(WaState.chatSearch) + '" oninput="App.waChatSearch(this.value)">';
+  html += '<div id="waChatList">' + waChatListHtml() + '</div>';
+  document.getElementById('mainArea').innerHTML = html;
+}
+function waChatListHtml(){
+  const list = WaState.chats;
+  if(!list) return '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  if(!list.length) return '<div class="empty-state" style="padding:24px 16px;">No conversations yet.</div>';
+  return list.map(c => '<div class="um-card wa-chat-row" data-waphone="' + escapeHtml(c.phone) + '" style="cursor:pointer;" onclick="App.waOpenChat(this.dataset.waphone)">'
+    + '<div class="um-name">' + escapeHtml(c.profileName || ('+' + c.phone))
+    + (c.room ? ' <span class="role-tag">Room ' + escapeHtml(c.room) + '</span>' : ' <span class="role-tag">not verified</span>')
+    + (c.staffOnPhoneUntil ? ' <span class="role-tag">📱 staff on phone</span>' : '')
+    + (c.unread ? ' <span class="badge badge-wa">' + c.unread + ' new</span>' : '')
+    + '<span style="float:right;font-weight:400;font-size:12px;opacity:.7;">' + waAgo(c.lastMessage.createdAt) + '</span></div>'
+    + '<div class="um-meta" dir="auto" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + (c.profileName ? '+' + escapeHtml(c.phone) + ' &middot; ' : '')
+    + (c.lastMessage.direction === 'out' ? '↩ ' : '') + escapeHtml(c.lastMessage.body.split('\n')[0]) + '</div></div>').join('');
+}
+function waChatMsgsHtml(){
+  const c = WaState.chat;
+  if(!c) return '<div class="empty-state" style="padding:24px 16px;">Loading…</div>';
+  if(!c.messages.length) return '<div class="empty-state" style="padding:16px;">No messages yet.</div>';
+  let day = '';
+  return c.messages.map(m => {
+    const d = new Date(m.createdAt).toLocaleDateString();
+    const sep = d !== day ? '<div class="um-meta" style="text-align:center;margin:10px 0 4px;">' + escapeHtml(d) + '</div>' : '';
+    day = d;
+    const mine = m.direction === 'out';
+    const bg = mine ? (m.source === 'bot' ? 'background:var(--card,#fff);' : 'background:#DCF8C6;color:#1b1b1b;') : '';
+    return sep + '<div class="um-card wa-msg wa-msg-' + escapeHtml(m.source) + '" style="' + (mine ? 'margin-left:18%;' : 'margin-right:18%;') + bg + '" dir="auto">'
+      + '<div class="um-meta" style="margin-top:0;font-size:11.5px;">' + escapeHtml(waWho(m)) + ' &middot; ' + new Date(m.createdAt).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) + waTick(m) + '</div>'
+      + '<div style="white-space:pre-wrap;font-size:14px;margin-top:3px;">' + escapeHtml(m.body) + '</div></div>';
+  }).join('');
+}
+function renderWaChat(){
+  const c = WaState.chat;
+  let html = '<div class="admin-back-row" onclick="App.waOpen(\'waChats\')">‹ Conversations</div>';
+  if(WaState.error) html += '<div class="banner-error">' + escapeHtml(WaState.error) + '</div>';
+  if(c){
+    html += '<div class="section-title" style="margin-top:4px;">' + escapeHtml(c.profileName || ('+' + c.phone)) + '</div>';
+    html += '<div class="um-meta" style="margin-top:0;">+' + escapeHtml(c.phone)
+      + (c.room ? ' &middot; <b>Room ' + escapeHtml(c.room) + '</b>' + (c.guestName ? ' (' + escapeHtml(c.guestName) + ')' : '') + ' until ' + waFmt(c.checkoutAt) : ' &middot; not verified')
+      + '</div>';
+    if(c.staffOnPhoneUntil){
+      html += '<div class="um-card" style="font-size:12.5px;">📱 Staff are replying from the WhatsApp Business phone app — the bot stays quiet for free text until '
+        + new Date(c.staffOnPhoneUntil).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) + '.'
+        + (waCanAct() ? ' <button class="um-actionbtn" onclick="App.waResumeBot()">Resume bot now</button>' : '') + '</div>';
+    }
+  }
+  html += '<div id="waChatMsgs" style="margin-top:8px;">' + waChatMsgsHtml() + '</div>';
+  if(c && waCanAct()){
+    if(c.canReply){
+      html += '<textarea class="text-input" id="waChatReply" rows="2" placeholder="Reply as Reception…" oninput="WaState.chatReply=this.value">' + escapeHtml(WaState.chatReply) + '</textarea>';
+      html += '<button class="btn btn-outline" style="margin-top:8px;" onclick="App.waChatSend()">SEND</button>';
+    } else {
+      html += '<div class="um-meta">More than 24 hours since the guest\'s last message — WhatsApp only allows approved templates now. The guest can message again at any time.</div>';
+    }
+  }
+  document.getElementById('mainArea').innerHTML = html;
+  const box = document.getElementById('waChatMsgs'); if(box && box.lastElementChild) box.lastElementChild.scrollIntoView({ block:'nearest' });
+}
+
 /* ---- Admin settings ---- */
 function renderWaAdmin(){
   const a = WaState.admin;
@@ -166,7 +258,7 @@ function renderWaAdmin(){
   } else if(a.tab === 'settings'){
     const s = a.settings || {};
     const labels = { service_enabled:'Guest service on (1) / paused (0)', duplicate_window_min:'Block repeat request (minutes)', verification_expiry_hours:'Verification request expires after (hours)',
-      max_held_requests:'Max requests waiting for verification', max_room_attempts:'Wrong room number attempts', rate_limit_per_min:'Max messages per number per minute', checkout_time:'Hotel check-out time (HH:MM)' };
+      max_held_requests:'Max requests waiting for verification', max_room_attempts:'Wrong room number attempts', rate_limit_per_min:'Max messages per number per minute', checkout_time:'Hotel check-out time (HH:MM)', phone_reply_pause_min:'Bot quiet after a phone-app reply (minutes, 0 = off)', chat_retention_days:'Delete WhatsApp messages after (days, 30–1095)' };
     html += Object.keys(labels).map(k => '<div class="field-label">' + labels[k] + '</div><input class="text-input" data-waset="' + k + '" value="' + escapeHtml(s[k] ?? '') + '">').join('');
     html += '<button class="btn btn-outline" style="margin-top:10px;" onclick="App.waSaveSettings()">SAVE SETTINGS</button>';
   } else {
@@ -201,7 +293,7 @@ function renderWaSim(){
     .map((p, i) => '<option value="' + p + '"' + (p === s.phone ? ' selected' : '') + '>Test guest ' + 'ABC'[i] + ' · ' + p + '</option>').join('') + '</select>';
   html += '<div id="waSimChat" style="margin-top:10px;">' + s.bubbles.map(waBubbleHtml).join('') + '</div>';
   html += '<input class="text-input" id="waSimText" placeholder="Message (try: Hi / مرحبا)" value="' + escapeHtml(s.text) + '" oninput="WaState.sim.text=this.value" onkeydown="if(event.key===\'Enter\')App.waSimSendText()">';
-  html += '<div class="um-actions"><button class="um-actionbtn safe" onclick="App.waSimSendText()">Send</button><button class="um-actionbtn" onclick="App.waSimSendPhoto()">📷 Send test photo</button><button class="um-actionbtn" onclick="App.waSimPull()">Refresh</button></div>';
+  html += '<div class="um-actions"><button class="um-actionbtn safe" onclick="App.waSimSendText()">Send</button><button class="um-actionbtn" onclick="App.waSimSendPhoto()">📷 Send test photo</button><button class="um-actionbtn" onclick="App.waSimPull()">Refresh</button><button class="um-actionbtn" onclick="App.waSimEcho()">📱 Staff reply from phone app</button></div>';
   document.getElementById('mainArea').innerHTML = html;
 }
 
@@ -218,8 +310,70 @@ Object.assign(App, {
       if(view === 'waInbox') WaState.inbox = (await api('GET', '/api/whatsapp/inbox')).messages;
       if(view === 'waAdmin') await App.waAdminTab(WaState.admin.tab, true);
       if(view === 'waSim') await App.waSimPull();
+      if(view === 'waChats') WaState.chats = (await api('GET', '/api/whatsapp/chats?q=' + encodeURIComponent(WaState.chatSearch))).conversations;
     }catch(e){ WaState.error = e.message; }
     if(OpsState.view === view) renderOpsScreen();
+    App.waPoll();
+  },
+  // Conversations refresh themselves every 10 s while open (without
+  // re-rendering the reply box, so typing is never interrupted).
+  waPoll(){
+    if(WaState.pollTimer) clearInterval(WaState.pollTimer);
+    WaState.pollTimer = null;
+    if(OpsState.view !== 'waChats' && OpsState.view !== 'waChat') return;
+    WaState.pollTimer = setInterval(async () => {
+      if(State.activeTab !== 'ops' || (OpsState.view !== 'waChats' && OpsState.view !== 'waChat') || document.hidden){
+        if(State.activeTab !== 'ops' || (OpsState.view !== 'waChats' && OpsState.view !== 'waChat')){ clearInterval(WaState.pollTimer); WaState.pollTimer = null; }
+        return;
+      }
+      try{
+        if(OpsState.view === 'waChats'){
+          WaState.chats = (await api('GET', '/api/whatsapp/chats?q=' + encodeURIComponent(WaState.chatSearch))).conversations;
+          const el = document.getElementById('waChatList'); if(el) el.innerHTML = waChatListHtml();
+        } else if(WaState.chatPhone){
+          const prev = WaState.chat;
+          const c = await api('GET', '/api/whatsapp/chats/' + WaState.chatPhone);
+          const changed = !prev || c.messages.length !== prev.messages.length || (c.messages.length && c.messages[c.messages.length - 1].id !== prev.messages[prev.messages.length - 1].id)
+            || JSON.stringify(c.messages.map(m => m.status)) !== JSON.stringify(prev.messages.map(m => m.status)) || c.canReply !== prev.canReply || c.staffOnPhoneUntil !== prev.staffOnPhoneUntil;
+          WaState.chat = c;
+          if(changed){
+            const typing = document.activeElement && document.activeElement.id === 'waChatReply';
+            if(typing){ const box = document.getElementById('waChatMsgs'); if(box){ box.innerHTML = waChatMsgsHtml(); } }
+            else renderOpsScreen();
+          }
+        }
+      }catch(e){ /* offline — try again next tick */ }
+    }, 10000);
+  },
+  waChatSearch(v){
+    WaState.chatSearch = v;
+    clearTimeout(WaState.searchTimer);
+    WaState.searchTimer = setTimeout(async () => {
+      try{ WaState.chats = (await api('GET', '/api/whatsapp/chats?q=' + encodeURIComponent(v))).conversations; WaState.error = null; }catch(e){ WaState.error = e.message; }
+      const el = document.getElementById('waChatList'); if(el) el.innerHTML = waChatListHtml();
+    }, 300);
+  },
+  async waOpenChat(phone){
+    WaState.chatPhone = phone; WaState.chat = null; WaState.chatReply = ''; WaState.error = null;
+    OpsState.view = 'waChat'; renderOpsScreen();
+    try{ WaState.chat = await api('GET', '/api/whatsapp/chats/' + phone); }catch(e){ WaState.error = e.message; }
+    if(OpsState.view === 'waChat') renderOpsScreen();
+    App.waLoadOverview();
+    App.waPoll();
+  },
+  async waChatSend(){
+    const text = WaState.chatReply.trim(); if(!text) return;
+    try{
+      await api('POST', '/api/whatsapp/chats/' + WaState.chatPhone + '/reply', { text });
+      WaState.chatReply = ''; WaState.error = null;
+      WaState.chat = await api('GET', '/api/whatsapp/chats/' + WaState.chatPhone);
+    }catch(e){ WaState.error = e.message; }
+    renderOpsScreen();
+  },
+  async waResumeBot(){
+    try{ await api('POST', '/api/whatsapp/chats/' + WaState.chatPhone + '/resume-bot', {}); showToast('Bot resumed for this guest'); WaState.chat = await api('GET', '/api/whatsapp/chats/' + WaState.chatPhone); }
+    catch(e){ WaState.error = e.message; }
+    renderOpsScreen();
   },
   waSetApprove(id, key, val){ (WaState.approve[id] = WaState.approve[id] || {})[key] = val; },
   async waApprove(id){
@@ -306,5 +460,12 @@ Object.assign(App, {
   waSimSendText(){ const t = WaState.sim.text.trim(); if(!t) return; WaState.sim.text = ''; App.waSimSend({ kind:'text', text:t }, t); },
   waSimSendPhoto(){ const t = WaState.sim.text.trim(); WaState.sim.text = ''; App.waSimSend({ kind:'image', text:t }, '📷 Photo' + (t ? ': ' + t : '')); },
   waSimReply(id, title){ App.waSimSend({ kind:'reply', id, title }, title); },
+  async waSimEcho(){
+    const t = WaState.sim.text.trim(); if(!t){ WaState.error = 'Type the staff message first.'; return renderOpsScreen(); }
+    WaState.sim.text = '';
+    WaState.sim.bubbles.push({ from:'hotel', payload:{ type:'text', text:{ body:'📱 (staff, phone app) ' + t } } });
+    try{ await api('POST', '/api/whatsapp/sim/send', { phone: WaState.sim.phone, kind:'echo', text:t }); WaState.error = null; }catch(e){ WaState.error = e.message; }
+    renderOpsScreen();
+  },
   waSimSwitch(phone){ const s = WaState.sim; s.phone = phone; s.name = 'Test Guest ' + 'ABC'[Number(phone.slice(-1)) - 1]; s.after = 0; s.bubbles = []; App.waSimPull(); },
 });

@@ -258,6 +258,25 @@ existing Task Types, hotel information, settings, masked message log) and a
 WhatsApp Simulator (test mode only). WhatsApp tasks show a green **WHATSAPP**
 badge and "Created by: WhatsApp guest".
 
+**Conversations (Ops → WhatsApp Guest Services → Conversations):** every
+message with each guest number in one thread — guest messages, bot replies,
+Reception replies sent from Hotel Ops, and replies staff type in the
+**WhatsApp Business phone app** on the same hotel number (Meta "coexistence":
+webhook fields `smb_message_echoes` and, at onboarding, `history` for earlier
+phone chats). Unread counts, delivery ticks (✓ / ✓✓ / read), search, reply
+box (24-hour window), auto-refresh every 10 s. When staff reply from the phone
+app the bot stays quiet for that guest's free text for
+`phone_reply_pause_min` minutes (default 30, 0 = off; button taps still work;
+Reception can *Resume bot now*). Photos/voice notes show as a label
+(“📷 Photo: caption”) — the media itself stays on WhatsApp. Tables:
+`wa_chat`, `wa_handoff`, `wa_chat_seen` (additive).
+
+**Privacy & retention:** public policy page at `/privacy` (EN/AR,
+`public/privacy.html`, linked from the Meta app settings). WhatsApp message
+rows (`wa_chat`, `wa_messages`, `wa_message_log`, `wa_outbox`) are deleted
+after `chat_retention_days` (default 365, 30–1095; hourly check and on every
+settings save). Service requests and Hotel Ops tasks are not deleted.
+
 **Code:** `whatsapp.js` (schema, conversation, Reception actions, task bridge,
 webhook), `whatsapp-sender.js` (mock/live sending), `whatsapp-i18n.js`
 (Arabic/English texts), `public/whatsapp-ui.js` (screens). `server.js` only

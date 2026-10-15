@@ -30,6 +30,23 @@ CREATE TABLE IF NOT EXISTS wa_message_log (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_wa_message_log_created ON wa_message_log(created_at);
+-- Full conversation per guest number (2026-10): guest messages, bot replies,
+-- Reception replies from Hotel Ops, and replies typed in the WhatsApp
+-- Business phone app (coexistence "echoes"). Shown in Ops → Conversations.
+CREATE TABLE IF NOT EXISTS wa_chat (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phone TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  source TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  body TEXT NOT NULL,
+  wamid TEXT,
+  staff_id TEXT,
+  status TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wa_chat_phone ON wa_chat(phone, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_chat_wamid ON wa_chat(wamid) WHERE wamid IS NOT NULL;
 `);
 
 function maskPhone(p){
@@ -39,6 +56,33 @@ function maskPhone(p){
 function logLine(direction, phone, kind, summary, ok, error){
   db.prepare('INSERT INTO wa_message_log (direction,phone_masked,kind,summary,ok,error,created_at) VALUES (?,?,?,?,?,?,?)')
     .run(direction, maskPhone(phone), kind, String(summary || '').slice(0, 160), ok ? 1 : 0, error ? String(error).slice(0, 300) : null, Date.now());
+}
+
+const insChat = db.prepare('INSERT OR IGNORE INTO wa_chat (phone,direction,source,kind,body,wamid,staff_id,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)');
+// direction: in | out · source: guest | bot | staff | phone_app | history
+function recordChat(phone, direction, source, kind, body, { wamid = null, staffId = null, status = null, at = Date.now() } = {}){
+  try{
+    return insChat.run(String(phone || ''), direction, source, String(kind || '?'), String(body ?? '').slice(0, 4096), wamid ? String(wamid) : null, staffId, status, at).changes;
+  }catch(e){ return 0; /* never block the guest flow */ }
+}
+function setChatStatus(wamid, status){
+  if(!wamid) return;
+  // never move a message "backwards" (read -> delivered) when statuses arrive out of order
+  const rank = { sent:1, delivered:2, read:3, failed:4 };
+  const row = db.prepare('SELECT status FROM wa_chat WHERE wamid=?').get(String(wamid));
+  if(!row || (rank[row.status] || 0) >= (rank[status] || 0)) return;
+  db.prepare('UPDATE wa_chat SET status=? WHERE wamid=?').run(status, String(wamid));
+}
+// Human-readable text of an outgoing payload (body + its buttons / list rows).
+function chatText(p){
+  if(p.type === 'text') return p.text.body;
+  if(p.type === 'template') return `[template] ${p.template.name}`;
+  if(p.type === 'interactive'){
+    const i = p.interactive;
+    const opts = i.type === 'button' ? i.action.buttons.map(b => b.reply.title) : (i.action.sections || []).flatMap(s => s.rows.map(r => r.title));
+    return i.body.text + (opts.length ? '\n[' + opts.join(' | ') + ']' : '');
+  }
+  return `[${p.type}]`;
 }
 
 function check(cond, msg){ if(!cond) throw new Error('WhatsApp limit: ' + msg); }
@@ -83,12 +127,15 @@ function summarize(p){
 
 function sendMode(){ return process.env.WA_SEND_MODE === 'live' ? 'live' : 'mock'; }
 
-async function send(payload){
+async function send(payload, meta = {}){
   const to = payload.to || '';
   const kind = payload.type || 'status';
   if(sendMode() !== 'live'){
     db.prepare('INSERT INTO wa_outbox (phone,kind,payload,status,error,created_at) VALUES (?,?,?,?,?,?)').run(to, kind, JSON.stringify(payload), 'mock', null, Date.now());
-    if(payload.type) logLine('out', to, kind, summarize(payload), true, null);
+    if(payload.type){
+      logLine('out', to, kind, summarize(payload), true, null);
+      recordChat(to, 'out', meta.source || 'bot', kind, chatText(payload), { staffId: meta.staffId || null, status:'sent' });
+    }
     return { ok:true, mock:true };
   }
   const version = process.env.WA_GRAPH_VERSION || 'v25.0';
@@ -101,20 +148,25 @@ async function send(payload){
     const data = await res.json().catch(() => ({}));
     const err = res.ok ? null : `${res.status} ${data && data.error ? (data.error.code || '') + ' ' + (data.error.message || '') : ''}`.trim();
     db.prepare('INSERT INTO wa_outbox (phone,kind,payload,status,error,created_at) VALUES (?,?,?,?,?,?)').run(to, kind, JSON.stringify(payload), res.ok ? 'sent' : 'failed', err, Date.now());
-    if(payload.type) logLine('out', to, kind, summarize(payload), res.ok, err);
+    if(payload.type){
+      logLine('out', to, kind, summarize(payload), res.ok, err);
+      const wamid = res.ok && data && data.messages && data.messages[0] ? data.messages[0].id : null;
+      recordChat(to, 'out', meta.source || 'bot', kind, chatText(payload), { wamid, staffId: meta.staffId || null, status: res.ok ? 'sent' : 'failed' });
+    }
     return { ok:res.ok };
   }catch(e){
     db.prepare('INSERT INTO wa_outbox (phone,kind,payload,status,error,created_at) VALUES (?,?,?,?,?,?)').run(to, kind, JSON.stringify(payload), 'failed', String(e.message), Date.now());
     logLine('out', to, kind, summarize(payload), false, e.message);
+    if(payload.type) recordChat(to, 'out', meta.source || 'bot', kind, chatText(payload), { staffId: meta.staffId || null, status:'failed' });
     return { ok:false };
   }
 }
 
 module.exports = {
-  LIMITS, maskPhone, logLine, buildText, buildButtons, buildList, buildTemplate, sendMode,
-  text: (to, body) => send(buildText(to, body)),
-  buttons: (to, body, buttons) => send(buildButtons(to, body, buttons)),
-  list: (to, body, label, sections) => send(buildList(to, body, label, sections)),
-  template: (to, name, lang, params) => send(buildTemplate(to, name, lang, params)),
+  LIMITS, maskPhone, logLine, buildText, buildButtons, buildList, buildTemplate, sendMode, recordChat, setChatStatus, chatText,
+  text: (to, body, meta) => send(buildText(to, body), meta),
+  buttons: (to, body, buttons, meta) => send(buildButtons(to, body, buttons), meta),
+  list: (to, body, label, sections, meta) => send(buildList(to, body, label, sections), meta),
+  template: (to, name, lang, params, meta) => send(buildTemplate(to, name, lang, params), meta),
   markRead: (wamid) => (sendMode() === 'live' ? send({ messaging_product:'whatsapp', status:'read', message_id:wamid }) : Promise.resolve({ ok:true })),
 };
