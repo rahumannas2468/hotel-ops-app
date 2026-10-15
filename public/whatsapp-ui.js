@@ -258,7 +258,7 @@ function renderWaAdmin(){
   } else if(a.tab === 'settings'){
     const s = a.settings || {};
     const labels = { service_enabled:'Guest service on (1) / paused (0)', duplicate_window_min:'Block repeat request (minutes)', verification_expiry_hours:'Verification request expires after (hours)',
-      max_held_requests:'Max requests waiting for verification', max_room_attempts:'Wrong room number attempts', rate_limit_per_min:'Max messages per number per minute', checkout_time:'Hotel check-out time (HH:MM)', phone_reply_pause_min:'Bot quiet after a phone-app reply (minutes, 0 = off)' };
+      max_held_requests:'Max requests waiting for verification', max_room_attempts:'Wrong room number attempts', rate_limit_per_min:'Max messages per number per minute', checkout_time:'Hotel check-out time (HH:MM)', phone_reply_pause_min:'Bot quiet after a phone-app reply (minutes, 0 = off)', chat_retention_days:'Delete WhatsApp messages after (days, 30–1095)' };
     html += Object.keys(labels).map(k => '<div class="field-label">' + labels[k] + '</div><input class="text-input" data-waset="' + k + '" value="' + escapeHtml(s[k] ?? '') + '">').join('');
     html += '<button class="btn btn-outline" style="margin-top:10px;" onclick="App.waSaveSettings()">SAVE SETTINGS</button>';
   } else {
