@@ -52,6 +52,7 @@ function waStatusBanner(){
   if(!o.enabled) return '<div class="banner-error">WhatsApp is not switched on for this server yet (WHATSAPP_ENABLED). Screens work, but no WhatsApp messages are received or sent.</div>';
   let s = 'Mode: <b>' + (o.sendMode === 'live' ? 'LIVE (Meta)' : 'TEST / mock — nothing is sent to WhatsApp') + '</b>';
   if(!o.serviceOn) s += ' &middot; <b>guest service paused</b>';
+  if(o.sendMode === 'live' && o.pilot) s += ' &middot; <b>PILOT</b>: bot answers ' + (o.pilotCount || 0) + ' test number(s) only; other guests are handled in the WhatsApp Business app';
   return '<div class="um-card" style="font-size:12.5px;">' + s + '</div>';
 }
 function renderWaHub(){
@@ -258,7 +259,8 @@ function renderWaAdmin(){
   } else if(a.tab === 'settings'){
     const s = a.settings || {};
     const labels = { service_enabled:'Guest service on (1) / paused (0)', duplicate_window_min:'Block repeat request (minutes)', verification_expiry_hours:'Verification request expires after (hours)',
-      max_held_requests:'Max requests waiting for verification', max_room_attempts:'Wrong room number attempts', rate_limit_per_min:'Max messages per number per minute', checkout_time:'Hotel check-out time (HH:MM)', phone_reply_pause_min:'Bot quiet after a phone-app reply (minutes, 0 = off)', chat_retention_days:'Delete WhatsApp messages after (days, 30–1095)' };
+      max_held_requests:'Max requests waiting for verification', max_room_attempts:'Wrong room number attempts', rate_limit_per_min:'Max messages per number per minute', checkout_time:'Hotel check-out time (HH:MM)', phone_reply_pause_min:'Bot quiet after a phone-app reply (minutes, 0 = off)', chat_retention_days:'Delete WhatsApp messages after (days, 30–1095)',
+      pilot_mode:'Pilot: bot answers only the pilot numbers (1) / everyone (0)', pilot_numbers:'Pilot numbers (with country code, comma separated)' };
     html += Object.keys(labels).map(k => '<div class="field-label">' + labels[k] + '</div><input class="text-input" data-waset="' + k + '" value="' + escapeHtml(s[k] ?? '') + '">').join('');
     html += '<button class="btn btn-outline" style="margin-top:10px;" onclick="App.waSaveSettings()">SAVE SETTINGS</button>';
   } else {
@@ -440,7 +442,7 @@ Object.assign(App, {
     catch(e){ WaState.error = e.message; renderOpsScreen(); }
   },
   async waSaveSettings(){
-    const body = {}; document.querySelectorAll('[data-waset]').forEach(i => { body[i.dataset.waset] = i.dataset.waset === 'checkout_time' ? i.value.trim() : Number(i.value); });
+    const body = {}; document.querySelectorAll('[data-waset]').forEach(i => { body[i.dataset.waset] = (i.dataset.waset === 'checkout_time' || i.dataset.waset === 'pilot_numbers') ? i.value.trim() : Number(i.value); });
     try{ await api('PUT', '/api/whatsapp/admin/settings', body); showToast('Settings saved'); await App.waAdminTab('settings'); }
     catch(e){ WaState.error = e.message; renderOpsScreen(); }
   },
