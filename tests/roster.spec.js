@@ -226,14 +226,33 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     log('Second proposal on a changed day cannot activate (409 STALE)', !st5.ok && st5.status === 409 && /STALE/.test(st5.error));
     log('Stale proposal is marked STALE and the roster keeps the first approval', db.prepare('SELECT status FROM roster_changes WHERE id=?').get(c5.data.change.id).status === 'STALE' && cellDb('saudi', F).kind === 'OFF');
 
-    // ================================================== self-approval guard for an Owner who proposes
-    await call('nasser', 'PUT', '/api/roster/admin/permissions', { userId: 'nasser', perm: 'roster.propose', grant: true });
-    const c6 = await call('nasser', 'POST', '/api/roster/changes', { reason: 'Owner test', items: [{ userId: 'abdulhalim', date: H, kind: 'OFF' }] });
-    await call('nasser', 'POST', `/api/roster/changes/${c6.data.change.id}/submit`);
-    await call('ahmad', 'POST', `/api/roster/changes/${c6.data.change.id}/approve`, { revision: 1 });
-    const self6 = await call('nasser', 'POST', `/api/roster/changes/${c6.data.change.id}/approve`, { revision: 1 });
-    log('Nobody can approve their own proposal, not even the Owner', !self6.ok && self6.status === 403 && /own proposal/.test(self6.error));
-    await call('nasser', 'PUT', '/api/roster/admin/permissions', { userId: 'nasser', perm: 'roster.propose', grant: false });
+    // ================================================== separation of duties (proposer ≠ Accounts ≠ Owner)
+    const gA = await call('nasser', 'PUT', '/api/roster/admin/permissions', { userId: 'ahmad', perm: 'roster.propose', grant: true });
+    log('SoD: the Accountant cannot be given roster.propose (400)', !gA.ok && gA.status === 400 && /Separation of duties/.test(gA.error));
+    const gO = await call('nasser', 'PUT', '/api/roster/admin/permissions', { userId: 'nasser', perm: 'roster.propose', grant: true });
+    log('SoD: the Owner cannot be given roster.propose (400, decision A)', !gO.ok && gO.status === 400);
+    // Even a grant written straight into the table is ignored for Accounts / Owner.
+    db.prepare(`INSERT OR IGNORE INTO roster_permissions (user_id, perm, granted_by, granted_at) VALUES ('ahmad','roster.propose','test',0),('nasser','roster.propose','test',0)`).run();
+    const pA = await call('ahmad', 'POST', '/api/roster/changes', { reason: 'SoD', items: [{ userId: 'abdulhalim', date: H, kind: 'OFF' }] });
+    const pO = await call('nasser', 'POST', '/api/roster/changes', { reason: 'SoD', items: [{ userId: 'abdulhalim', date: H, kind: 'OFF' }] });
+    log('SoD: a stray propose grant still does not let the Accountant propose (403)', !pA.ok && pA.status === 403);
+    log('SoD: a stray propose grant still does not let the Owner propose (403)', !pO.ok && pO.status === 403);
+    const meA = await call('ahmad', 'GET', '/api/roster/status');
+    log('SoD: the Accountant\'s UI permissions show propose = false', meA.ok && meA.data.perms && meA.data.perms.propose === false, JSON.stringify(meA.data && meA.data.perms));
+    db.prepare(`DELETE FROM roster_permissions WHERE perm='roster.propose' AND granted_by='test'`).run();
+    // Role change after proposing (e.g. a Manager later moved to Accounts) still cannot approve their own proposal.
+    const c6 = await call('maha', 'POST', '/api/roster/changes', { reason: 'SoD role change', items: [{ userId: 'abdulhalim', date: H, kind: 'OFF' }] });
+    await call('maha', 'POST', `/api/roster/changes/${c6.data.change.id}/submit`);
+    db.prepare(`UPDATE users SET role='Accounts' WHERE id='maha'`).run();
+    const self6 = await call('maha', 'POST', `/api/roster/changes/${c6.data.change.id}/approve`, { revision: 1 });
+    log('SoD: a proposer whose role becomes Accounts cannot approve their own proposal (403)', !self6.ok && self6.status === 403 && /own proposal/.test(self6.error));
+    const acc6 = await call('ahmad', 'POST', `/api/roster/changes/${c6.data.change.id}/approve`, { revision: 1 });
+    db.prepare(`UPDATE users SET role='Owner / Admin' WHERE id='maha'`).run();
+    const own6 = await call('maha', 'POST', `/api/roster/changes/${c6.data.change.id}/approve`, { revision: 1 });
+    log('SoD: a proposer whose role becomes Owner cannot give the final approval either (403)', acc6.ok && !own6.ok && own6.status === 403);
+    db.prepare(`UPDATE users SET role='Manager' WHERE id='maha'`).run();
+    const rej6 = await call('nasser', 'POST', `/api/roster/changes/${c6.data.change.id}/reject`, { revision: 1, note: 'SoD test cleanup' });
+    log('SoD: three different people are required: Manager proposes, Accounts step 1, Owner step 2', rej6.ok);
     log('Audit log never stores an employee password or token', !db.prepare(`SELECT 1 FROM audit_log WHERE detail LIKE '%RosterTest123%'`).get());
 
     // ================================================== PHASE 2
