@@ -39,6 +39,9 @@ table.rs-week .rs-chip{flex-direction:column;height:auto;min-height:34px;min-wid
 .rs-banner{border-radius:8px;padding:8px 10px;font-size:12.5px;margin:8px 0}
 .rs-warn{background:#FCEBD0;color:#8a5200}.rs-info{background:#eef1f7;color:#14213d}.rs-ok{background:#DDF2E7;color:#1E7F52}.rs-bad{background:#FBE0DE;color:#B8322B}
 .rs-card{background:#fff;border:1px solid #e1e5ee;border-radius:10px;padding:10px 12px;margin:8px 0}
+.rs-act{display:flex;gap:14px;align-items:center;cursor:pointer;border-color:#E3A64A;background:#FFF8EC;padding:14px}.rs-big{font:800 30px/1 system-ui,sans-serif;color:#8a5200;min-width:34px;text-align:center}
+.rs-done{color:#1E7F52;background:#F1FAF5;border-color:#CFEBDC;font-weight:600;padding:14px}
+.rs-line{display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid #f0f2f6;font-size:14px}
 .rs-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .rs-pill{font:700 10.5px ui-monospace,monospace;padding:2px 7px;border-radius:999px;background:#eef1f7;color:#5b6478}
 .rs-pill.w{background:#FCEBD0;color:#8a5200}.rs-pill.g{background:#DDF2E7;color:#1E7F52}.rs-pill.r{background:#FBE0DE;color:#B8322B}
@@ -134,11 +137,22 @@ function renderRosterScreen(force){
   const st = RosterState.status, p = st.perms;
   let h = '<div class="section-title" style="margin-top:4px;">Schedule · 3 months</div>';
   h += '<div class="filter-scroll">';
-  const tabs = [['month', 'Month'], ['week', 'Week'], ['me', 'My schedule']];
-  if(p.privileged){ tabs.unshift(['dashboard', 'Dashboard']); tabs.push(['proposals', 'Proposals'], ['staffing', 'Staffing'], ['history', 'History']); }
+  // Management sees 3 main tabs + "More"; the rest stays one tap away so the screen is not crowded.
+  let tabs = [['month', 'Month'], ['week', 'Week'], ['me', 'My schedule']];
+  const more = [['week', 'Week'], ['me', 'My schedule'], ['staffing', 'Staffing'], ['history', 'History']];
+  if(p.privileged){
+    tabs = [['dashboard', 'Overview'], ['month', 'Month'], ['proposals', 'Approvals']];
+    if(more.some(([k]) => k === RosterState.view)) RosterState.showMore = true;
+  }
   tabs.forEach(([k, l]) => { h += '<button class="filter-chip' + (RosterState.view === k ? ' active' : '') + '" onclick="App.rView(\'' + k + '\')">' + l + '</button>'; });
-  if(p.propose) h += '<button class="filter-chip" style="border-color:#002E6D;color:#002E6D" onclick="App.rNew()">+ Propose change</button>';
+  if(p.privileged) h += '<button class="filter-chip' + (RosterState.showMore ? ' active' : '') + '" onclick="App.rToggleMore()">More ' + (RosterState.showMore ? '▴' : '▾') + '</button>';
   h += '</div>';
+  if(p.privileged && RosterState.showMore){
+    h += '<div class="filter-scroll" style="margin-top:6px">';
+    more.forEach(([k, l]) => { h += '<button class="filter-chip' + (RosterState.view === k ? ' active' : '') + '" style="font-size:12px" onclick="App.rView(\'' + k + '\')">' + l + '</button>'; });
+    h += '</div>';
+  }
+  if(p.propose) h += '<button class="rs-btn pri" style="width:100%;margin:8px 0 2px;padding:10px" onclick="App.rNew()">+ Propose change</button>';
   if(RosterState.error) h += '<div class="rs-banner rs-bad">' + escapeHtml(RosterState.error) + '</div>';
   const v = RosterState.view;
   if(v === 'month') h += rMonthHtml();
@@ -305,6 +319,9 @@ function rDraftHtml(){
 }
 
 Object.assign(App, {
+  rToggleMore(){ RosterState.showMore = !RosterState.showMore; renderRosterScreen(true); },
+  rToggleCal(){ RosterState.showCal = !RosterState.showCal; renderRosterScreen(true); },
+  rOpenApprovals(){ RosterState.filter = 'MINE'; App.rView('proposals'); },
   rView(v){ RosterState.view = v; if(v === 'proposals') RosterState.changes = null; if(v === 'me') RosterState.me = null; if(v === 'dashboard') RosterState.cov = null; if(v === 'staffing') RosterState.rules = null; renderRosterScreen(true); },
   rDept(d){ RosterState.dept = d; renderRosterScreen(true); },
   rMonth(n){ const d = new Date(RosterState.monthStart + 'T00:00:00Z'); RosterState.monthStart = rIso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1))); renderRosterScreen(true); },
@@ -348,15 +365,33 @@ Object.assign(App, {
 /* ---------- Phase 2 screens ---------- */
 function rDashHtml(){
   const c = RosterState.cov; if(!c) return '<div class="rs-note">Loading…</div>';
-  const k = c.kpis;
-  let h = '<div class="rs-kpis">'
-    + '<div class="rs-kpi"><b>' + (k.pendingAccounts + k.pendingOwner) + '</b><span>Proposals pending<br>waiting for the Owner</span></div>'
-    + '<div class="rs-kpi" style="border-color:#E3A64A"><b>' + k.myTurn + '</b><span>Waiting for you</span></div>'
-    + '<div class="rs-kpi"><b style="color:#B8322B">' + k.shortDays + '</b><span>Days below an approved minimum</span></div>'
-    + '<div class="rs-kpi"><b style="color:#8a5200">' + k.warnDays + '</b><span>Days below a proposed minimum (warning)</span></div>'
-    + '<div class="rs-kpi"><b>' + k.onLeaveToday + '</b><span>On leave today</span></div></div>';
-  if(!k.rulesApproved) h += '<div class="rs-banner rs-info">No minimum staffing is approved yet, so nothing is blocked. ' + (k.rulesProposed ? k.rulesProposed + ' proposed rule(s) give warnings only.' : 'The Manager can propose minimums under Staffing.') + '</div>';
-  h += '<div class="rs-note">Green: above minimum · Amber: exactly at minimum · Red: below an approved minimum · Outlined: below a proposed minimum (warning only) · Grey: no rule · dotted underline: change pending</div>';
+  const k = c.kpis, p = RosterState.status.perms, today = RosterState.status.today;
+  const pending = k.pendingAccounts + k.pendingOwner;
+  let h = '';
+  // 1. The one thing to act on.
+  if(p.finalApprove){
+    h += k.myTurn
+      ? '<div class="rs-card rs-act" onclick="App.rOpenApprovals()"><div class="rs-big">' + k.myTurn + '</div><div><b>Shift change' + (k.myTurn > 1 ? 's' : '') + ' waiting for your approval</b><div class="rs-note" style="margin:2px 0 0">Tap to review ›</div></div></div>'
+      : '<div class="rs-card rs-done">✓ No shift changes waiting for you</div>';
+  } else {
+    h += pending
+      ? '<div class="rs-card rs-act" onclick="App.rOpenApprovals()"><div class="rs-big">' + pending + '</div><div><b>Change' + (pending > 1 ? 's' : '') + ' waiting for the Owner</b><div class="rs-note" style="margin:2px 0 0">Tap to see ›</div></div></div>'
+      : '<div class="rs-card rs-done">✓ No changes waiting</div>';
+  }
+  // 2. Today, per department, in one small card.
+  h += '<div class="rs-card"><div class="rs-row" style="justify-content:space-between"><b style="font-size:13px">Today on duty</b><span class="rs-note" style="margin:0">' + (k.onLeaveToday ? k.onLeaveToday + ' on leave' : 'nobody on leave') + '</span></div>';
+  for(const dept of Object.keys(c.depts)){
+    const x = c.depts[dept][today];
+    h += '<div class="rs-line"><span>' + escapeHtml(dept) + '</span><b>' + (x ? x.counts.ANY : '–') + '</b></div>';
+  }
+  h += '</div>';
+  // 3. Only show a staffing alert when there is one.
+  if(k.shortDays) h += '<div class="rs-banner rs-bad">⚠ ' + k.shortDays + ' day(s) below the approved minimum staffing. Open the calendar below.</div>';
+  else if(k.warnDays) h += '<div class="rs-banner rs-warn">' + k.warnDays + ' day(s) below a proposed minimum (warning only).</div>';
+  // 4. Detailed calendar on request.
+  h += '<button class="rs-btn" style="width:100%;margin-top:4px" onclick="App.rToggleCal()">' + (RosterState.showCal ? 'Hide staffing calendar ▴' : 'Show staffing calendar ▾') + '</button>';
+  if(!RosterState.showCal) return h;
+  h += '<div class="rs-note">🟩 enough staff · 🟨 exactly at minimum · 🟥 below minimum · grey: no rule set</div>';
   for(const dept of Object.keys(c.depts)){
     const days = c.depts[dept];
     h += '<div class="rs-card"><b style="font-size:13px">' + escapeHtml(dept) + '</b><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:6px">';
