@@ -5,9 +5,9 @@
    Workflow (separate from shift changes):
      Employee applies for OWN leave
        -> step 1: Accounts            (PENDING_ACCOUNTS)
-          or, if the applicant is an Accountant, the special first approver
-          appointed by the Owner      (PENDING_SPECIAL, decision I)
        -> step 2: Owner, final        (PENDING_OWNER)
+     If the applicant is the Accountant, it goes straight to the Owner
+     (PENDING_OWNER), who alone approves or rejects. No special approver.
        -> APPROVED: roster days marked, Manager warned if understaffed.
    Manager never approves or rejects leave. Nobody approves their own leave.
    The Owner has no apply option (decision J).
@@ -145,7 +145,7 @@ function daysBetween(a, b){ return Math.round((Date.parse(b + 'T00:00:00Z') - Da
 function fail(code, error, extra){ return Object.assign({ code, error }, extra || {}); }
 function user(id){ return R.getUser(id); }
 const isAccounts = u => u.role === 'Accounts';
-const isSpecial = u => R.hasPerm(u.id, 'leave.first_approve_accountant') && u.role !== 'Accounts' && !R.isOwnerAdmin(u);
+const isSpecial = () => false; // special first approver retired: the Owner decides the Accountant's leave
 const isFinal = u => R.canFinalApprove(u);
 const canApply = u => u.status === 'ACTIVE' && !R.isOwnerAdmin(u); // decision J
 function roundDown(x, step){ return Math.floor(x / step + 1e-9) * step; }
@@ -292,7 +292,8 @@ function appObj(r, viewer, { full = true } = {}){
   o.documents = db.prepare('SELECT id, filename, mime, size, created_at FROM leave_documents WHERE app_id=? ORDER BY id').all(r.id);
   return o;
 }
-function stageOf(r){ return r.status === 'PENDING_ACCOUNTS' ? 'accounts' : r.status === 'PENDING_SPECIAL' ? 'special' : r.status === 'PENDING_OWNER' ? 'owner' : null; }
+// PENDING_SPECIAL only exists on rows from the retired special-approver rule; the Owner decides those.
+function stageOf(r){ return r.status === 'PENDING_ACCOUNTS' ? 'accounts' : (r.status === 'PENDING_OWNER' || r.status === 'PENDING_SPECIAL') ? 'owner' : null; }
 function canActOn(viewer, r){
   if(viewer.id === r.user_id) return false;
   const st = stageOf(r);
@@ -311,13 +312,8 @@ function notifyStage(r){
   const st = stageOf(r), applicant = user(r.user_id);
   const msg = `Leave application ${r.ref} (${applicant ? applicant.name : r.user_id}, ${r.category_name}, ${r.start_date} → ${r.end_date}) needs your ${st === 'owner' ? 'final approval' : 'approval (step 1 of 2)'}.`;
   if(st === 'accounts') NOTIFY.notifyRole('Accounts', 'leave2', msg, { refType: 'leave_application', refId: String(r.id), excludeUserId: r.user_id });
-  else {
-    const perm = st === 'special' ? 'leave.first_approve_accountant' : 'roster.final_approve';
-    for(const p of db.prepare('SELECT user_id FROM roster_permissions WHERE perm=?').all(perm)) if(p.user_id !== r.user_id) NOTIFY.notifyUser(p.user_id, 'leave2', msg, { refType: 'leave_application', refId: String(r.id) });
-    if(st === 'special' && !db.prepare(`SELECT 1 FROM roster_permissions WHERE perm='leave.first_approve_accountant'`).get())
-      for(const p of db.prepare(`SELECT user_id FROM roster_permissions WHERE perm='roster.final_approve'`).all())
-        NOTIFY.notifyUser(p.user_id, 'leave2', `${r.ref} is waiting: no first approver is appointed for the Accountant's leave. Please appoint one.`, { refType: 'leave_application', refId: String(r.id) });
-  }
+  else for(const p of db.prepare(`SELECT user_id FROM roster_permissions WHERE perm='roster.final_approve'`).all())
+    if(p.user_id !== r.user_id) NOTIFY.notifyUser(p.user_id, 'leave2', msg, { refType: 'leave_application', refId: String(r.id) });
 }
 function ledger(userId, counter, kind, days, appId, actorId, note){
   if(!counter || counter === 'NONE' || days === null || days === undefined) return;
@@ -341,7 +337,8 @@ function submitApplication(actor, body){
   }
   if(c.needsDocument && !docs.length) return fail(400, `${c.category.name} for ${c.calendarDays} day(s) needs a supporting document.`, { preview: c });
   const now = Date.now();
-  const status = actor.role === 'Accounts' ? 'PENDING_SPECIAL' : 'PENDING_ACCOUNTS';
+  // The Accountant's own leave skips step 1 and goes straight to the Owner.
+  const status = actor.role === 'Accounts' ? 'PENDING_OWNER' : 'PENDING_ACCOUNTS';
   let id;
   db.exec('BEGIN');
   try{
@@ -369,7 +366,7 @@ function decide(actor, id, approve, body){
   if(!st) return fail(409, `This application is ${r.status}.`);
   if(actor.id === r.user_id) return fail(403, 'Nobody can approve or reject their own leave.');
   if(!canActOn(actor, r)){
-    const who = st === 'accounts' ? 'Accounts' : st === 'special' ? 'the first approver appointed by the Owner' : 'the Owner';
+    const who = st === 'accounts' ? 'Accounts' : 'the Owner';
     return fail(403, `This step is for ${who}.`);
   }
   const note = String(body.note || '').trim().slice(0, 500);

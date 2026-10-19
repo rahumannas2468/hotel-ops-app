@@ -5,9 +5,9 @@
    Dated roster (today .. +92 days) that replaces editing the weekly
    pattern directly. Every change, even a single day, is a proposal:
      Manager (or a user with roster.propose) drafts  ->  submit
-     -> Accounts approves (step 1)  ->  Owner approves (step 2, final)
+     -> Owner approves (single, final step; Accounts is not involved)
      -> the live roster changes in ONE transaction.
-   Until both approvals the previously approved roster stays active.
+   Until the Owner approves, the previously approved roster stays active.
 
    Safety
    - Purely additive: CREATE TABLE IF NOT EXISTS only. The legacy `shifts`
@@ -442,9 +442,11 @@ function submitChange(actor, id){
   if(row.status !== 'DRAFT') return fail(409, 'Only a draft can be submitted.');
   const obj = changeObj(row);
   if(obj.checks.errors.length && !obj.checks.needsOverride) return fail(400, 'Fix the blocking issues before submitting.', { checks: obj.checks });
-  db.prepare('UPDATE roster_changes SET status=?, submitted_at=?, updated_at=? WHERE id=?').run('PENDING_ACCOUNTS', Date.now(), Date.now(), id);
+  // Shift changes: Manager proposes -> Owner approves (single step; Accounts is not involved).
+  db.prepare('UPDATE roster_changes SET status=?, submitted_at=?, updated_at=? WHERE id=?').run('PENDING_OWNER', Date.now(), Date.now(), id);
   AUDIT.logAudit(actor.id, 'roster_change.submit', 'roster_change', String(id), `revision ${row.revision}${obj.checks.needsOverride ? ' · below approved minimum, needs Owner override' : ''}`);
-  NOTIFY.notifyRole('Accounts', 'roster_change', `${row.urgent ? 'URGENT · ' : ''}Schedule change ${row.ref} needs your approval (step 1 of 2).${obj.checks.needsOverride ? ' Staffing would fall below an approved minimum.' : ''}`, { refType: 'roster_change', refId: String(id), excludeUserId: actor.id });
+  for(const p of db.prepare(`SELECT user_id FROM roster_permissions WHERE perm='roster.final_approve'`).all())
+    if(p.user_id !== actor.id) NOTIFY.notifyUser(p.user_id, 'roster_change', `${row.urgent ? 'URGENT · ' : ''}Schedule change ${row.ref} needs your approval.${obj.checks.needsOverride ? ' Staffing would fall below an approved minimum.' : ''}`, { refType: 'roster_change', refId: String(id) });
   return { change: changeObj(changeRow(id)) };
 }
 
@@ -477,11 +479,11 @@ function decide(actor, id, body, decision){
   const row = changeRow(id);
   if(!row) return fail(404, 'Proposal not found.');
   let stage;
-  if(row.status === 'PENDING_ACCOUNTS') stage = 'accounts';
-  else if(row.status === 'PENDING_OWNER') stage = 'owner';
+  // PENDING_ACCOUNTS only exists on rows submitted under the old two-step rule; the Owner decides those too.
+  if(row.status === 'PENDING_ACCOUNTS' || row.status === 'PENDING_OWNER') stage = 'owner';
   else return fail(409, `This proposal is ${row.status} and cannot be ${decision === 'APPROVED' ? 'approved' : 'rejected'}.`);
   if(stage === 'accounts' && !isAccounts(actor)) return fail(403, 'Step 1 is for Accounts.');
-  if(stage === 'owner' && !canFinalApprove(actor)) return fail(403, 'Step 2 is for the Owner (final approver).');
+  if(stage === 'owner' && !canFinalApprove(actor)) return fail(403, 'Only the Owner can approve shift changes.');
   if(actor.id === row.proposer_id) return fail(403, 'You cannot approve or reject your own proposal.');
   const affected = itemsOf(id).map(i => i.user_id);
   if(affected.includes(actor.id)) return fail(403, 'You cannot approve or reject a change to your own schedule.');
@@ -567,7 +569,7 @@ function listChanges(viewer, status){
   rows.sort((a, b) => (OPEN.includes(b.status) && b.urgent) - (OPEN.includes(a.status) && a.urgent) || b.id - a.id);
   return rows.map(r => {
     const o = changeObj(r, { withItems: false });
-    o.myTurn = (r.status === 'PENDING_ACCOUNTS' && isAccounts(viewer) || r.status === 'PENDING_OWNER' && canFinalApprove(viewer)) && r.proposer_id !== viewer.id;
+    o.myTurn = (r.status === 'PENDING_ACCOUNTS' || r.status === 'PENDING_OWNER') && canFinalApprove(viewer) && r.proposer_id !== viewer.id;
     return o;
   });
 }
@@ -675,16 +677,15 @@ function runReminders(now = Date.now()){
   let sent = 0;
   const rows = db.prepare(`SELECT * FROM roster_changes WHERE status IN ('PENDING_ACCOUNTS','PENDING_OWNER')`).all();
   for(const r of rows){
-    const stage = r.status === 'PENDING_ACCOUNTS' ? 'accounts' : 'owner';
+    const stage = 'owner';
     let since = r.submitted_at;
     if(stage === 'owner'){ const a = db.prepare(`SELECT created_at FROM roster_approvals WHERE change_id=? AND revision=? AND stage='accounts' AND decision='APPROVED' ORDER BY id DESC`).get(r.id, r.revision); if(a) since = a.created_at; }
     const limit = (r.urgent ? 2 : 24) * 3600000;
     if(!since || now - since < limit) continue;
     const ins = db.prepare('INSERT OR IGNORE INTO roster_reminders (change_id, revision, stage, sent_at) VALUES (?,?,?,?)').run(r.id, r.revision, stage, now);
     if(!ins.changes) continue;
-    const msg = `Reminder: ${r.urgent ? 'URGENT ' : ''}schedule change ${r.ref} has waited ${Math.floor((now - since) / 3600000)}h for your ${stage === 'accounts' ? 'approval (step 1 of 2)' : 'final approval'}.`;
-    if(stage === 'accounts') NOTIFY.notifyRole('Accounts', 'roster_reminder', msg, { refType: 'roster_change', refId: String(r.id), excludeUserId: r.proposer_id });
-    else for(const p of db.prepare(`SELECT user_id FROM roster_permissions WHERE perm='roster.final_approve'`).all()) if(p.user_id !== r.proposer_id) NOTIFY.notifyUser(p.user_id, 'roster_reminder', msg, { refType: 'roster_change', refId: String(r.id) });
+    const msg = `Reminder: ${r.urgent ? 'URGENT ' : ''}schedule change ${r.ref} has waited ${Math.floor((now - since) / 3600000)}h for your approval.`;
+    for(const p of db.prepare(`SELECT user_id FROM roster_permissions WHERE perm='roster.final_approve'`).all()) if(p.user_id !== r.proposer_id) NOTIFY.notifyUser(p.user_id, 'roster_reminder', msg, { refType: 'roster_change', refId: String(r.id) });
     sent++;
   }
   return sent;
@@ -879,9 +880,9 @@ function register({ route, authenticate, sendJSON, readBody }){
     if(b.perm === 'roster.final_approve' && !isOwnerAdmin(target)) return sendJSON(res, 400, { error: 'Final approval can only be given to an Owner / Admin user.' });
     if(b.perm === 'roster.propose' && b.grant && proposeBarred(target))
       return sendJSON(res, 400, { error: 'Separation of duties: an Accounts or Owner / Admin user approves shift changes and cannot also propose them.' });
-    // Decision I: a separate person, never an Accountant (they would approve their own) nor the Owner (who gives step 2).
-    if(b.perm === 'leave.first_approve_accountant' && b.grant && (target.role === 'Accounts' || isOwnerAdmin(target) || target.status !== 'ACTIVE'))
-      return sendJSON(res, 400, { error: 'The first approver for the Accountant\'s leave must be an active employee who is neither in Accounts nor the Owner.' });
+    // The special first approver for the Accountant's leave is retired: the Owner decides it directly.
+    if(b.perm === 'leave.first_approve_accountant' && b.grant)
+      return sendJSON(res, 400, { error: 'Not needed any more: the Owner approves the Accountant\'s leave directly.' });
     if(b.grant) db.prepare('INSERT OR IGNORE INTO roster_permissions (user_id, perm, granted_by, granted_at) VALUES (?,?,?,?)').run(target.id, b.perm, u.id, Date.now());
     else db.prepare('DELETE FROM roster_permissions WHERE user_id=? AND perm=?').run(target.id, b.perm);
     AUDIT.logAudit(u.id, b.grant ? 'roster.perm_grant' : 'roster.perm_revoke', 'user', target.id, b.perm);
