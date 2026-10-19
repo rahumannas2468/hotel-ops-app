@@ -761,7 +761,7 @@ function register({ route, authenticate, sendJSON, readBody }){
 
   route('GET', /^\/api\/roster\/status$/, async (req, res) => {
     const u = guard(req, res, { needsEnabled: false }); if(!u) return;
-    sendJSON(res, 200, { enabled: isEnabled(), enableAllowed: enableAllowed(), today: todayRiyadh(), horizonEnd: horizonEnd(), perms: permsFor(u), depts: ROSTER_DEPTS });
+    sendJSON(res, 200, { enabled: isEnabled(), leaveEnabled: isEnabled() && setting('leave_v2') === '1', enableAllowed: enableAllowed(), today: todayRiyadh(), horizonEnd: horizonEnd(), perms: permsFor(u), depts: ROSTER_DEPTS });
   });
   route('GET', /^\/api\/roster$/, async (req, res) => {
     const u = guard(req, res); if(!u) return;
@@ -858,6 +858,25 @@ function register({ route, authenticate, sendJSON, readBody }){
     setSetting('enabled', on ? '1' : '0');
     AUDIT.logAudit(u.id, on ? 'roster.enable' : 'roster.disable', 'roster', 'flag', null);
     sendJSON(res, 200, { enabled: isEnabled() });
+  });
+  // One switch for the Owner in Admin Settings: Schedule + Leave together.
+  // ON: gives the acting Owner the final-approval right, imports the weekly
+  // pattern into the dated roster (idempotent) and switches both features on.
+  // OFF: switches both off (data kept; legacy screens come back).
+  route('POST', /^\/api\/roster\/admin\/switch$/, async (req, res) => {
+    const u = guard(req, res, { admin: true, needsEnabled: false }); if(!u) return;
+    const b = await readBody(req); const on = b.on === true;
+    if(on){
+      if(!enableAllowed()) return sendJSON(res, 403, { error: 'Schedule & Leave cannot be switched on: the server is missing ROSTER_V2_ALLOWED=1.' });
+      db.prepare('INSERT OR IGNORE INTO roster_permissions (user_id, perm, granted_by, granted_at) VALUES (?,?,?,?)').run(u.id, 'roster.final_approve', u.id, Date.now());
+      const n = fillFromPattern(u.id, 'baseline');
+      setSetting('enabled', '1'); setSetting('leave_v2', '1');
+      AUDIT.logAudit(u.id, 'roster.switch_on', 'roster', 'flag', `Schedule & Leave on · final approval for ${u.id} · ${n} day(s) imported`);
+      return sendJSON(res, 200, { enabled: isEnabled(), leave: setting('leave_v2') === '1', inserted: n });
+    }
+    setSetting('leave_v2', '0'); setSetting('enabled', '0');
+    AUDIT.logAudit(u.id, 'roster.switch_off', 'roster', 'flag', 'Schedule & Leave off');
+    sendJSON(res, 200, { enabled: isEnabled(), leave: false, inserted: 0 });
   });
   route('POST', /^\/api\/roster\/admin\/baseline$/, async (req, res) => {
     const u = guard(req, res, { admin: true, needsEnabled: false }); if(!u) return;

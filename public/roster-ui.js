@@ -443,3 +443,45 @@ Object.assign(App, {
     renderRosterScreen(true); },
   rHistUser(id){ RosterState.hist.userId = id; RosterState.hist.rows = null; renderRosterScreen(true); },
 });
+
+/* ---- Admin Settings: Schedule & Leave on/off (Owner / Admin) ---- */
+const SLSwitch = { status: null, loading: false, busy: false, msg: null };
+function renderAdminScheduleLeaveSection(){
+  const main = document.getElementById('mainArea');
+  if(!SLSwitch.status && !SLSwitch.loading){
+    SLSwitch.loading = true;
+    api('GET', '/api/roster/status').then(s => { SLSwitch.status = s; }).catch(e => { SLSwitch.msg = e.message; })
+      .finally(() => { SLSwitch.loading = false; if(AdminState.section === 'scheduleLeave') renderAdminScheduleLeaveSection(); });
+  }
+  const st = SLSwitch.status;
+  let h = adminBackBtn() + '<div class="section-title" style="margin-top:4px;">Schedule &amp; Leave</div>';
+  h += '<div class="rs-card">';
+  if(!st){ h += '<div class="rs-note">Loading…</div>'; }
+  else {
+    const on = st.enabled;
+    h += '<div style="font-size:15px;margin-bottom:8px">Status: <b id="slStatus" style="color:' + (on ? '#1a7f37' : '#b42318') + '">' + (on ? 'ON' : 'OFF') + '</b>'
+      + (on ? ' · Leave: <b>' + (st.leaveEnabled ? 'ON' : 'OFF') + '</b>' : '') + '</div>';
+    h += '<div class="rs-note" style="margin-bottom:10px">Shift changes: Manager → Owner. Leave: Employee → Accounts → Owner. Accountant\'s own leave: Owner only.'
+      + (on ? '' : ' Switching on gives you the final-approval right and copies the current weekly shifts into the 3-month schedule.') + '</div>';
+    if(!on && !st.enableAllowed) h += '<div class="rs-banner rs-warn">This server is not set up for it yet (ROSTER_V2_ALLOWED is missing in Railway).</div>';
+    else h += on
+      ? '<button id="slOff" class="rs-btn bad" ' + (SLSwitch.busy ? 'disabled' : '') + ' onclick="App.slSwitch(false)">Switch off</button>'
+      : '<button id="slOn" class="rs-btn pri" ' + (SLSwitch.busy ? 'disabled' : '') + ' onclick="App.slSwitch(true)">Switch on Schedule &amp; Leave</button>';
+  }
+  if(SLSwitch.msg) h += '<div class="rs-banner rs-info" style="margin-top:10px">' + escapeHtml(SLSwitch.msg) + '</div>';
+  h += '</div>';
+  main.innerHTML = h;
+}
+Object.assign(App, {
+  async slSwitch(on){
+    if(!on && !confirm('Switch off Schedule & Leave? Data is kept and the old screens come back.')) return;
+    SLSwitch.busy = true; SLSwitch.msg = null; renderAdminScheduleLeaveSection();
+    try{
+      const r = await api('POST', '/api/roster/admin/switch', { on });
+      SLSwitch.msg = on ? 'Switched on. ' + r.inserted + ' day(s) copied into the schedule.' : 'Switched off.';
+      RosterState.tried = false; RosterState.status = null;
+      if(typeof L2 !== 'undefined'){ L2.tried = false; L2.status = null; }
+    }catch(e){ SLSwitch.msg = e.message; }
+    SLSwitch.busy = false; SLSwitch.status = null; renderAdminScheduleLeaveSection();
+  }
+});
