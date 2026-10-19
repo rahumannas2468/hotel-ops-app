@@ -206,7 +206,7 @@ function rWeekHtml(){
 }
 function rMeHtml(){
   const m = RosterState.me; if(!m) return '<div class="rs-note">Loading…</div>';
-  let h = '<div class="rs-banner rs-info">🔒 Read only. Only management can change schedules, and every change needs Accounts and Owner approval.</div>';
+  let h = '<div class="rs-banner rs-info">🔒 Read only. Only management can change schedules, and every change needs the Owner\'s approval.</div>';
   m.days.forEach(x => {
     h += '<div class="rs-card rs-row" style="justify-content:space-between;margin:5px 0;' + (x.date === m.today ? 'border-color:#345CA5' : '') + '"><span>' + rLabel(x.date) + (x.date === m.today ? ' · <b>today</b>' : '') + '</span>'
       + (x.kind === 'SHIFT' ? '<span style="font-family:ui-monospace,monospace">' + x.start + '–' + x.end + (x.overnight ? ' (+1)' : '') + ' ' + rChip(x) + '</span>' : rChip(x)) + '</div>';
@@ -251,15 +251,15 @@ function rDetailHtml(){
   if(!c.approvals.length) h += '<div class="rs-note">No decisions yet.</div>';
   h += '</div>';
   const mine = c.proposer.id === me;
-  const myTurn = !mine && (c.status === 'PENDING_ACCOUNTS' && p.accounts || c.status === 'PENDING_OWNER' && p.finalApprove);
+  const myTurn = !mine && (['PENDING_ACCOUNTS', 'PENDING_OWNER'].includes(c.status) && p.finalApprove);
   if(myTurn){
-    h += '<div class="rs-card"><div class="rs-note">' + (c.status === 'PENDING_ACCOUNTS' ? 'Step 1 of 2 · approving sends it to the Owner. The roster does not change yet.' : 'Step 2 of 2 · approving activates the change immediately.') + '</div>'
+    h += '<div class="rs-card"><div class="rs-note">' + 'Owner approval · approving activates the change immediately.' + '</div>'
       + '<textarea id="rsNote" class="rs-in" style="width:100%" rows="2" placeholder="Note (required to reject)" oninput="RosterState.note=this.value">' + escapeHtml(RosterState.note) + '</textarea>'
       + (c.checks && c.checks.needsOverride ? (c.status === 'PENDING_OWNER'
           ? '<div class="rs-banner rs-bad" style="margin-top:8px">Staffing falls below an approved minimum. You may approve only with a staffing override and a reason (recorded in the audit log).</div><textarea id="rsOverride" class="rs-in" style="width:100%" rows="2" placeholder="Override reason (required)" oninput="RosterState.override=this.value">' + escapeHtml(RosterState.override) + '</textarea>'
           : '<div class="rs-banner rs-warn" style="margin-top:8px">Staffing falls below an approved minimum. If you approve, the Owner must record a staffing override.</div>') : '')
-      + '<div class="rs-row" style="margin-top:8px"><button class="rs-btn ok" ' + (c.checks && c.checks.errors.length && !c.checks.needsOverride ? 'disabled' : '') + ' onclick="App.rDecide(\'approve\')">' + (c.status === 'PENDING_ACCOUNTS' ? 'Approve · send to Owner' : (c.checks && c.checks.needsOverride ? 'Approve with staffing override' : 'Approve & activate')) + '</button><button class="rs-btn bad" onclick="App.rDecide(\'reject\')">Reject</button></div></div>';
-  } else if(['PENDING_ACCOUNTS', 'PENDING_OWNER'].includes(c.status) && (p.accounts || p.finalApprove) && mine){
+      + '<div class="rs-row" style="margin-top:8px"><button class="rs-btn ok" ' + (c.checks && c.checks.errors.length && !c.checks.needsOverride ? 'disabled' : '') + ' onclick="App.rDecide(\'approve\')">' + (c.checks && c.checks.needsOverride ? 'Approve with staffing override' : 'Approve & activate') + '</button><button class="rs-btn bad" onclick="App.rDecide(\'reject\')">Reject</button></div></div>';
+  } else if(['PENDING_ACCOUNTS', 'PENDING_OWNER'].includes(c.status) && p.finalApprove && mine){
     h += '<div class="rs-banner rs-info">You proposed this change, so you cannot approve it.</div>';
   }
   if(mine && ['DRAFT', 'PENDING_ACCOUNTS', 'PENDING_OWNER', 'REJECTED', 'STALE'].includes(c.status)){
@@ -274,7 +274,7 @@ function rDetailHtml(){
 function rDraftHtml(){
   const dr = RosterState.draft, d = RosterState.data, st = RosterState.status;
   if(!d) return '<div class="rs-note">Loading…</div>';
-  let h = '<div class="rs-banner rs-warn">The approved schedule does not change until Accounts <b>and</b> the Owner approve. Staff keep seeing the current schedule.</div>';
+  let h = '<div class="rs-banner rs-warn">The approved schedule does not change until the Owner approves. Staff keep seeing the current schedule.</div>';
   h += '<div class="rs-card"><b style="font-size:13px">' + (dr.id ? 'Edit proposal (a new revision)' : 'New schedule change') + '</b>';
   h += '<div class="rs-row" style="margin-top:8px"><select id="rsUser" class="rs-in" onchange="App.rPickUser(this.value)"><option value="">Employee…</option>'
     + d.staff.map(s => '<option value="' + escapeHtml(s.id) + '"' + (dr.pick.userId === s.id ? ' selected' : '') + '>' + escapeHtml(s.name + ' · ' + s.department) + '</option>').join('') + '</select>'
@@ -292,14 +292,14 @@ function rDraftHtml(){
     h += '<div class="rs-diff"><span>' + escapeHtml((s ? s.name : it.userId)) + ' · ' + rLabel(it.date) + '</span><span></span><span class="rs-chip rs-' + rCode(it.kind === 'SHIFT' ? it : { kind: it.kind }) + '">' + rFmt(it) + '</span><button class="rs-btn" style="padding:2px 8px" onclick="App.rRemoveItem(' + idx + ')">✕</button></div>'; });
   h += '</div>';
   h += '<textarea id="rsReason" class="rs-in" style="width:100%;margin-top:8px" rows="2" maxlength="500" placeholder="Reason (required)" oninput="RosterState.draft.reason=this.value">' + escapeHtml(dr.reason) + '</textarea>';
-  h += '<label class="rs-note" style="display:flex;gap:6px;align-items:center"><input id="rsUrgent" type="checkbox" ' + (dr.urgent ? 'checked' : '') + ' onchange="RosterState.draft.urgent=this.checked"> Urgent (e.g. sick cover tonight): shown first to Accounts and Owner, reminder after 2h. Still needs both approvals.</label>';
+  h += '<label class="rs-note" style="display:flex;gap:6px;align-items:center"><input id="rsUrgent" type="checkbox" ' + (dr.urgent ? 'checked' : '') + ' onchange="RosterState.draft.urgent=this.checked"> Urgent (e.g. sick cover tonight): shown first to the Owner, reminder after 2h. Still needs the Owner\'s approval.</label>';
   if(dr.checks){
     dr.checks.errors.forEach(e => { h += '<div class="rs-banner rs-bad">✗ ' + escapeHtml((e.date ? e.date + ': ' : '') + e.message) + '</div>'; });
     dr.checks.warnings.forEach(e => { h += '<div class="rs-banner rs-warn">! ' + escapeHtml((e.date ? e.date + ': ' : '') + e.message) + '</div>'; });
     if(!dr.checks.errors.length && !dr.checks.warnings.length) h += '<div class="rs-banner rs-ok">✓ Checks pass.</div>';
   }
   h += '<div class="rs-row" style="margin-top:8px"><button class="rs-btn" onclick="App.rCheck()">Check</button><button class="rs-btn pri" onclick="App.rSaveDraft()">Save draft</button><button class="rs-btn" onclick="App.rView(\'proposals\')">Cancel</button></div>';
-  h += '<div class="rs-note">After saving, open the draft and press Submit. Next: Accounts, then the Owner.</div></div>';
+  h += '<div class="rs-note">After saving, open the draft and press Submit. Next: the Owner approves.</div></div>';
   return h;
 }
 
@@ -329,7 +329,7 @@ Object.assign(App, {
   rEdit(){ const c = RosterState.detail;
     RosterState.draft = { id: c.id, urgent: c.urgent, reason: c.reason, items: c.items.map(i => ({ userId: i.userId, date: i.date, kind: i.new.kind, start: i.new.start, end: i.new.end })), pick: { userId: '', date: RosterState.status.today, preset: 'E', start: '15:00', end: '23:00' }, checks: null };
     RosterState.view = 'new'; RosterState.data = null; renderRosterScreen(true); },
-  async rSubmit(){ try{ await api('POST', '/api/roster/changes/' + RosterState.detail.id + '/submit'); showToast('Submitted to Accounts'); }catch(e){ showToast(e.message); } await App.rOpen(RosterState.detail.id); },
+  async rSubmit(){ try{ await api('POST', '/api/roster/changes/' + RosterState.detail.id + '/submit'); showToast('Submitted to the Owner'); }catch(e){ showToast(e.message); } await App.rOpen(RosterState.detail.id); },
   async rWithdraw(){ try{ await api('POST', '/api/roster/changes/' + RosterState.detail.id + '/withdraw'); showToast('Withdrawn'); }catch(e){ showToast(e.message); } await App.rOpen(RosterState.detail.id); },
   async rDecide(act){ const c = RosterState.detail;
     const body = { revision: c.revision, note: RosterState.note };
@@ -349,7 +349,7 @@ function rDashHtml(){
   const c = RosterState.cov; if(!c) return '<div class="rs-note">Loading…</div>';
   const k = c.kpis;
   let h = '<div class="rs-kpis">'
-    + '<div class="rs-kpi"><b>' + (k.pendingAccounts + k.pendingOwner) + '</b><span>Proposals pending<br>' + k.pendingAccounts + ' Accounts · ' + k.pendingOwner + ' Owner</span></div>'
+    + '<div class="rs-kpi"><b>' + (k.pendingAccounts + k.pendingOwner) + '</b><span>Proposals pending<br>waiting for the Owner</span></div>'
     + '<div class="rs-kpi" style="border-color:#E3A64A"><b>' + k.myTurn + '</b><span>Waiting for you</span></div>'
     + '<div class="rs-kpi"><b style="color:#B8322B">' + k.shortDays + '</b><span>Days below an approved minimum</span></div>'
     + '<div class="rs-kpi"><b style="color:#8a5200">' + k.warnDays + '</b><span>Days below a proposed minimum (warning)</span></div>'

@@ -11,7 +11,7 @@ const L2 = {
   note: '', exception: '', cancelReason: '', hr: { verifierName: '', verifiedOn: '', reference: '' }, effFrom: '', polNote: '',
   draft: null, rec: { userId: '', employeeNo: '', joiningDate: '', entitlementDays: '', openingBalance: '', openingAsOf: '', sourceRef: '' }, special: '', error: null, busy: false,
 };
-const L2_STATUS = { PENDING_ACCOUNTS: ['w', 'WAITING · ACCOUNTS'], PENDING_SPECIAL: ['w', 'WAITING · FIRST APPROVER'], PENDING_OWNER: ['w', 'WAITING · OWNER'], APPROVED: ['g', 'APPROVED'], REJECTED: ['r', 'REJECTED'], CANCELLED: ['', 'CANCELLED'] };
+const L2_STATUS = { PENDING_ACCOUNTS: ['w', 'WAITING · ACCOUNTS'], PENDING_SPECIAL: ['w', 'WAITING · OWNER'], PENDING_OWNER: ['w', 'WAITING · OWNER'], APPROVED: ['g', 'APPROVED'], REJECTED: ['r', 'REJECTED'], CANCELLED: ['', 'CANCELLED'] };
 function l2Pill(s){ const x = L2_STATUS[s] || ['', s]; return '<span class="rs-pill ' + x[0] + '">' + x[1] + '</span>'; }
 function l2Date(s){ return s ? rLabel(s) + ' ' + s.slice(0, 4) : '—'; }
 
@@ -37,7 +37,6 @@ async function l2Load(){
     if(v === 'setup'){
       if(!L2.policy) L2.policy = await api('GET', '/api/leave2/policy');
       if(!L2.records) L2.records = (await api('GET', '/api/leave2/records')).people;
-      if(L2.perms.finalApprove && !L2.specials) L2.specials = (await api('GET', '/api/roster/admin/permissions')).permissions.filter(p => p.perm === 'leave.first_approve_accountant');
     }
     L2.error = null;
   }catch(e){ L2.error = e.message; }
@@ -45,7 +44,7 @@ async function l2Load(){
 function l2NeedsLoad(){
   const v = L2.view;
   return ((v === 'mine' || v === 'apply') && !L2.me) || (v === 'approvals' && !L2.queue) || (v === 'team' && !L2.team)
-    || (v === 'setup' && (!L2.policy || !L2.records || (L2.perms.finalApprove && !L2.specials)));
+    || (v === 'setup' && (!L2.policy || !L2.records));
 }
 
 function renderLeave2Screen(force){
@@ -139,7 +138,7 @@ function l2DetailHtml(){
   const st = a.staffingNow || a.staffing || [];
   st.forEach(s => { h += '<div class="rs-banner ' + (s.ruleStatus === 'APPROVED' ? 'rs-bad' : 'rs-warn') + '">Staffing: ' + escapeHtml(s.message) + '</div>'; });
   h += '</div><div class="rs-card rs-tl"><b style="font-size:13px">Approval record</b><div>Submitted · ' + new Date(a.createdAt).toLocaleString() + '</div>';
-  a.approvals.forEach(x => { h += '<div>' + (x.decision === 'APPROVED' ? '✓' : '✗') + ' ' + ({ accounts: 'Accounts', special: 'First approver', owner: 'Owner' })[x.stage] + ' · ' + escapeHtml(x.actor.name) + ' · ' + new Date(x.at).toLocaleString() + (x.note ? ' · "' + escapeHtml(x.note) + '"' : '') + (x.staffingException ? '<br>⚠ Staffing exception: ' + escapeHtml(x.staffingException) : '') + '</div>'; });
+  a.approvals.forEach(x => { h += '<div>' + (x.decision === 'APPROVED' ? '✓' : '✗') + ' ' + ({ accounts: 'Accounts', special: 'Owner', owner: 'Owner' })[x.stage] + ' · ' + escapeHtml(x.actor.name) + ' · ' + new Date(x.at).toLocaleString() + (x.note ? ' · "' + escapeHtml(x.note) + '"' : '') + (x.staffingException ? '<br>⚠ Staffing exception: ' + escapeHtml(x.staffingException) : '') + '</div>'; });
   h += '</div>';
   if(a.myTurn){
     const short = st.some(s => s.ruleStatus === 'APPROVED');
@@ -199,13 +198,7 @@ function l2SetupHtml(){
       + '<label class="rs-note">as of <input id="l2RecA" type="date" class="rs-in" value="' + r.openingAsOf + '" oninput="L2.rec.openingAsOf=this.value"></label></div><div class="rs-row" style="margin-top:4px"><input id="l2RecS" class="rs-in" style="flex:1" placeholder="Source (contract / record reference)" value="' + escapeHtml(r.sourceRef) + '" oninput="L2.rec.sourceRef=this.value"><button class="rs-btn pri" onclick="App.l2SaveRec()">Send to Owner</button></div></div>';
   }
   h += '</div>';
-  // Special approver (decision I)
-  if(p.finalApprove){
-    const cur = L2.specials || [];
-    h += '<div class="rs-card"><b style="font-size:13px">First approver for the Accountant\'s own leave</b><div class="rs-note">One permission only: approve or reject step 1 of the Accountant\'s leave. Must not be in Accounts and not the Owner. Without one, the Accountant\'s requests stay pending.</div>'
-      + (cur.length ? cur.map(c => '<div class="rs-row" style="justify-content:space-between"><span>' + escapeHtml(c.userId) + '</span><button class="rs-btn bad" onclick="App.l2Special(\'' + escapeHtml(c.userId) + '\',false)">Revoke</button></div>').join('') : '<div class="rs-banner rs-warn">Not appointed.</div>')
-      + '<div class="rs-row"><select id="l2Sp" class="rs-in" onchange="L2.special=this.value"><option value="">Choose…</option>' + recs.filter(x => x.department !== 'Accounts').map(x => '<option value="' + escapeHtml(x.id) + '">' + escapeHtml(x.name + ' · ' + x.department) + '</option>').join('') + '</select><button class="rs-btn pri" onclick="App.l2Special(L2.special,true)">Appoint</button></div></div>';
-  }
+  // The Owner approves or rejects the Accountant's own leave directly (no special approver).
   return h;
 }
 
@@ -236,6 +229,4 @@ Object.assign(App, {
   async l2PolDecide(id, act){ try{ await api('POST', '/api/leave2/policy/' + id + '/' + act, { effectiveFrom: L2.effFrom, note: L2.polNote }); showToast(act === 'approve' ? 'Policy approved' : 'Policy rejected'); }catch(e){ showToast(e.message); } App.l2View('setup'); },
   async l2SaveRec(){ const r = L2.rec; try{ await api('POST', '/api/leave2/records', Object.assign({}, r, { entitlementDays: Number(r.entitlementDays), openingBalance: Number(r.openingBalance) })); showToast('Sent to the Owner'); }catch(e){ showToast(e.message); } App.l2View('setup'); },
   async l2RecDecide(id, ok){ try{ await api('POST', '/api/leave2/records/' + id + '/' + (ok ? 'approve' : 'reject'), { note: ok ? '' : (L2.recNote || '') }); showToast(ok ? 'Record approved' : 'Record returned'); }catch(e){ showToast(e.message); } App.l2View('setup'); },
-  async l2Special(userId, grant){ if(!userId){ showToast('Choose an employee.'); return; }
-    try{ await api('PUT', '/api/roster/admin/permissions', { userId, perm: 'leave.first_approve_accountant', grant }); showToast(grant ? 'Appointed' : 'Revoked'); }catch(e){ showToast(e.message); } App.l2View('setup'); },
 });
