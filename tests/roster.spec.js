@@ -374,6 +374,34 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     await pages.turkey.reload({ waitUntil: 'networkidle' }); await pages.turkey.waitForTimeout(800);
     await pages.turkey.click('[data-tab="shifts"]'); await pages.turkey.waitForTimeout(800);
     log('Rollback: legacy weekly Shifts screen is back', (await pages.turkey.textContent('#mainArea')).includes('Weekly Schedule'));
+
+    // ================================================== Admin Settings: Schedule & Leave on/off switch
+    const swM = await call('maha', 'POST', '/api/roster/admin/switch', { on: true });
+    log('Switch: Manager cannot use the Schedule & Leave switch (403)', !swM.ok && swM.status === 403);
+    const swA = await call('ahmad', 'POST', '/api/roster/admin/switch', { on: true });
+    log('Switch: Accounts cannot use the Schedule & Leave switch (403)', !swA.ok && swA.status === 403);
+    db.prepare(`DELETE FROM roster_permissions WHERE user_id='nasser' AND perm='roster.final_approve'`).run();
+    db.prepare(`DELETE FROM roster_settings WHERE key='leave_v2'`).run();
+    const nAud0 = db.prepare(`SELECT COUNT(*) n FROM audit_log WHERE action='roster.switch_on'`).get().n;
+    const pg = pages.nasser;
+    await pg.reload({ waitUntil: 'networkidle' }); await pg.waitForTimeout(800);
+    await pg.click('[data-tab="admin"]'); await pg.waitForTimeout(800);
+    log('Switch UI: Admin hub shows the "Schedule & Leave" card', (await pg.textContent('#mainArea')).includes('Schedule & Leave'));
+    await pg.click('.admin-hub-list >> text=Schedule & Leave'); await pg.waitForTimeout(1200);
+    log('Switch UI: status shows OFF with a "Switch on" button', (await pg.textContent('#slStatus')) === 'OFF' && await pg.isVisible('#slOn'));
+    await pg.click('#slOn'); await pg.waitForTimeout(1500);
+    log('Switch UI: one click turns it ON', (await pg.textContent('#slStatus')) === 'ON' && (await pg.textContent('#mainArea')).includes('Leave: ON'));
+    const stOn = await call('nasser', 'GET', '/api/roster/status');
+    log('Switch: Schedule and Leave are both on; Owner now holds final approval', stOn.data.enabled === true && stOn.data.leaveEnabled === true && stOn.data.perms.finalApprove === true);
+    const l2On = await call('saudi', 'GET', '/api/leave2/status');
+    log('Switch: employees now see the new Leave system', l2On.ok && l2On.data.enabled === true);
+    log('Switch: the action is in the audit log', db.prepare(`SELECT COUNT(*) n FROM audit_log WHERE action='roster.switch_on'`).get().n === nAud0 + 1);
+    log('Switch: existing roster data kept (re-import adds nothing twice)', db.prepare('SELECT COUNT(*) n FROM roster_history').get().n > 500);
+    await pg.click('[data-tab="shifts"]'); await pg.waitForTimeout(1500);
+    log('Switch UI: Shifts tab now opens the 3-month Schedule', (await pg.textContent('#mainArea')).includes('Schedule · 3 months'));
+    const swOff = await call('nasser', 'POST', '/api/roster/admin/switch', { on: false });
+    const l2Off = await call('saudi', 'GET', '/api/leave2/status');
+    log('Switch: Owner can switch both off again (rollback)', swOff.ok && swOff.data.enabled === false && l2Off.data.enabled === false);
   } catch (e) {
     log('Spec crashed', false, e.stack);
   } finally {
