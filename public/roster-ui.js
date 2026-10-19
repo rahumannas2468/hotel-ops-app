@@ -1,0 +1,445 @@
+'use strict';
+/* =========================================================
+   3-Month Staff Roster — Phase 1 UI (2026-10)
+   Takes over the SHIFTS tab ONLY when /api/roster/status says enabled.
+   Otherwise the legacy Shifts screen in app.js renders exactly as before.
+   Reuses app.js helpers: api, escapeHtml, showToast, State, App.
+   Every rule is enforced again on the server.
+========================================================= */
+const RosterState = {
+  status: null, tried: false, view: 'month', dept: 'ALL', monthStart: null, weekStart: null,
+  data: null, dataKey: null, me: null, changes: null, filter: 'OPEN', detail: null, note: '',
+  draft: { id: null, reason: '', items: [], pick: { userId: '', date: '', preset: 'E', start: '15:00', end: '23:00' }, checks: null },
+  error: null, busy: false,
+  // Phase 2
+  cov: null, rules: null, shiftTypes: null, override: '', hist: { userId: '', rows: null, staff: null },
+  staffForm: { rows: [{ dept: 'Reception', band: 'ANY', min: 1 }], note: '' },
+};
+const R_PRESETS = { M: ['07:00', '15:00'], E: ['15:00', '23:00'], N: ['23:00', '07:00'], D: ['07:00', '16:00'] };
+const R_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const R_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+(function injectRosterCss(){
+  const css = `
+.rs-chip{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:22px;padding:0 4px;border-radius:5px;font:600 10.5px/1 ui-monospace,Menlo,monospace;white-space:nowrap}
+.rs-M{background:#DCE9FF;color:#1B4C8F}.rs-E{background:#E7E1FA;color:#4A3A9C}.rs-N{background:#26304D;color:#E6EBFA}.rs-D{background:#DCF1E5;color:#1D6744}
+.rs-OFF{color:#6b7385;background:repeating-linear-gradient(135deg,#EEF0F4 0 4px,#E3E6EC 4px 8px);border:1px solid #d9dfea}
+.rs-LEAVE{background:#F4C46B;color:#4A2F00}.rs-none{color:#b5bccb}
+.rs-pend{outline:2px dashed #C77700;outline-offset:1px}
+.rs-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 -4px;padding:0 4px}
+table.rs-grid{border-collapse:collapse;font-size:11px}
+table.rs-grid th,table.rs-grid td{padding:3px 2px;text-align:center;border-bottom:1px solid #e6e9f0}
+table.rs-grid th{font-size:10px;color:#6b7385;font-weight:600}
+table.rs-grid th.we{color:#C9878F}
+table.rs-grid th.today{color:#002E6D;text-decoration:underline}
+table.rs-grid .nm{text-align:left;position:sticky;left:0;background:#fff;padding-right:8px;white-space:nowrap;font-size:12px;z-index:1}
+table.rs-grid tr.dep td{background:#f2f4f8;text-align:left;font:600 10px ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:#6b7385;padding:4px 6px}
+table.rs-week .rs-chip{flex-direction:column;height:auto;min-height:34px;min-width:72px;padding:3px 5px;line-height:1.3}
+.rs-note{font-size:12px;color:#5b6478;margin:6px 0}
+.rs-banner{border-radius:8px;padding:8px 10px;font-size:12.5px;margin:8px 0}
+.rs-warn{background:#FCEBD0;color:#8a5200}.rs-info{background:#eef1f7;color:#14213d}.rs-ok{background:#DDF2E7;color:#1E7F52}.rs-bad{background:#FBE0DE;color:#B8322B}
+.rs-card{background:#fff;border:1px solid #e1e5ee;border-radius:10px;padding:10px 12px;margin:8px 0}
+.rs-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.rs-pill{font:700 10.5px ui-monospace,monospace;padding:2px 7px;border-radius:999px;background:#eef1f7;color:#5b6478}
+.rs-pill.w{background:#FCEBD0;color:#8a5200}.rs-pill.g{background:#DDF2E7;color:#1E7F52}.rs-pill.r{background:#FBE0DE;color:#B8322B}
+.rs-in{border:1px solid #d9dfea;border-radius:8px;padding:7px 9px;font-size:13px;background:#fff;min-height:34px}
+.rs-btn{border:1px solid #d9dfea;background:#fff;border-radius:8px;padding:7px 12px;font-weight:600;font-size:12.5px;cursor:pointer}
+.rs-btn.pri{background:#002E6D;border-color:#002E6D;color:#fff}.rs-btn.ok{background:#1E7F52;border-color:#1E7F52;color:#fff}.rs-btn.bad{color:#B8322B;border-color:#B8322B}
+.rs-btn[disabled]{opacity:.45;cursor:not-allowed}
+.rs-diff{display:grid;grid-template-columns:1fr auto auto auto;gap:6px;align-items:center;font-size:12.5px;border:1px solid #e1e5ee;border-radius:8px;padding:6px 8px;margin:4px 0}
+.rs-tl div{font-size:12.5px;padding:3px 0}
+.rs-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:8px 0}
+.rs-kpi{border:1px solid #e1e5ee;border-radius:10px;padding:8px 10px;background:#fff}
+.rs-kpi b{display:block;font-size:22px;font-variant-numeric:tabular-nums}.rs-kpi span{font-size:11px;color:#5b6478}
+.rs-cal{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.rs-cal div{aspect-ratio:1;border-radius:3px;font:9.5px ui-monospace,monospace;display:flex;align-items:center;justify-content:center}
+.rs-cal .h{aspect-ratio:auto;color:#8a92a6;font-size:9px}
+.c-ok{background:#DDF2E7;color:#1E7F52}.c-tight{background:#FCEBD0;color:#8a5200}.c-short{background:#FBE0DE;color:#B8322B;font-weight:700}
+.c-warn{background:#fff;color:#8a5200;box-shadow:inset 0 0 0 1.5px #E3A64A}.c-none{background:#eef1f7;color:#5b6478}.c-unknown{background:transparent;color:#c3c9d6}
+.c-pend{text-decoration:underline dotted}`;
+  const el = document.createElement('style'); el.textContent = css; document.head.appendChild(el);
+})();
+
+function rIso(d){ return d.toISOString().slice(0, 10); }
+function rAdd(s, n){ return rIso(new Date(Date.parse(s + 'T00:00:00Z') + n * 86400000)); }
+function rDow(s){ return new Date(s + 'T00:00:00Z').getUTCDay(); }
+function rLabel(s){ const d = new Date(s + 'T00:00:00Z'); return R_DAYS[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + R_MON[d.getUTCMonth()]; }
+function rCode(c){
+  if(!c) return 'none';
+  if(c.kind !== 'SHIFT') return c.kind;
+  const p = Object.keys(R_PRESETS).find(k => R_PRESETS[k][0] === c.start && R_PRESETS[k][1] === c.end);
+  return p || (Number(c.start.slice(0, 2)) >= 20 || Number(c.start.slice(0, 2)) < 4 ? 'N' : Number(c.start.slice(0, 2)) >= 12 ? 'E' : 'M');
+}
+function rChip(c, { times = false, pend = null } = {}){
+  const k = rCode(c);
+  const cls = 'rs-chip rs-' + k + (pend ? ' rs-pend' : '');
+  const title = pend ? ' title="' + escapeHtml('Pending ' + pend.ref + ': → ' + (pend.kind === 'SHIFT' ? pend.start + '–' + pend.end : pend.kind)) + '"' : '';
+  if(!c) return '<span class="' + cls + '">·</span>';
+  if(c.kind === 'LEAVE') return '<span class="' + cls + '"' + title + '>' + escapeHtml(c.label || 'Leave') + '</span>';
+  if(c.kind === 'OFF') return '<span class="' + cls + '"' + title + '>OFF</span>';
+  const lab = k + (k === 'N' ? '☾' : '');
+  if(!times) return '<span class="' + cls + '"' + title + '>' + lab + '</span>';
+  return '<span class="' + cls + '"' + title + '><span>' + lab + '</span><span style="font-weight:400">' + c.start + '→' + c.end + (c.overnight ? ' +1' : '') + '</span></span>';
+}
+function rStatusPill(s){
+  const m = { DRAFT: '', PENDING_ACCOUNTS: 'w', PENDING_OWNER: 'w', APPROVED: 'g', REJECTED: 'r', STALE: 'r', WITHDRAWN: '' };
+  return '<span class="rs-pill ' + (m[s] || '') + '">' + escapeHtml(s.replace('_', ' ')) + '</span>';
+}
+
+// Called first thing in app.js renderShiftsScreen().
+function rosterTakesOver(){
+  if(!RosterState.tried){
+    RosterState.tried = true;
+    api('GET', '/api/roster/status').then(s => { RosterState.status = s; if(s.perms && s.perms.privileged) RosterState.view = 'dashboard'; if(s.enabled && State.activeTab === 'shifts') renderShiftsScreen(); }).catch(() => {});
+  }
+  return !!(RosterState.status && RosterState.status.enabled);
+}
+
+async function rLoad(force){
+  const st = RosterState.status; const v = RosterState.view;
+  if(!RosterState.monthStart){ const t = st.today; RosterState.monthStart = t.slice(0, 8) + '01'; RosterState.weekStart = rAdd(t, -rDow(t)); }
+  try{
+    if(v === 'month' || v === 'week'){
+      let from, to;
+      if(v === 'month'){ from = RosterState.monthStart < st.today ? st.today : RosterState.monthStart; const d = new Date(from + 'T00:00:00Z'); to = rIso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0))); }
+      else { from = RosterState.weekStart; to = rAdd(from, 6); }
+      const key = v + (v === 'month' ? RosterState.monthStart : RosterState.weekStart) + RosterState.dept;
+      if(force || RosterState.dataKey !== key){ RosterState.data = await api('GET', '/api/roster?from=' + from + '&to=' + to + '&dept=' + encodeURIComponent(RosterState.dept)); RosterState.dataKey = key; }
+    } else if(v === 'me'){
+      if(force || !RosterState.me) RosterState.me = await api('GET', '/api/roster/me?from=' + st.today + '&to=' + rAdd(st.today, 41));
+    } else if(v === 'proposals'){
+      if(force || !RosterState.changes){ const r = await api('GET', '/api/roster/changes'); RosterState.changes = r.changes; }
+    } else if(v === 'dashboard'){
+      if(force || !RosterState.cov) RosterState.cov = await api('GET', '/api/roster/coverage?from=' + st.today + '&to=' + st.horizonEnd);
+    } else if(v === 'staffing'){
+      if(force || !RosterState.rules){ RosterState.rules = (await api('GET', '/api/roster/staffing')).rules; RosterState.shiftTypes = (await api('GET', '/api/roster/shift-types')).shiftTypes; }
+    } else if(v === 'history'){
+      const hs = RosterState.hist;
+      if(!hs.staff) hs.staff = (await api('GET', '/api/roster?from=' + st.today + '&to=' + st.today)).staff;
+      if(hs.userId && !hs.rows) hs.rows = (await api('GET', '/api/roster/history?userId=' + encodeURIComponent(hs.userId))).history;
+    } else if(v === 'new'){
+      if(!RosterState.shiftTypes) RosterState.shiftTypes = (await api('GET', '/api/roster/shift-types')).shiftTypes;
+      if(!RosterState.data || RosterState.dataKey !== 'staff'){ RosterState.data = await api('GET', '/api/roster?from=' + st.today + '&to=' + st.today); RosterState.dataKey = 'staff'; }
+    }
+    RosterState.error = null;
+  }catch(e){ RosterState.error = e.message; }
+}
+
+function renderRosterScreen(force){
+  const main = document.getElementById('mainArea');
+  const ae = document.activeElement;
+  // Don't wipe a form the user is typing in when the app's periodic refresh re-renders.
+  if(!force && ae && main.contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName) && ['new', 'detail', 'staffing'].includes(RosterState.view)) return;
+  const st = RosterState.status, p = st.perms;
+  let h = '<div class="section-title" style="margin-top:4px;">Schedule · 3 months</div>';
+  h += '<div class="filter-scroll">';
+  const tabs = [['month', 'Month'], ['week', 'Week'], ['me', 'My schedule']];
+  if(p.privileged){ tabs.unshift(['dashboard', 'Dashboard']); tabs.push(['proposals', 'Proposals'], ['staffing', 'Staffing'], ['history', 'History']); }
+  tabs.forEach(([k, l]) => { h += '<button class="filter-chip' + (RosterState.view === k ? ' active' : '') + '" onclick="App.rView(\'' + k + '\')">' + l + '</button>'; });
+  if(p.propose) h += '<button class="filter-chip" style="border-color:#002E6D;color:#002E6D" onclick="App.rNew()">+ Propose change</button>';
+  h += '</div>';
+  if(RosterState.error) h += '<div class="rs-banner rs-bad">' + escapeHtml(RosterState.error) + '</div>';
+  const v = RosterState.view;
+  if(v === 'month') h += rMonthHtml();
+  else if(v === 'week') h += rWeekHtml();
+  else if(v === 'me') h += rMeHtml();
+  else if(v === 'proposals') h += rProposalsHtml();
+  else if(v === 'detail') h += rDetailHtml();
+  else if(v === 'new') h += rDraftHtml();
+  else if(v === 'dashboard') h += rDashHtml();
+  else if(v === 'staffing') h += rStaffingHtml();
+  else if(v === 'history') h += rHistoryHtml();
+  main.innerHTML = h;
+  if(!RosterState.busy && rNeedsLoad()){ RosterState.busy = true; rLoad().finally(() => { RosterState.busy = false; if(State.activeTab === 'shifts') renderRosterScreen(true); }); }
+}
+function rNeedsLoad(){
+  const v = RosterState.view;
+  if(v === 'month' || v === 'week'){ return !RosterState.data || !RosterState.monthStart || RosterState.dataKey !== (v + (v === 'month' ? RosterState.monthStart : RosterState.weekStart) + RosterState.dept); }
+  if(v === 'me') return !RosterState.me;
+  if(v === 'proposals') return !RosterState.changes;
+  if(v === 'new') return !RosterState.data || RosterState.dataKey !== 'staff' || !RosterState.shiftTypes;
+  if(v === 'dashboard') return !RosterState.cov;
+  if(v === 'staffing') return !RosterState.rules;
+  if(v === 'history') return !RosterState.hist.staff || (RosterState.hist.userId && !RosterState.hist.rows);
+  return false;
+}
+
+function rDeptChips(){
+  const p = RosterState.status.perms;
+  if(!p.privileged) return '<div class="rs-note">Your department · read only 🔒</div>';
+  let h = '<div class="filter-scroll">';
+  ['ALL'].concat(RosterState.status.depts).forEach(d => { h += '<button class="filter-chip' + (RosterState.dept === d ? ' active' : '') + '" onclick="App.rDept(\'' + escapeHtml(d) + '\')">' + (d === 'ALL' ? 'All' : escapeHtml(d)) + '</button>'; });
+  return h + '</div>';
+}
+function rGrid(days, { times = false } = {}){
+  const d = RosterState.data; if(!d) return '<div class="rs-note">Loading…</div>';
+  const pend = d.pending || {};
+  let h = '<div class="rs-scroll"><table class="rs-grid' + (times ? ' rs-week' : '') + '"><thead><tr><th class="nm"></th>';
+  days.forEach(s => { const w = rDow(s); h += '<th class="' + (w === 5 || w === 6 ? 'we' : '') + (s === d.today ? ' today' : '') + '">' + R_DAYS[w].slice(0, times ? 3 : 1) + '<br>' + Number(s.slice(8)) + '</th>'; });
+  h += '</tr></thead><tbody>';
+  let dep = null;
+  d.staff.forEach(s => {
+    if(s.department !== dep){ dep = s.department; h += '<tr class="dep"><td colspan="' + (days.length + 1) + '">' + escapeHtml(dep) + '</td></tr>'; }
+    h += '<tr><td class="nm">' + escapeHtml(s.name) + '</td>';
+    days.forEach(day => { const c = (d.cells[s.id] || {})[day]; const pp = (pend[s.id] || {})[day]; h += '<td>' + rChip(c, { times, pend: pp }) + '</td>'; });
+    h += '</tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+function rMonthHtml(){
+  const ms = RosterState.monthStart; if(!ms) return '<div class="rs-note">Loading…</div>';
+  const d = new Date(ms + 'T00:00:00Z'); const n = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  const today = RosterState.status.today;
+  // The roster starts today: past days of the current month are not shown.
+  const days = []; for(let i = 0; i < n; i++){ const x = rAdd(ms, i); if(x >= today) days.push(x); }
+  let h = '<div class="rs-row" style="justify-content:space-between;margin:6px 0"><button class="rs-btn" ' + (ms <= today ? 'disabled' : '') + ' onclick="App.rMonth(-1)">‹</button><b>' + R_MON[d.getUTCMonth()] + ' ' + d.getUTCFullYear() + (ms < today ? ' · from today' : '') + '</b><button class="rs-btn" ' + (rAdd(ms, n) > RosterState.status.horizonEnd ? 'disabled' : '') + ' onclick="App.rMonth(1)">›</button></div>';
+  if(!days.length) return h + '<div class="rs-note">This month is in the past.</div>';
+  h += rDeptChips() + rGrid(days);
+  h += '<div class="rs-note">M 07–15 · E 15–23 · N☾ 23–07 (+1) · D 07–16 · OFF weekly off · "·" outside the 3-month window' + (RosterState.status.perms.privileged ? ' · dashed = change pending (current value shown)' : '') + '</div>';
+  return h;
+}
+function rWeekHtml(){
+  const ws = RosterState.weekStart; if(!ws) return '<div class="rs-note">Loading…</div>';
+  const days = []; for(let i = 0; i < 7; i++) days.push(rAdd(ws, i));
+  let h = '<div class="rs-row" style="justify-content:space-between;margin:6px 0"><button class="rs-btn" onclick="App.rWeek(-1)">‹</button><b>' + rLabel(ws) + ' – ' + rLabel(days[6]) + '</b><button class="rs-btn" onclick="App.rWeek(1)">›</button></div>';
+  return h + rDeptChips() + rGrid(days, { times: true });
+}
+function rMeHtml(){
+  const m = RosterState.me; if(!m) return '<div class="rs-note">Loading…</div>';
+  let h = '<div class="rs-banner rs-info">🔒 Read only. Only management can change schedules, and every change needs Accounts and Owner approval.</div>';
+  m.days.forEach(x => {
+    h += '<div class="rs-card rs-row" style="justify-content:space-between;margin:5px 0;' + (x.date === m.today ? 'border-color:#345CA5' : '') + '"><span>' + rLabel(x.date) + (x.date === m.today ? ' · <b>today</b>' : '') + '</span>'
+      + (x.kind === 'SHIFT' ? '<span style="font-family:ui-monospace,monospace">' + x.start + '–' + x.end + (x.overnight ? ' (+1)' : '') + ' ' + rChip(x) + '</span>' : rChip(x)) + '</div>';
+  });
+  if(!m.days.length) h += '<div class="rs-note">No roster days yet.</div>';
+  return h;
+}
+function rProposalsHtml(){
+  const list = RosterState.changes; if(!list) return '<div class="rs-note">Loading…</div>';
+  const f = RosterState.filter;
+  let h = '<div class="filter-scroll">';
+  [['OPEN', 'Open'], ['MINE', 'Needs me'], ['DONE', 'Closed']].forEach(([k, l]) => { h += '<button class="filter-chip' + (f === k ? ' active' : '') + '" onclick="App.rFilter(\'' + k + '\')">' + l + '</button>'; });
+  h += '</div>';
+  const rows = list.filter(c => f === 'MINE' ? c.myTurn : f === 'OPEN' ? ['DRAFT', 'PENDING_ACCOUNTS', 'PENDING_OWNER'].includes(c.status) : !['DRAFT', 'PENDING_ACCOUNTS', 'PENDING_OWNER'].includes(c.status));
+  if(!rows.length) h += '<div class="rs-note">Nothing here.</div>';
+  rows.forEach(c => {
+    h += '<div class="rs-card" style="cursor:pointer" onclick="App.rOpen(' + c.id + ')"><div class="rs-row" style="justify-content:space-between"><b>' + escapeHtml(c.ref) + ' · rev ' + c.revision + '</b>' + (c.urgent && ['PENDING_ACCOUNTS', 'PENDING_OWNER'].includes(c.status) ? '<span class="rs-pill r">URGENT</span> ' : '') + (c.myTurn ? '<span class="rs-pill w">YOUR TURN</span>' : rStatusPill(c.status)) + '</div>'
+      + '<div style="font-size:12.5px">' + escapeHtml(c.reason) + '</div><div class="rs-note">' + c.itemCount + ' day(s) · by ' + escapeHtml(c.proposer.name) + '</div></div>';
+  });
+  return h;
+}
+function rFmt(o){ return o.kind === 'SHIFT' ? o.start + '–' + o.end : (o.kind || '—'); }
+function rDetailHtml(){
+  const c = RosterState.detail; if(!c) return '<div class="rs-note">Loading…</div>';
+  const p = RosterState.status.perms, me = State.me.id;
+  let h = '<div class="rs-row" style="justify-content:space-between"><button class="rs-btn" onclick="App.rView(\'proposals\')">‹ Proposals</button>' + rStatusPill(c.status) + '</div>';
+  h += '<div class="rs-card"><b>' + escapeHtml(c.ref) + ' · revision ' + c.revision + '</b><div style="font-size:13px;margin-top:4px">' + escapeHtml(c.reason) + '</div><div class="rs-note">Proposed by ' + escapeHtml(c.proposer.name) + '</div>';
+  if(c.staleReason) h += '<div class="rs-banner rs-bad">' + escapeHtml(c.staleReason) + '</div>';
+  c.items.forEach(i => { h += '<div class="rs-diff"><span>' + escapeHtml(i.name) + ' · ' + rLabel(i.date) + '</span><span class="rs-chip rs-' + rCode(i.old.kind ? i.old : null) + '">' + rFmt(i.old) + '</span><span>→</span><span class="rs-chip rs-' + rCode(i.new) + '">' + rFmt(i.new) + '</span></div>'; });
+  if(c.checks){
+    h += '<div style="margin-top:6px">';
+    c.checks.errors.forEach(e => { h += '<div class="rs-banner rs-bad">✗ ' + escapeHtml(e.message) + '</div>'; });
+    c.checks.warnings.forEach(e => { h += '<div class="rs-banner rs-warn">! ' + escapeHtml(e.message) + '</div>'; });
+    if(!c.checks.errors.length && !c.checks.warnings.length) h += '<div class="rs-banner rs-ok">✓ All checks pass against the live roster.</div>';
+    h += '</div>';
+  }
+  h += '</div>';
+  h += '<div class="rs-card rs-tl"><b style="font-size:13px">Approval record</b>';
+  if(c.submittedAt) h += '<div>Submitted · ' + new Date(c.submittedAt).toLocaleString() + '</div>';
+  c.approvals.forEach(a => { h += '<div>' + (a.decision === 'APPROVED' ? '✓' : '✗') + ' ' + (a.stage === 'accounts' ? 'Accounts' : 'Owner') + ' · ' + escapeHtml(a.actor.name) + ' · rev ' + a.revision + ' · ' + new Date(a.at).toLocaleString() + (a.note ? ' · "' + escapeHtml(a.note) + '"' : '') + '</div>'; });
+  (c.overrides || []).forEach(o => { h += '<div style="color:#B8322B">⚠ Staffing override · ' + escapeHtml(o.actor.name) + ' · rev ' + o.revision + ' · "' + escapeHtml(o.reason) + '"</div>'; });
+  if(!c.approvals.length) h += '<div class="rs-note">No decisions yet.</div>';
+  h += '</div>';
+  const mine = c.proposer.id === me;
+  const myTurn = !mine && (c.status === 'PENDING_ACCOUNTS' && p.accounts || c.status === 'PENDING_OWNER' && p.finalApprove);
+  if(myTurn){
+    h += '<div class="rs-card"><div class="rs-note">' + (c.status === 'PENDING_ACCOUNTS' ? 'Step 1 of 2 · approving sends it to the Owner. The roster does not change yet.' : 'Step 2 of 2 · approving activates the change immediately.') + '</div>'
+      + '<textarea id="rsNote" class="rs-in" style="width:100%" rows="2" placeholder="Note (required to reject)" oninput="RosterState.note=this.value">' + escapeHtml(RosterState.note) + '</textarea>'
+      + (c.checks && c.checks.needsOverride ? (c.status === 'PENDING_OWNER'
+          ? '<div class="rs-banner rs-bad" style="margin-top:8px">Staffing falls below an approved minimum. You may approve only with a staffing override and a reason (recorded in the audit log).</div><textarea id="rsOverride" class="rs-in" style="width:100%" rows="2" placeholder="Override reason (required)" oninput="RosterState.override=this.value">' + escapeHtml(RosterState.override) + '</textarea>'
+          : '<div class="rs-banner rs-warn" style="margin-top:8px">Staffing falls below an approved minimum. If you approve, the Owner must record a staffing override.</div>') : '')
+      + '<div class="rs-row" style="margin-top:8px"><button class="rs-btn ok" ' + (c.checks && c.checks.errors.length && !c.checks.needsOverride ? 'disabled' : '') + ' onclick="App.rDecide(\'approve\')">' + (c.status === 'PENDING_ACCOUNTS' ? 'Approve · send to Owner' : (c.checks && c.checks.needsOverride ? 'Approve with staffing override' : 'Approve & activate')) + '</button><button class="rs-btn bad" onclick="App.rDecide(\'reject\')">Reject</button></div></div>';
+  } else if(['PENDING_ACCOUNTS', 'PENDING_OWNER'].includes(c.status) && (p.accounts || p.finalApprove) && mine){
+    h += '<div class="rs-banner rs-info">You proposed this change, so you cannot approve it.</div>';
+  }
+  if(mine && ['DRAFT', 'PENDING_ACCOUNTS', 'PENDING_OWNER', 'REJECTED', 'STALE'].includes(c.status)){
+    h += '<div class="rs-row" style="margin:8px 0">';
+    if(c.status === 'DRAFT') h += '<button class="rs-btn pri" ' + (c.checks && c.checks.errors.length && !c.checks.needsOverride ? 'disabled' : '') + ' onclick="App.rSubmit()">Submit for approval →</button>';
+    h += '<button class="rs-btn" onclick="App.rEdit()">' + (['REJECTED', 'STALE'].includes(c.status) ? 'Revise as new revision' : 'Edit (resets approvals)') + '</button>';
+    if(['DRAFT', 'PENDING_ACCOUNTS', 'PENDING_OWNER'].includes(c.status)) h += '<button class="rs-btn bad" onclick="App.rWithdraw()">Withdraw</button>';
+    h += '</div>';
+  }
+  return h;
+}
+function rDraftHtml(){
+  const dr = RosterState.draft, d = RosterState.data, st = RosterState.status;
+  if(!d) return '<div class="rs-note">Loading…</div>';
+  let h = '<div class="rs-banner rs-warn">The approved schedule does not change until Accounts <b>and</b> the Owner approve. Staff keep seeing the current schedule.</div>';
+  h += '<div class="rs-card"><b style="font-size:13px">' + (dr.id ? 'Edit proposal (a new revision)' : 'New schedule change') + '</b>';
+  h += '<div class="rs-row" style="margin-top:8px"><select id="rsUser" class="rs-in" onchange="App.rPickUser(this.value)"><option value="">Employee…</option>'
+    + d.staff.map(s => '<option value="' + escapeHtml(s.id) + '"' + (dr.pick.userId === s.id ? ' selected' : '') + '>' + escapeHtml(s.name + ' · ' + s.department) + '</option>').join('') + '</select>'
+    + '<input id="rsDate" type="date" class="rs-in" min="' + st.today + '" max="' + st.horizonEnd + '" value="' + escapeHtml(dr.pick.date) + '" onchange="RosterState.draft.pick.date=this.value"></div>';
+  const selStaff = d.staff.find(x => x.id === dr.pick.userId);
+  const types = (RosterState.shiftTypes || []).filter(t => selStaff && t.dept === selStaff.department);
+  const opts = types.length ? types.map(t => ['T' + t.id, t.label]) : [['M', 'Morning 07–15'], ['E', 'Evening 15–23'], ['N', 'Night 23–07'], ['D', 'Day 07–16']];
+  h += '<div class="rs-row" style="margin-top:8px"><select id="rsPreset" class="rs-in" onchange="App.rPreset(this.value)">'
+    + opts.concat([['C', 'Custom time'], ['OFF', 'OFF (weekly off)']]).map(([k, l]) => '<option value="' + k + '"' + (dr.pick.preset === k ? ' selected' : '') + '>' + escapeHtml(l) + '</option>').join('') + '</select>';
+  if(dr.pick.preset !== 'OFF') h += '<input id="rsStart" type="time" class="rs-in" value="' + dr.pick.start + '" onchange="RosterState.draft.pick.start=this.value;RosterState.draft.pick.preset=\'C\'"><input id="rsEnd" type="time" class="rs-in" value="' + dr.pick.end + '" onchange="RosterState.draft.pick.end=this.value;RosterState.draft.pick.preset=\'C\'">';
+  h += '<button class="rs-btn" onclick="App.rAddItem()">+ Add day</button></div>';
+  h += '<div style="margin-top:8px">';
+  if(!dr.items.length) h += '<div class="rs-note">No days added yet.</div>';
+  dr.items.forEach((it, idx) => { const s = d.staff.find(x => x.id === it.userId);
+    h += '<div class="rs-diff"><span>' + escapeHtml((s ? s.name : it.userId)) + ' · ' + rLabel(it.date) + '</span><span></span><span class="rs-chip rs-' + rCode(it.kind === 'SHIFT' ? it : { kind: it.kind }) + '">' + rFmt(it) + '</span><button class="rs-btn" style="padding:2px 8px" onclick="App.rRemoveItem(' + idx + ')">✕</button></div>'; });
+  h += '</div>';
+  h += '<textarea id="rsReason" class="rs-in" style="width:100%;margin-top:8px" rows="2" maxlength="500" placeholder="Reason (required)" oninput="RosterState.draft.reason=this.value">' + escapeHtml(dr.reason) + '</textarea>';
+  h += '<label class="rs-note" style="display:flex;gap:6px;align-items:center"><input id="rsUrgent" type="checkbox" ' + (dr.urgent ? 'checked' : '') + ' onchange="RosterState.draft.urgent=this.checked"> Urgent (e.g. sick cover tonight): shown first to Accounts and Owner, reminder after 2h. Still needs both approvals.</label>';
+  if(dr.checks){
+    dr.checks.errors.forEach(e => { h += '<div class="rs-banner rs-bad">✗ ' + escapeHtml((e.date ? e.date + ': ' : '') + e.message) + '</div>'; });
+    dr.checks.warnings.forEach(e => { h += '<div class="rs-banner rs-warn">! ' + escapeHtml((e.date ? e.date + ': ' : '') + e.message) + '</div>'; });
+    if(!dr.checks.errors.length && !dr.checks.warnings.length) h += '<div class="rs-banner rs-ok">✓ Checks pass.</div>';
+  }
+  h += '<div class="rs-row" style="margin-top:8px"><button class="rs-btn" onclick="App.rCheck()">Check</button><button class="rs-btn pri" onclick="App.rSaveDraft()">Save draft</button><button class="rs-btn" onclick="App.rView(\'proposals\')">Cancel</button></div>';
+  h += '<div class="rs-note">After saving, open the draft and press Submit. Next: Accounts, then the Owner.</div></div>';
+  return h;
+}
+
+Object.assign(App, {
+  rView(v){ RosterState.view = v; if(v === 'proposals') RosterState.changes = null; if(v === 'me') RosterState.me = null; if(v === 'dashboard') RosterState.cov = null; if(v === 'staffing') RosterState.rules = null; renderRosterScreen(true); },
+  rDept(d){ RosterState.dept = d; renderRosterScreen(true); },
+  rMonth(n){ const d = new Date(RosterState.monthStart + 'T00:00:00Z'); RosterState.monthStart = rIso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1))); renderRosterScreen(true); },
+  rWeek(n){ RosterState.weekStart = rAdd(RosterState.weekStart, 7 * n); renderRosterScreen(true); },
+  rFilter(f){ RosterState.filter = f; renderRosterScreen(true); },
+  async rOpen(id){ RosterState.view = 'detail'; RosterState.detail = null; RosterState.note = ''; renderRosterScreen(true);
+    try{ RosterState.detail = (await api('GET', '/api/roster/changes/' + id)).change; }catch(e){ RosterState.error = e.message; } renderRosterScreen(true); },
+  rNew(){ RosterState.draft = { id: null, reason: '', items: [], pick: { userId: '', date: RosterState.status.today, preset: 'E', start: '15:00', end: '23:00' }, checks: null }; RosterState.view = 'new'; renderRosterScreen(true); },
+  rPreset(k){ const p = RosterState.draft.pick; p.preset = k; const t = k[0] === 'T' && (RosterState.shiftTypes || []).find(x => 'T' + x.id === k);
+    if(t){ p.start = t.start; p.end = t.end; } else if(R_PRESETS[k]){ p.start = R_PRESETS[k][0]; p.end = R_PRESETS[k][1]; } renderRosterScreen(true); },
+  rAddItem(){ const p = RosterState.draft.pick;
+    if(!p.userId || !p.date){ showToast('Choose an employee and a date.'); return; }
+    const it = p.preset === 'OFF' ? { userId: p.userId, date: p.date, kind: 'OFF' } : { userId: p.userId, date: p.date, kind: 'SHIFT', start: p.start, end: p.end };
+    RosterState.draft.items = RosterState.draft.items.filter(x => !(x.userId === it.userId && x.date === it.date)).concat([it]);
+    RosterState.draft.checks = null; renderRosterScreen(true); },
+  rRemoveItem(i){ RosterState.draft.items.splice(i, 1); RosterState.draft.checks = null; renderRosterScreen(true); },
+  async rCheck(){ try{ RosterState.draft.checks = await api('POST', '/api/roster/validate', { items: RosterState.draft.items, changeId: RosterState.draft.id }); }catch(e){ showToast(e.message); } renderRosterScreen(true); },
+  async rSaveDraft(){ const dr = RosterState.draft;
+    try{
+      const r = dr.id ? await api('PUT', '/api/roster/changes/' + dr.id, { reason: dr.reason, items: dr.items, urgent: !!dr.urgent }) : await api('POST', '/api/roster/changes', { reason: dr.reason, items: dr.items, urgent: !!dr.urgent });
+      showToast('Draft saved'); await App.rOpen(r.change.id);
+    }catch(e){ showToast(e.message); } },
+  rEdit(){ const c = RosterState.detail;
+    RosterState.draft = { id: c.id, urgent: c.urgent, reason: c.reason, items: c.items.map(i => ({ userId: i.userId, date: i.date, kind: i.new.kind, start: i.new.start, end: i.new.end })), pick: { userId: '', date: RosterState.status.today, preset: 'E', start: '15:00', end: '23:00' }, checks: null };
+    RosterState.view = 'new'; RosterState.data = null; renderRosterScreen(true); },
+  async rSubmit(){ try{ await api('POST', '/api/roster/changes/' + RosterState.detail.id + '/submit'); showToast('Submitted to Accounts'); }catch(e){ showToast(e.message); } await App.rOpen(RosterState.detail.id); },
+  async rWithdraw(){ try{ await api('POST', '/api/roster/changes/' + RosterState.detail.id + '/withdraw'); showToast('Withdrawn'); }catch(e){ showToast(e.message); } await App.rOpen(RosterState.detail.id); },
+  async rDecide(act){ const c = RosterState.detail;
+    const body = { revision: c.revision, note: RosterState.note };
+    if(act === 'approve' && c.status === 'PENDING_OWNER' && c.checks && c.checks.needsOverride){
+      if(!RosterState.override.trim()){ showToast('Write the override reason first.'); return; }
+      body.override = true; body.overrideReason = RosterState.override;
+    }
+    try{ await api('POST', '/api/roster/changes/' + c.id + '/' + act, body); RosterState.override = ''; RosterState.cov = null;
+      showToast(act === 'approve' ? (c.status === 'PENDING_OWNER' ? 'Approved · roster updated' : 'Approved · sent to Owner') : 'Rejected');
+      RosterState.data = null; RosterState.dataKey = null;
+    }catch(e){ showToast(e.message); }
+    await App.rOpen(c.id); },
+});
+
+/* ---------- Phase 2 screens ---------- */
+function rDashHtml(){
+  const c = RosterState.cov; if(!c) return '<div class="rs-note">Loading…</div>';
+  const k = c.kpis;
+  let h = '<div class="rs-kpis">'
+    + '<div class="rs-kpi"><b>' + (k.pendingAccounts + k.pendingOwner) + '</b><span>Proposals pending<br>' + k.pendingAccounts + ' Accounts · ' + k.pendingOwner + ' Owner</span></div>'
+    + '<div class="rs-kpi" style="border-color:#E3A64A"><b>' + k.myTurn + '</b><span>Waiting for you</span></div>'
+    + '<div class="rs-kpi"><b style="color:#B8322B">' + k.shortDays + '</b><span>Days below an approved minimum</span></div>'
+    + '<div class="rs-kpi"><b style="color:#8a5200">' + k.warnDays + '</b><span>Days below a proposed minimum (warning)</span></div>'
+    + '<div class="rs-kpi"><b>' + k.onLeaveToday + '</b><span>On leave today</span></div></div>';
+  if(!k.rulesApproved) h += '<div class="rs-banner rs-info">No minimum staffing is approved yet, so nothing is blocked. ' + (k.rulesProposed ? k.rulesProposed + ' proposed rule(s) give warnings only.' : 'The Manager can propose minimums under Staffing.') + '</div>';
+  h += '<div class="rs-note">Green: above minimum · Amber: exactly at minimum · Red: below an approved minimum · Outlined: below a proposed minimum (warning only) · Grey: no rule · dotted underline: change pending</div>';
+  for(const dept of Object.keys(c.depts)){
+    const days = c.depts[dept];
+    h += '<div class="rs-card"><b style="font-size:13px">' + escapeHtml(dept) + '</b><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:6px">';
+    const months = {};
+    Object.keys(days).forEach(d => { (months[d.slice(0, 7)] = months[d.slice(0, 7)] || []).push(d); });
+    Object.keys(months).forEach(m => {
+      const first = m + '-01'; const y = Number(m.slice(0, 4)), mo = Number(m.slice(5)) - 1;
+      const n = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+      h += '<div><div class="rs-note" style="margin:0 0 3px">' + R_MON[mo] + ' ' + y + '</div><div class="rs-cal">' + ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => '<div class="h">' + x + '</div>').join('');
+      for(let i = 0; i < rDow(first); i++) h += '<div></div>';
+      for(let dd = 1; dd <= n; dd++){
+        const ds = m + '-' + String(dd).padStart(2, '0'); const x = days[ds];
+        const st = x ? x.status : 'unknown';
+        const tip = x ? dept + ' ' + ds + ': on duty ' + x.counts.ANY + (x.checks.length ? ' · ' + x.checks.map(ch => ch.band + ' ' + ch.n + '/' + ch.min + (ch.ruleStatus === 'PROPOSED' ? ' (proposed)' : '')).join(', ') : '') + (x.onLeave ? ' · on leave ' + x.onLeave : '') : 'outside the roster window';
+        h += '<div class="c-' + st + (x && x.pending ? ' c-pend' : '') + '" title="' + escapeHtml(tip) + '">' + dd + '</div>';
+      }
+      h += '</div></div>';
+    });
+    h += '</div></div>';
+  }
+  return h;
+}
+
+function rStaffingHtml(){
+  const rules = RosterState.rules; if(!rules) return '<div class="rs-note">Loading…</div>';
+  const p = RosterState.status.perms, me = State.me.id;
+  let h = '<div class="rs-banner rs-info">Decision E: the Manager proposes minimums, the Owner approves them. Proposed minimums only <b>warn</b>. Approved minimums <b>block</b> schedule changes unless the Owner records an override. Leave is never blocked by staffing.</div>';
+  const pill = s => s === 'APPROVED' ? '<span class="rs-pill g">APPROVED · ENFORCED</span>' : s === 'PROPOSED' ? '<span class="rs-pill w">PROPOSED · WARNING ONLY</span>' : '<span class="rs-pill">RETIRED</span>';
+  const live = rules.filter(r => r.status !== 'RETIRED');
+  h += '<div class="rs-card"><b style="font-size:13px">Minimum staffing rules</b>';
+  if(!live.length) h += '<div class="rs-note">No rules yet.</div>';
+  live.forEach(r => {
+    h += '<div class="rs-diff" style="grid-template-columns:1fr auto"><span>' + escapeHtml(r.dept) + ' · ' + (r.band === 'ANY' ? 'whole day' : r.band + ' band') + ' · min <b>' + r.min + '</b><br><span class="rs-note">by ' + escapeHtml(r.proposedBy ? r.proposedBy.name : '—') + (r.approvedBy ? ' · approved by ' + escapeHtml(r.approvedBy.name) : '') + '</span></span><span>' + pill(r.status)
+      + (r.status === 'PROPOSED' && p.finalApprove && (!r.proposedBy || r.proposedBy.id !== me) ? ' <button class="rs-btn ok" onclick="App.rRuleDecide(' + r.id + ',true)">Approve</button> <button class="rs-btn bad" onclick="App.rRuleDecide(' + r.id + ',false)">Reject</button>' : '') + '</span></div>';
+  });
+  if(p.finalApprove && live.some(r => r.status === 'PROPOSED')) h += '<textarea id="rsRuleNote" class="rs-in" style="width:100%;margin-top:6px" rows="2" placeholder="Reason, required if you reject" oninput="RosterState.ruleNote=this.value">' + escapeHtml(RosterState.ruleNote || '') + '</textarea>';
+  h += '</div>';
+  if(p.propose){
+    const f = RosterState.staffForm;
+    h += '<div class="rs-card"><b style="font-size:13px">Propose minimums</b><div class="rs-note">Bands: M = shifts starting 04:00–11:59, E = 12:00–19:59, N = 20:00–03:59, whole day = any shift.</div>';
+    f.rows.forEach((r, i) => {
+      h += '<div class="rs-row" style="margin:4px 0"><select id="rsSd' + i + '" class="rs-in" onchange="App.rStaffSet(' + i + ',\'dept\',this.value)">' + RosterState.status.depts.map(d => '<option' + (r.dept === d ? ' selected' : '') + '>' + escapeHtml(d) + '</option>').join('') + '</select>'
+        + '<select id="rsSb' + i + '" class="rs-in" onchange="App.rStaffSet(' + i + ',\'band\',this.value)">' + [['ANY', 'Whole day'], ['M', 'M band'], ['E', 'E band'], ['N', 'N band']].map(([k, l]) => '<option value="' + k + '"' + (r.band === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>'
+        + '<input id="rsSm' + i + '" type="number" min="0" max="50" class="rs-in" style="width:70px" value="' + r.min + '" onchange="App.rStaffSet(' + i + ',\'min\',this.value)"><button class="rs-btn" onclick="App.rStaffDel(' + i + ')">✕</button></div>';
+    });
+    h += '<div class="rs-row"><button class="rs-btn" onclick="App.rStaffAdd()">+ Row</button></div>'
+      + '<textarea id="rsSnote" class="rs-in" style="width:100%;margin-top:6px" rows="2" placeholder="Note for the Owner (optional)" oninput="RosterState.staffForm.note=this.value">' + escapeHtml(f.note) + '</textarea>'
+      + '<div class="rs-row" style="margin-top:6px"><button class="rs-btn pri" onclick="App.rStaffSubmit()">Send to Owner for approval</button></div></div>';
+  }
+  const st = RosterState.shiftTypes || [];
+  h += '<div class="rs-card"><b style="font-size:13px">Shift types (presets)</b><div class="rs-note">Taken from the existing weekly patterns. The Owner can change them.</div>';
+  RosterState.status.depts.forEach(d => { const t = st.filter(x => x.dept === d); if(t.length) h += '<div style="font-size:12.5px;margin:3px 0"><b>' + escapeHtml(d) + ':</b> ' + t.map(x => escapeHtml(x.label)).join(' · ') + '</div>'; });
+  return h + '</div>';
+}
+
+function rHistoryHtml(){
+  const hs = RosterState.hist; if(!hs.staff) return '<div class="rs-note">Loading…</div>';
+  let h = '<div class="rs-card"><select id="rsHuser" class="rs-in" onchange="App.rHistUser(this.value)"><option value="">Choose an employee…</option>'
+    + hs.staff.map(s => '<option value="' + escapeHtml(s.id) + '"' + (hs.userId === s.id ? ' selected' : '') + '>' + escapeHtml(s.name + ' · ' + s.department) + '</option>').join('') + '</select>';
+  if(hs.userId && !hs.rows) h += '<div class="rs-note">Loading…</div>';
+  if(hs.rows){
+    if(!hs.rows.length) h += '<div class="rs-note">No approved changes for this employee yet.</div>';
+    hs.rows.forEach(r => { const o = { kind: r.old_kind, start: r.old_start, end: r.old_end }, n = { kind: r.new_kind, start: r.new_start, end: r.new_end };
+      h += '<div class="rs-diff"><span>' + rLabel(r.work_date) + ' · ' + escapeHtml(r.ref || '') + '<br><span class="rs-note">applied ' + new Date(r.applied_at).toLocaleString() + '</span></span><span class="rs-chip rs-' + rCode(o.kind ? o : null) + '">' + rFmt(o) + '</span><span>→</span><span class="rs-chip rs-' + rCode(n) + '">' + rFmt(n) + '</span></div>'; });
+  }
+  return h + '<div class="rs-note">Every approved change is kept permanently. Nothing is deleted.</div></div>';
+}
+
+Object.assign(App, {
+  rStaffAdd(){ RosterState.staffForm.rows.push({ dept: 'Reception', band: 'ANY', min: 1 }); renderRosterScreen(true); },
+  rStaffDel(i){ RosterState.staffForm.rows.splice(i, 1); renderRosterScreen(true); },
+  rStaffSet(i, f, v){ RosterState.staffForm.rows[i][f] = f === 'min' ? Number(v) : v; },
+  async rStaffSubmit(){ const f = RosterState.staffForm;
+    try{ const r = await api('POST', '/api/roster/staffing', { rules: f.rows.map(x => ({ dept: x.dept, band: x.band, min: Math.round(Number(x.min)) })), note: f.note });
+      RosterState.rules = r.rules; RosterState.cov = null; showToast('Sent to the Owner'); }catch(e){ showToast(e.message); } renderRosterScreen(true); },
+  async rRuleDecide(id, approve){
+    let note = '';
+    if(!approve){ note = (RosterState.ruleNote || '').trim(); if(!note){ showToast('Write the reason for rejecting first.'); return; } }
+    try{ const r = await api('POST', '/api/roster/staffing/' + id + '/' + (approve ? 'approve' : 'reject'), { note }); RosterState.rules = r.rules; RosterState.cov = null; showToast(approve ? 'Approved · now enforced' : 'Rejected'); }catch(e){ showToast(e.message); }
+    renderRosterScreen(true); },
+  rPickUser(id){ const p = RosterState.draft.pick; p.userId = id;
+    const s = RosterState.data && RosterState.data.staff.find(x => x.id === id);
+    const t = s && (RosterState.shiftTypes || []).find(x => x.dept === s.department);
+    if(t && p.preset !== 'OFF'){ p.preset = 'T' + t.id; p.start = t.start; p.end = t.end; }
+    renderRosterScreen(true); },
+  rHistUser(id){ RosterState.hist.userId = id; RosterState.hist.rows = null; renderRosterScreen(true); },
+});
