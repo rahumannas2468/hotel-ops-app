@@ -17,12 +17,15 @@ const path = require('path');
 const http = require('http');
 
 const REPO_ROOT = path.join(__dirname, '..');
-const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js', 'task-timer.spec.js', 'dashboard-image.spec.js', 'leave.spec.js', 'multi-staff.spec.js', 'phase1-ops.spec.js', 'phase2-ops.spec.js', 'whatsapp.spec.js'];
+const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js', 'task-timer.spec.js', 'dashboard-image.spec.js', 'leave.spec.js', 'multi-staff.spec.js', 'phase1-ops.spec.js', 'phase2-ops.spec.js', 'whatsapp.spec.js', 'roster.spec.js', 'leave2.spec.js'];
 // WhatsApp Guest Services (2026-10): only whatsapp.spec.js's server gets the
 // WhatsApp feature switched on — in MOCK mode (nothing is ever sent to Meta)
 // with test-only secrets. Every other spec runs with WhatsApp OFF, proving the
 // feature is fully inert unless WHATSAPP_ENABLED=1.
 const SPEC_ENV = {
+  // 3-Month Roster (Phase 1): only this spec's server may enable the feature.
+  'roster.spec.js': { ROSTER_V2_ALLOWED: '1' },
+  'leave2.spec.js': { ROSTER_V2_ALLOWED: '1' },
   'whatsapp.spec.js': { WHATSAPP_ENABLED: '1', WA_SEND_MODE: 'mock', WA_SIM_ENABLED: '1', WA_APP_SECRET: 'ci-test-app-secret', WA_VERIFY_TOKEN: 'ci-test-verify-token' },
 };
 const PORT = process.env.PORT || 8080;
@@ -69,10 +72,19 @@ async function runSpec(specName, index) {
 
     console.log(`\n=== Running ${specName} (fresh DB: ${dbPath}) ===`);
     const result = spawnSync(process.execPath, [path.join(__dirname, specName)], {
-      stdio: 'inherit',
+      // Output is captured (and echoed) so a spec that prints a FAIL line but
+      // exits 0 can no longer report success (hardening, 2026-10).
+      stdio: ['inherit', 'pipe', 'inherit'], maxBuffer: 64 * 1024 * 1024,
       env: { ...process.env, HOTEL_BASE_URL: BASE_URL, HOTEL_SERVER_LOG: logPath, HOTEL_DB_PATH: dbPath, HOTEL_REPO_ROOT: REPO_ROOT, HOTEL_PORT: String(PORT), ...(SPEC_ENV[specName] || {}) },
     });
+    const out = result.stdout ? result.stdout.toString() : '';
+    process.stdout.write(out);
     exitCode = result.status;
+    const sum = /(\d+)\/(\d+) passed/.exec(out);
+    if (exitCode === 0 && (/^FAIL - /m.test(out) || !sum || sum[1] !== sum[2])) {
+      console.error(`FAIL - ${specName} printed failures or no summary, but exited 0 — treating as failed.`);
+      exitCode = 1;
+    }
   } catch (e) {
     console.error(`FAIL - ${specName} setup :: ${e.message}`);
     exitCode = 1;

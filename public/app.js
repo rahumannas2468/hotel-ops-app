@@ -989,6 +989,8 @@ function renderTasksScreen(){
 }
 
 function renderShiftsScreen(){
+  // 3-Month Roster (Phase 1): takes over only when the server says it is enabled; otherwise unchanged.
+  if(typeof rosterTakesOver === 'function' && rosterTakesOver()) return renderRosterScreen();
   let html = '<div class="section-title" style="margin-top:4px;">Shifts</div>';
   html += '<div class="filter-scroll">';
   ['ALL','Reception','Housekeeping','Maintenance','Coffee Shop'].forEach(d=>{
@@ -2939,6 +2941,8 @@ function leaveCardHtml(row, opts){
 }
 
 function renderLeaveScreen(){
+  // Employee self-service leave (Phase 3): takes over only when the server says it is enabled; otherwise unchanged.
+  if(typeof leave2TakesOver === 'function' && leave2TakesOver()) return renderLeave2Screen();
   if(LeaveState.view==='request') return renderLeaveRequestForm();
   if(LeaveState.view==='mine') return renderLeaveMine();
   if(LeaveState.view==='approvals') return renderLeaveApprovals();
