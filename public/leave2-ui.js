@@ -16,8 +16,9 @@ function l2Pill(s){ const x = L2_STATUS[s] || ['', s]; return '<span class="rs-p
 function l2Date(s){ return s ? rLabel(s) + ' ' + s.slice(0, 4) : '—'; }
 
 function leave2TakesOver(){
-  if(!L2.tried){
-    L2.tried = true;
+  // Re-check every 20 s while off, so phones that were already open pick up an Owner switch-on without a reload.
+  if(!L2.tried || (!(L2.status && L2.status.enabled) && Date.now() - (L2.checkedAt || 0) > 20000)){
+    L2.tried = true; L2.checkedAt = Date.now();
     api('GET', '/api/leave2/status').then(s => {
       L2.status = s; L2.perms = s.perms;
       if(s.perms.finalApprove || s.perms.special || (s.perms.accounts && !s.perms.apply)) L2.view = 'approvals';

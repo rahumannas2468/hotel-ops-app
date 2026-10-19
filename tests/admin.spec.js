@@ -104,7 +104,8 @@ const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/logi
     await pageA.waitForTimeout(500);
     const turkeyCard = pageA.locator('.um-card', { hasText: 'Turkey' });
     await turkeyCard.locator('button:has-text("Disable")').click();
-    await pageA.waitForTimeout(500);
+    // Wait for the re-render instead of a fixed 500 ms (slow CI runners were flaky here).
+    await pageA.waitForFunction(() => /Turkey[\s\S]{0,40}DISABLED/.test(document.querySelector('#mainArea').textContent), null, { timeout: 8000 }).catch(() => {});
     const bodyTextA4 = await pageA.textContent('#mainArea');
     log('Turkey shows DISABLED after the admin disables the account', /Turkey[\s\S]{0,40}DISABLED/.test(bodyTextA4));
 
