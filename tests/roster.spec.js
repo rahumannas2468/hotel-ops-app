@@ -4,7 +4,7 @@
 // feature is inert by default. Covers: feature flag + rollback, baseline
 // import, read-only employee access, Manager-only proposals, validation
 // (past dates, overlap, rest, 9h, approved leave, staffing warnings),
-// Accounts -> Owner approvals, self-approval blocks, revisions, stale
+// Manager -> Owner approval (no Accounts step), self-approval blocks, revisions, stale
 // detection, history, audit and notifications.
 const { DatabaseSync } = require('node:sqlite');
 const { chromium } = require('playwright');
@@ -140,77 +140,73 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     log('Owner-approved staffing minimum blocks (decision F)', blocked.data.errors.some(e => /approved minimum/.test(e.message)));
     db.prepare(`DELETE FROM roster_staffing_rules`).run();
 
-    // ================================================== happy path: Manager -> Accounts -> Owner
+    // ================================================== happy path: Manager -> Owner (Accounts is not involved)
     const c1 = await call('maha', 'POST', '/api/roster/changes', { reason: 'SaUdi needs the evening off', items: [{ userId: 'saudi', date: D, kind: 'OFF' }] });
     log('Manager creates a draft proposal with a CHG reference', c1.ok && /^CHG-\d{4}$/.test(c1.data.change.ref) && c1.data.change.status === 'DRAFT');
     const id1 = c1.data.change.id;
     const noReason = await call('maha', 'POST', '/api/roster/changes', { reason: '', items: [{ userId: 'saudi', date: D, kind: 'OFF' }] });
     log('A reason is required', !noReason.ok && noReason.status === 400);
-    const accList0 = await call('ahmad', 'GET', '/api/roster/changes');
-    log('Drafts are private to the Manager (Accounts does not see them)', !accList0.data.changes.some(c => c.id === id1));
-    const appDraft = await call('ahmad', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 1 });
+    const ownList0 = await call('nasser', 'GET', '/api/roster/changes');
+    log('Drafts are private to the Manager (the Owner does not see them)', !ownList0.data.changes.some(c => c.id === id1));
+    const appDraft = await call('nasser', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 1 });
     log('A draft cannot be approved', !appDraft.ok && appDraft.status === 409);
     const sub = await call('maha', 'POST', `/api/roster/changes/${id1}/submit`);
-    log('Manager submits: status PENDING_ACCOUNTS', sub.ok && sub.data.change.status === 'PENDING_ACCOUNTS');
+    log('Manager submits: goes straight to the Owner (PENDING_OWNER)', sub.ok && sub.data.change.status === 'PENDING_OWNER');
     log('Pending: the live roster is unchanged (previous approved value stays active)', cellDb('saudi', D).kind === 'SHIFT');
     const rPend = await call('nasser', 'GET', `/api/roster?from=${D}&to=${D}`);
     log('Owner sees the pending change marked on the roster', rPend.data.pending.saudi && rPend.data.pending.saudi[D].kind === 'OFF');
     const rPendS = await call('saudi', 'GET', `/api/roster/me?from=${D}&to=${D}`);
     log('Employee still sees the approved shift, not the pending one', rPendS.data.days[0].kind === 'SHIFT');
-    const ownerEarly = await call('nasser', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 1 });
-    log('Owner cannot approve before Accounts (step order enforced)', !ownerEarly.ok && ownerEarly.status === 403);
+    const accTry = await call('ahmad', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 1 });
+    log('Accounts cannot approve shift changes (403)', !accTry.ok && accTry.status === 403);
+    const accRej = await call('ahmad', 'POST', `/api/roster/changes/${id1}/reject`, { revision: 1, note: 'x' });
+    log('Accounts cannot reject shift changes (403)', !accRej.ok && accRej.status === 403);
     const mgrSelf = await call('maha', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 1 });
     log('Manager cannot approve (403)', !mgrSelf.ok && mgrSelf.status === 403);
     const empAppr = await call('saudi', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 1 });
     log('Employee cannot approve a change to their own shift (403)', !empAppr.ok && empAppr.status === 403);
-    const wrongRev = await call('ahmad', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 7 });
+    const wrongRev = await call('nasser', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 7 });
     log('Approval with an outdated revision is refused (409)', !wrongRev.ok && wrongRev.status === 409);
-    const accOk = await call('ahmad', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 1, note: 'Hours OK' });
-    log('Accounts approves (step 1 of 2): status PENDING_OWNER', accOk.ok && accOk.data.change.status === 'PENDING_OWNER');
-    log('After Accounts only: roster still unchanged', cellDb('saudi', D).kind === 'SHIFT');
-    const accAgain = await call('ahmad', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 1 });
-    log('Accounts cannot also give the final approval (403)', !accAgain.ok && accAgain.status === 403);
+    log('Owner was notified when it was submitted', !!db.prepare(`SELECT 1 FROM notifications WHERE user_id='nasser' AND type='roster_change'`).get());
+    log('Accounts is not notified about shift changes', !db.prepare(`SELECT 1 FROM notifications WHERE user_id='ahmad' AND type='roster_change'`).get());
     const own = await call('nasser', 'POST', `/api/roster/changes/${id1}/approve`, { revision: 1, note: 'OK' });
-    log('Owner approves (step 2 of 2): status APPROVED', own.ok && own.data.change.status === 'APPROVED');
+    log('Owner approves (single step): status APPROVED', own.ok && own.data.change.status === 'APPROVED');
     log('Only now the live roster changes (SaUdi OFF on ' + D + ')', cellDb('saudi', D).kind === 'OFF');
-    log('Two independent approval rows recorded (accounts, owner)', JSON.stringify(own.data.change.approvals.map(a => a.stage + ':' + a.decision + ':' + a.actor.id)) === '["accounts:APPROVED:ahmad","owner:APPROVED:nasser"]');
+    log('One approval row recorded (owner)', JSON.stringify(own.data.change.approvals.map(a => a.stage + ':' + a.decision + ':' + a.actor.id)) === '["owner:APPROVED:nasser"]');
     const hist = db.prepare(`SELECT * FROM roster_history WHERE change_id=? AND source='change'`).all(id1);
     log('History row written with old and new values', hist.length === 1 && hist[0].old_kind === 'SHIFT' && hist[0].new_kind === 'OFF');
     const aud = db.prepare(`SELECT action FROM audit_log WHERE entity_type='roster_change' AND entity_id=? ORDER BY id`).all(String(id1)).map(r => r.action);
-    log('Audit log: create → submit → approve_accounts → approve_owner', JSON.stringify(aud) === '["roster_change.create","roster_change.submit","roster_change.approve_accounts","roster_change.approve_owner"]', JSON.stringify(aud));
+    log('Audit log: create → submit → approve_owner', JSON.stringify(aud) === '["roster_change.create","roster_change.submit","roster_change.approve_owner"]', JSON.stringify(aud));
     log('Audit log records the flag and baseline actions', db.prepare(`SELECT COUNT(*) n FROM audit_log WHERE action IN ('roster.enable','roster.baseline','roster.perm_grant')`).get().n >= 3);
     log('Affected employee is notified of the approved change', !!db.prepare(`SELECT 1 FROM notifications WHERE user_id='saudi' AND type='roster_updated'`).get());
-    log('Accounts was notified when it was submitted', !!db.prepare(`SELECT 1 FROM notifications WHERE user_id='ahmad' AND type='roster_change'`).get());
     const afterEdit = await call('maha', 'PUT', `/api/roster/changes/${id1}`, { reason: 'late edit' });
     log('An APPROVED proposal cannot be edited', !afterEdit.ok && afterEdit.status === 409);
 
-    // ================================================== reject -> revise -> fresh approvals
+    // ================================================== reject -> revise -> fresh approval
     const c2 = await call('maha', 'POST', '/api/roster/changes', { reason: 'Swap', items: [{ userId: 'saudi', date: E, kind: 'SHIFT', start: '14:00', end: '22:00' }] });
     const id2 = c2.data.change.id;
     await call('maha', 'POST', `/api/roster/changes/${id2}/submit`);
-    const rejNo = await call('ahmad', 'POST', `/api/roster/changes/${id2}/reject`, { revision: 1 });
+    const rejNo = await call('nasser', 'POST', `/api/roster/changes/${id2}/reject`, { revision: 1 });
     log('Rejecting needs a reason', !rejNo.ok && rejNo.status === 400);
-    const rej = await call('ahmad', 'POST', `/api/roster/changes/${id2}/reject`, { revision: 1, note: 'Overtime not approved' });
-    log('Accounts rejects: status REJECTED, roster unchanged', rej.ok && rej.data.change.status === 'REJECTED' && cellDb('saudi', E).start === '15:00');
+    const rej = await call('nasser', 'POST', `/api/roster/changes/${id2}/reject`, { revision: 1, note: 'Overtime not approved' });
+    log('Owner rejects: status REJECTED, roster unchanged', rej.ok && rej.data.change.status === 'REJECTED' && cellDb('saudi', E).start === '15:00');
     log('Manager is notified of the rejection with the reason', !!db.prepare(`SELECT 1 FROM notifications WHERE user_id='maha' AND message LIKE '%Overtime not approved%'`).get());
     const rev = await call('maha', 'PUT', `/api/roster/changes/${id2}`, { reason: 'Swap (revised)', items: [{ userId: 'saudi', date: E, kind: 'SHIFT', start: '15:00', end: '22:00' }] });
     log('Revising a rejected proposal creates revision 2 as a DRAFT', rev.ok && rev.data.change.revision === 2 && rev.data.change.status === 'DRAFT');
     await call('maha', 'POST', `/api/roster/changes/${id2}/submit`);
-    const oldRev = await call('ahmad', 'POST', `/api/roster/changes/${id2}/approve`, { revision: 1 });
+    const oldRev = await call('nasser', 'POST', `/api/roster/changes/${id2}/approve`, { revision: 1 });
     log('Approving the old revision is refused (fresh approval needed)', !oldRev.ok && oldRev.status === 409);
-    await call('ahmad', 'POST', `/api/roster/changes/${id2}/approve`, { revision: 2 });
     const ownRej = await call('nasser', 'POST', `/api/roster/changes/${id2}/reject`, { revision: 2, note: 'Not now' });
-    log('Owner can reject at step 2; roster stays unchanged', ownRej.ok && ownRej.data.change.status === 'REJECTED' && cellDb('saudi', E).end === '23:00');
+    log('Owner can reject revision 2; roster stays unchanged', ownRej.ok && ownRej.data.change.status === 'REJECTED' && cellDb('saudi', E).end === '23:00');
 
-    // ================================================== edit while pending resets approvals
+    // ================================================== edit while pending returns it to draft
     const c3 = await call('maha', 'POST', '/api/roster/changes', { reason: 'Early', items: [{ userId: 'abdulhalim', date: E, kind: 'SHIFT', start: '06:00', end: '15:00' }] });
     const id3 = c3.data.change.id;
     await call('maha', 'POST', `/api/roster/changes/${id3}/submit`);
-    await call('ahmad', 'POST', `/api/roster/changes/${id3}/approve`, { revision: 1 });
     const ed3 = await call('maha', 'PUT', `/api/roster/changes/${id3}`, { reason: 'Early (edited)' });
-    log('Editing after Accounts approval resets to DRAFT (revision 2)', ed3.ok && ed3.data.change.status === 'DRAFT' && ed3.data.change.revision === 2);
+    log('Editing while pending resets to DRAFT (revision 2)', ed3.ok && ed3.data.change.status === 'DRAFT' && ed3.data.change.revision === 2);
     const own3 = await call('nasser', 'POST', `/api/roster/changes/${id3}/approve`, { revision: 2 });
-    log('Owner cannot approve the edited proposal without a fresh Accounts approval', !own3.ok && own3.status === 409);
+    log('Owner cannot approve the edited proposal until it is submitted again', !own3.ok && own3.status === 409);
     const wd = await call('maha', 'POST', `/api/roster/changes/${id3}/withdraw`);
     log('Manager can withdraw a proposal', wd.ok && wd.data.change.status === 'WITHDRAWN');
 
@@ -218,9 +214,8 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     const c4 = await call('maha', 'POST', '/api/roster/changes', { reason: 'A', items: [{ userId: 'saudi', date: F, kind: 'OFF' }] });
     const c5 = await call('maha', 'POST', '/api/roster/changes', { reason: 'B', items: [{ userId: 'saudi', date: F, kind: 'SHIFT', start: '16:00', end: '23:00' }] });
     for (const c of [c4, c5]) { await call('maha', 'POST', `/api/roster/changes/${c.data.change.id}/submit`); }
-    const det5 = await call('ahmad', 'GET', `/api/roster/changes/${c5.data.change.id}`);
+    const det5 = await call('nasser', 'GET', `/api/roster/changes/${c5.data.change.id}`);
     log('Competing proposals for the same day get a warning', det5.data.change.checks.warnings.some(w => /also changes this day/.test(w.message)));
-    for (const c of [c4, c5]) await call('ahmad', 'POST', `/api/roster/changes/${c.data.change.id}/approve`, { revision: 1 });
     await call('nasser', 'POST', `/api/roster/changes/${c4.data.change.id}/approve`, { revision: 1 });
     const st5 = await call('nasser', 'POST', `/api/roster/changes/${c5.data.change.id}/approve`, { revision: 1 });
     log('Second proposal on a changed day cannot activate (409 STALE)', !st5.ok && st5.status === 409 && /STALE/.test(st5.error));
@@ -240,19 +235,17 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     const meA = await call('ahmad', 'GET', '/api/roster/status');
     log('SoD: the Accountant\'s UI permissions show propose = false', meA.ok && meA.data.perms && meA.data.perms.propose === false, JSON.stringify(meA.data && meA.data.perms));
     db.prepare(`DELETE FROM roster_permissions WHERE perm='roster.propose' AND granted_by='test'`).run();
-    // Role change after proposing (e.g. a Manager later moved to Accounts) still cannot approve their own proposal.
+    // Role change after proposing (e.g. a Manager later made Owner / Admin) still cannot approve their own proposal.
     const c6 = await call('maha', 'POST', '/api/roster/changes', { reason: 'SoD role change', items: [{ userId: 'abdulhalim', date: H, kind: 'OFF' }] });
     await call('maha', 'POST', `/api/roster/changes/${c6.data.change.id}/submit`);
-    db.prepare(`UPDATE users SET role='Accounts' WHERE id='maha'`).run();
-    const self6 = await call('maha', 'POST', `/api/roster/changes/${c6.data.change.id}/approve`, { revision: 1 });
-    log('SoD: a proposer whose role becomes Accounts cannot approve their own proposal (403)', !self6.ok && self6.status === 403 && /own proposal/.test(self6.error));
-    const acc6 = await call('ahmad', 'POST', `/api/roster/changes/${c6.data.change.id}/approve`, { revision: 1 });
     db.prepare(`UPDATE users SET role='Owner / Admin' WHERE id='maha'`).run();
-    const own6 = await call('maha', 'POST', `/api/roster/changes/${c6.data.change.id}/approve`, { revision: 1 });
-    log('SoD: a proposer whose role becomes Owner cannot give the final approval either (403)', acc6.ok && !own6.ok && own6.status === 403);
+    db.prepare(`INSERT OR IGNORE INTO roster_permissions (user_id, perm, granted_by, granted_at) VALUES ('maha','roster.final_approve','test',0)`).run();
+    const self6 = await call('maha', 'POST', `/api/roster/changes/${c6.data.change.id}/approve`, { revision: 1 });
+    log('SoD: a proposer who later becomes Owner cannot approve their own proposal (403)', !self6.ok && self6.status === 403 && /own proposal/.test(self6.error));
+    db.prepare(`DELETE FROM roster_permissions WHERE user_id='maha' AND perm='roster.final_approve'`).run();
     db.prepare(`UPDATE users SET role='Manager' WHERE id='maha'`).run();
     const rej6 = await call('nasser', 'POST', `/api/roster/changes/${c6.data.change.id}/reject`, { revision: 1, note: 'SoD test cleanup' });
-    log('SoD: three different people are required: Manager proposes, Accounts step 1, Owner step 2', rej6.ok);
+    log('SoD: two different people are required: Manager proposes, Owner decides', rej6.ok);
     log('Audit log never stores an employee password or token', !db.prepare(`SELECT 1 FROM audit_log WHERE detail LIKE '%RosterTest123%'`).get());
 
     // ================================================== PHASE 2
@@ -262,17 +255,15 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
       const id = c.data.change.id;
       const sub = await call('maha', 'POST', `/api/roster/changes/${id}/submit`);
       if (opts.stopAfterSubmit) return { id, sub };
-      const acc = await call('ahmad', 'POST', `/api/roster/changes/${id}/approve`, { revision: 1 });
-      if (opts.stopAfterAccounts) return { id, sub, acc };
       const own = await call('nasser', 'POST', `/api/roster/changes/${id}/approve`, Object.assign({ revision: 1 }, opts.owner || {}));
-      return { id, sub, acc, own };
+      return { id, sub, own };
     };
     const toggle = (u, d) => cellDb(u, d).kind === 'SHIFT' ? { userId: u, date: d, kind: 'OFF' } : { userId: u, date: d, kind: 'SHIFT', start: '07:00', end: '16:00' };
     // ---- today bridge: Home / availability use the dated roster when enabled
     const todayCell = cellDb('saudi', T);
     const newToday = todayCell.kind === 'SHIFT' ? { userId: 'saudi', date: T, kind: 'OFF' } : { userId: 'saudi', date: T, kind: 'SHIFT', start: '15:00', end: '23:00' };
     const fb = await flow([newToday], 'Today change for the bridge test');
-    log('P2: a change for today can be approved (Manager → Accounts → Owner)', fb.own && fb.own.ok, JSON.stringify(fb.own || fb.create));
+    log('P2: a change for today can be approved (Manager → Owner)', fb.own && fb.own.ok, JSON.stringify(fb.own || fb.create));
     const stf = await call('saudi', 'GET', '/api/staff');
     const todayIdx = dow(T); const sch = stf.data.staff.find(x => x.id === 'saudi').schedule[todayIdx];
     log('P2: Home / availability data now follows the approved roster for today', newToday.kind === 'OFF' ? sch === null : (sch && sch.start === '15:00'));
@@ -299,10 +290,11 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     log('P2: only Owner / Admin can trigger the reminder sweep', !remM.ok && remM.status === 403);
     const rem = await call('nasser', 'POST', '/api/roster/admin/run-reminders');
     log('P2: reminders sent for >24h (normal) and >2h (urgent), not for a fresh normal one', rem.ok && rem.data.sent === 2, 'sent=' + (rem.data && rem.data.sent));
-    log('P2: Accounts receives the reminder notification', db.prepare(`SELECT COUNT(*) n FROM notifications WHERE user_id='ahmad' AND type='roster_reminder'`).get().n === 2);
+    log('P2: the Owner receives the reminder notification', db.prepare(`SELECT COUNT(*) n FROM notifications WHERE user_id='nasser' AND type='roster_reminder'`).get().n === 2);
+    log('P2: Accounts gets no shift-change reminders', !db.prepare(`SELECT 1 FROM notifications WHERE user_id='ahmad' AND type='roster_reminder'`).get());
     const rem2 = await call('nasser', 'POST', '/api/roster/admin/run-reminders');
     log('P2: reminders are not repeated for the same stage', rem2.ok && rem2.data.sent === 0);
-    const lst = await call('ahmad', 'GET', '/api/roster/changes');
+    const lst = await call('nasser', 'GET', '/api/roster/changes');
     log('P2: urgent proposals are listed first', lst.data.changes[0].id === r2.id && lst.data.changes[0].urgent === true);
     for (const r of [r1, r2, r3]) await call('maha', 'POST', `/api/roster/changes/${r.id}/withdraw`);
 
@@ -340,8 +332,8 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     log('P2: found a day where SaUdi is the only Reception evening shift', !!X, X);
     const vX = await call('maha', 'POST', '/api/roster/validate', { items: [{ userId: 'saudi', date: X, kind: 'OFF' }] });
     log('P2: below an approved minimum → blocking staffing error that needs an Owner override', vX.data.errors.some(e => e.type === 'staffing') && vX.data.needsOverride === true);
-    const fo = await flow([{ userId: 'saudi', date: X, kind: 'OFF' }], 'Below-minimum test', { stopAfterAccounts: true });
-    log('P2: the proposal can still be submitted and passed on by Accounts', fo.sub.ok && fo.acc.ok && fo.acc.data.change.status === 'PENDING_OWNER');
+    const fo = await flow([{ userId: 'saudi', date: X, kind: 'OFF' }], 'Below-minimum test', { stopAfterSubmit: true });
+    log('P2: the proposal can still be submitted to the Owner', fo.sub.ok && fo.sub.data.change.status === 'PENDING_OWNER');
     const o1 = await call('nasser', 'POST', `/api/roster/changes/${fo.id}/approve`, { revision: 1 });
     log('P2: Owner cannot approve without an override (409)', !o1.ok && o1.status === 409 && /override/.test(o1.error));
     const o2 = await call('nasser', 'POST', `/api/roster/changes/${fo.id}/approve`, { revision: 1, override: true, overrideReason: '   ' });

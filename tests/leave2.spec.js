@@ -3,7 +3,7 @@
 // ROSTER_V2_ALLOWED=1. Covers: flag + coexistence with the old leave flow,
 // Owner has no apply option (J), Employee -> Accounts -> Owner approvals,
 // Manager cannot approve, nobody approves their own leave, the Accountant's
-// own leave via a minimal special approver (I), policy gate with HR/legal
+// own leave decided by the Owner alone (no special approver), policy gate with HR/legal
 // record + Owner approval (N), employment records gate (O), balance
 // calculation, notice / overlap / insufficient balance, documents and their
 // privacy, roster marking + privacy, staffing exception (K), statutory leave
@@ -98,32 +98,29 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
     const chg = await call('maha', 'POST', '/api/roster/validate', { items: [{ userId: 'saudi', date: add(T, 10), kind: 'SHIFT', start: '15:00', end: '23:00' }] });
     log('No duty can be assigned on approved leave', chg.data.errors.some(e => /approved leave/.test(e.message)));
 
-    // ============================================ the Accountant's own leave (I)
+    // ============================================ the Accountant's own leave: Owner only, no special approver
     const A2 = await call('ahmad', 'POST', '/api/leave2/applications', { categoryCode: 'SICK', startDate: add(T, 15), endDate: add(T, 15), reason: 'Clinic' });
-    log("Accountant's own leave goes to the special first approver (PENDING_SPECIAL)", A2.ok && A2.data.application.status === 'PENDING_SPECIAL');
+    log("Accountant's own leave goes straight to the Owner (PENDING_OWNER)", A2.ok && A2.data.application.status === 'PENDING_OWNER');
     const id2 = A2.data.application.id;
     const self2 = await call('ahmad', 'POST', `/api/leave2/applications/${id2}/approve`, {});
     log('Accountant cannot approve own leave (403)', !self2.ok && self2.status === 403);
-    const own2 = await call('nasser', 'POST', `/api/leave2/applications/${id2}/approve`, {});
-    log('Owner cannot skip step 1 (403); request stays pending', !own2.ok && own2.status === 403 && db.prepare('SELECT status FROM leave_applications WHERE id=?').get(id2).status === 'PENDING_SPECIAL');
-    log('Owner is told no first approver is appointed', !!db.prepare(`SELECT 1 FROM notifications WHERE user_id='nasser' AND message LIKE '%no first approver is appointed%'`).get());
-    const gA = await call('nasser', 'PUT', '/api/roster/admin/permissions', { userId: 'ahmad', perm: 'leave.first_approve_accountant', grant: true });
-    const gO = await call('nasser', 'PUT', '/api/roster/admin/permissions', { userId: 'nasser', perm: 'leave.first_approve_accountant', grant: true });
-    log('Special approver cannot be an Accountant or the Owner', !gA.ok && gA.status === 400 && !gO.ok && gO.status === 400);
-    const gM = await call('maha', 'PUT', '/api/roster/admin/permissions', { userId: 'rahuman', perm: 'leave.first_approve_accountant', grant: true });
-    log('Only the Owner / Admin can appoint (403 for Manager)', !gM.ok && gM.status === 403);
+    const selfRej = await call('ahmad', 'POST', `/api/leave2/applications/${id2}/reject`, { note: 'x' });
+    log('Accountant cannot reject own leave (403)', !selfRej.ok && selfRej.status === 403);
+    const mgr2 = await call('maha', 'POST', `/api/leave2/applications/${id2}/approve`, {});
+    log("Manager cannot approve the Accountant's leave (403)", !mgr2.ok && mgr2.status === 403);
+    log("Owner is notified of the Accountant's leave", !!db.prepare(`SELECT 1 FROM notifications WHERE user_id='nasser' AND type='leave2' AND message LIKE ?`).get('%' + A2.data.application.ref + '%'));
+    log('No "appoint a first approver" warning any more', !db.prepare(`SELECT 1 FROM notifications WHERE message LIKE '%no first approver is appointed%'`).get());
     const gR = await call('nasser', 'PUT', '/api/roster/admin/permissions', { userId: 'rahuman', perm: 'leave.first_approve_accountant', grant: true });
-    log('Owner appoints a separate first approver (minimal permission)', gR.ok);
+    log('The special first-approver permission can no longer be granted (400)', !gR.ok && gR.status === 400);
     const qR = await call('rahuman', 'GET', '/api/leave2/approvals');
-    log("Special approver's queue holds only the Accountant's leave", qR.ok && qR.data.applications.length === 1 && qR.data.applications[0].id === id2);
-    const rOther = await call('rahuman', 'GET', `/api/leave2/applications/${id1}`);
-    log('Special approver cannot open other employees\' applications', !rOther.ok && rOther.status === 404);
-    const rPol = await call('rahuman', 'GET', '/api/leave2/policy');
-    log('Special approver has no access to policy or records', !rPol.ok && rPol.status === 403);
-    const sp = await call('rahuman', 'POST', `/api/leave2/applications/${id2}/approve`, { note: 'Seen' });
-    log('Special approver approves step 1 → PENDING_OWNER', sp.ok && sp.data.application.status === 'PENDING_OWNER');
+    log('Other employees have no approvals queue (403)', !qR.ok && qR.status === 403);
     const own2b = await call('nasser', 'POST', `/api/leave2/applications/${id2}/approve`, {});
-    log("Owner gives final approval for the Accountant's leave", own2b.ok && own2b.data.application.status === 'APPROVED' && own2b.data.application.approvals[0].stage === 'special');
+    log("Owner approves the Accountant's leave directly (single owner approval)", own2b.ok && own2b.data.application.status === 'APPROVED' && own2b.data.application.approvals.length === 1 && own2b.data.application.approvals[0].stage === 'owner');
+    const AR3 = await call('ahmad', 'POST', '/api/leave2/applications', { categoryCode: 'SICK', startDate: add(T, 17), endDate: add(T, 17), reason: 'Clinic 2' });
+    const rejNoR3 = await call('nasser', 'POST', `/api/leave2/applications/${AR3.data.application.id}/reject`, {});
+    const rejR3 = await call('nasser', 'POST', `/api/leave2/applications/${AR3.data.application.id}/reject`, { note: 'Month-end closing' });
+    log("Owner rejects the Accountant's leave directly (reason required)", AR3.ok && AR3.data.application.status === 'PENDING_OWNER' && !rejNoR3.ok && rejR3.ok && rejR3.data.application.status === 'REJECTED');
+    log('Accountant is notified of the rejection with the reason', !!db.prepare(`SELECT 1 FROM notifications WHERE user_id='ahmad' AND message LIKE '%Month-end closing%'`).get());
 
     // ============================================ policy gate (N)
     const rules = { rounding: 0.5, categories: [
@@ -215,7 +212,7 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
     const dT = await call('turkey', 'GET', `/api/leave2/applications/${sid}/documents/${did}`);
     const dR = await call('rahuman', 'GET', `/api/leave2/applications/${sid}/documents/${did}`);
     log('Medical document: applicant, Accounts and Owner can open it', dS.ok && dA.ok && dO.ok && dA.data.document.dataUri === PNG);
-    log('Medical document: Manager, colleague and the special approver cannot', !dM.ok && !dT.ok && !dR.ok);
+    log('Medical document: Manager and colleagues cannot', !dM.ok && !dT.ok && !dR.ok);
     log('Every document open is in the audit log', db.prepare(`SELECT COUNT(*) n FROM audit_log WHERE action='leave2.document_open'`).get().n === 3);
     const listS = await call('saudi', 'GET', '/api/leave2/me');
     log('Lists never carry document contents', !JSON.stringify(listS.data).includes('base64'));
