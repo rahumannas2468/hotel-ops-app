@@ -194,7 +194,12 @@ function rosterStaff(){
 }
 function hasPerm(userId, perm){ return !!db.prepare('SELECT 1 FROM roster_permissions WHERE user_id=? AND perm=?').get(userId, perm); }
 function isOwnerAdmin(u){ return u.role === 'Owner / Admin'; }
-function canPropose(u){ return u.role === 'Manager' || hasPerm(u.id, 'roster.propose'); }
+// Separation of duties: the proposer can never also be the Accounts approver
+// (step 1) or the Owner final approver (step 2). An extra roster.propose grant
+// is therefore ignored for Accounts and Owner / Admin users, even if one was
+// written to the table by other means.
+function proposeBarred(u){ return u.role === 'Accounts' || isOwnerAdmin(u); }
+function canPropose(u){ return !proposeBarred(u) && (u.role === 'Manager' || hasPerm(u.id, 'roster.propose')); }
 function isAccounts(u){ return u.role === 'Accounts'; }
 function canFinalApprove(u){ return isOwnerAdmin(u) && hasPerm(u.id, 'roster.final_approve'); }
 // Who sees all departments and pending changes.
@@ -872,6 +877,8 @@ function register({ route, authenticate, sendJSON, readBody }){
     const target = getUser(String(b.userId || ''));
     if(!target) return sendJSON(res, 404, { error: 'User not found.' });
     if(b.perm === 'roster.final_approve' && !isOwnerAdmin(target)) return sendJSON(res, 400, { error: 'Final approval can only be given to an Owner / Admin user.' });
+    if(b.perm === 'roster.propose' && b.grant && proposeBarred(target))
+      return sendJSON(res, 400, { error: 'Separation of duties: an Accounts or Owner / Admin user approves shift changes and cannot also propose them.' });
     // Decision I: a separate person, never an Accountant (they would approve their own) nor the Owner (who gives step 2).
     if(b.perm === 'leave.first_approve_accountant' && b.grant && (target.role === 'Accounts' || isOwnerAdmin(target) || target.status !== 'ACTIVE'))
       return sendJSON(res, 400, { error: 'The first approver for the Accountant\'s leave must be an active employee who is neither in Accounts nor the Owner.' });
