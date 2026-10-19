@@ -1449,6 +1449,7 @@ function renderAdminScreen(){
   if(AdminState.section==='taskTypes') return renderAdminTaskTypesSection();
   if(AdminState.section==='floors') return renderAdminFloorsSection();
   if(AdminState.section==='dashboardImage') return renderAdminDashboardImageSection();
+  if(AdminState.section==='scheduleLeave' && typeof renderAdminScheduleLeaveSection==='function') return renderAdminScheduleLeaveSection();
 
   // ---- Hub ----
   if(AdminState.users===null && !AdminState.loading){ App.loadAdminUsers(); }
@@ -1463,6 +1464,7 @@ function renderAdminScreen(){
   html += adminHubCardHtml('🏷️','Task Type Management','Add, edit, enable/disable task types','App.adminGoSection(\'taskTypes\')');
   html += adminHubCardHtml('🏢','Floor & Room Management','Add, edit, enable/disable floors & rooms','App.adminGoSection(\'floors\')');
   html += adminHubCardHtml('🖼️','Dashboard Image','Change the Home screen hotel photo','App.adminGoSection(\'dashboardImage\')');
+  if(typeof renderAdminScheduleLeaveSection==='function') html += adminHubCardHtml('📅','Schedule & Leave','Switch the 3-month Schedule and Leave system on or off','App.adminGoSection(\'scheduleLeave\')');
   html += '</div>';
 
   document.getElementById('mainArea').innerHTML = html;
