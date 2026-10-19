@@ -73,6 +73,8 @@ const ESCALATION = require('./escalation');
 // them. Additive wa_* tables only; fully inert unless WHATSAPP_ENABLED=1.
 // See whatsapp.js for the trust model (Reception verification, no QR/OTP).
 const WHATSAPP = require('./whatsapp');
+const ROSTER = require('./roster'); // 3-Month Staff Roster, Phase 1 (2026-10) — inert unless ROSTER_V2_ALLOWED=1 and the flag is on
+const LEAVE2 = require('./leave2'); // Employee self-service leave, Phase 3 (2026-10) — inert unless enabled (dev only)
 
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -133,7 +135,7 @@ function staffObj(r){
   return {
     id:r.id, name:r.name, dept:r.department, role:r.role, title:r.title || null,
     onCallEligible: !!r.on_call_eligible, onCall: !!r.on_call, status:r.status,
-    schedule: getSchedule(r.id),
+    schedule: ROSTER.overlayToday(r.id, getSchedule(r.id)), // 3-Month Roster: today/yesterday from the dated roster when enabled
   };
 }
 function adminUserObj(r){
@@ -1051,6 +1053,8 @@ route('POST', /^\/api\/users\/([a-z0-9._-]+)\/oncall$/, async (req,res,params) =
 route('PUT', /^\/api\/shifts\/([a-z0-9._-]+)$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!requireAdmin(auth, res)) return;
+  // 3-Month Roster: once enabled, every change goes through a proposal (Manager → Accounts → Owner).
+  if(ROSTER.isEnabled()) return sendJSON(res, 403, { error:'Schedules are now changed through schedule proposals (3-month roster).' });
   const row = getUserById(params[0]);
   if(!row) return sendJSON(res, 404, { error:'User not found.' });
   const body = await readBody(req);
@@ -1286,6 +1290,8 @@ function canViewLeaveRequest(auth, row){
 }
 
 route('POST', /^\/api\/leave\/requests$/, async (req,res) => {
+  // Employee self-service leave (Phase 3): once enabled, new requests use the Accounts → Owner workflow; in-progress old requests still finish here.
+  if(LEAVE2.isEnabled()) return sendJSON(res, 409, { error:'Please use the new leave application (My Leave).' });
   const auth = authenticate(req);
   if(!requireLeaveRequester(auth, res)) return;
   const body = await readBody(req);
@@ -2219,6 +2225,10 @@ SCHEDULER.startScheduler();
 /* ---------------------------------------------------------
    Server
 --------------------------------------------------------- */
+// 3-Month Staff Roster routes (/api/roster/*)
+ROSTER.register({ route, authenticate, sendJSON, readBody });
+LEAVE2.register({ route, authenticate, sendJSON, readBody });
+
 const server = http.createServer(async (req, res) => {
   try{
     const u = new URL(req.url, `http://${req.headers.host}`);
