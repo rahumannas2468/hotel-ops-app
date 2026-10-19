@@ -88,8 +88,9 @@ function rStatusPill(s){
 
 // Called first thing in app.js renderShiftsScreen().
 function rosterTakesOver(){
-  if(!RosterState.tried){
-    RosterState.tried = true;
+  // Re-check every 20 s while off (see leave2TakesOver).
+  if(!RosterState.tried || (!(RosterState.status && RosterState.status.enabled) && Date.now() - (RosterState.checkedAt || 0) > 20000)){
+    RosterState.tried = true; RosterState.checkedAt = Date.now();
     api('GET', '/api/roster/status').then(s => { RosterState.status = s; if(s.perms && s.perms.privileged) RosterState.view = 'dashboard'; if(s.enabled && State.activeTab === 'shifts') renderShiftsScreen(); }).catch(() => {});
   }
   return !!(RosterState.status && RosterState.status.enabled);
