@@ -355,7 +355,7 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     await pages.maha.reload({ waitUntil: 'networkidle' }); await pages.maha.waitForTimeout(800);
     await pages.maha.click('[data-tab="shifts"]'); await pages.maha.waitForTimeout(1500);
     const mText = await pages.maha.textContent('#mainArea');
-    log('UI: Manager opens on a simple Overview (Propose button, approvals card, today on duty)', mText.includes('Schedule · 3 months') && mText.includes('+ Propose change') && mText.includes('Overview') && mText.includes('Today on duty') && mText.includes('More'), mText.slice(0, 300));
+    log('UI: Manager opens on a simple Overview (Propose button, approvals card, today on duty)', mText.includes('Schedule · 3 months') && mText.includes('Edit schedule') && mText.includes('Overview') && mText.includes('Today on duty') && mText.includes('More'), mText.slice(0, 300));
     log('UI: the detailed staffing calendar is hidden until asked for', !(await pages.maha.isVisible('.rs-cal')));
     await pages.maha.click('button:has-text("Show staffing calendar")'); await pages.maha.waitForTimeout(500);
     log('UI: "Show staffing calendar" opens it', await pages.maha.isVisible('.rs-cal'));
@@ -370,6 +370,42 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     log('UI: Employee sees the roster read-only (no Propose, Proposals, Dashboard or Staffing)', sText.includes('read only') && !sText.includes('Propose change') && !sText.includes('Proposals') && !sText.includes('Dashboard') && !sText.includes('Staffing'));
     await pages.saudi.click('button.filter-chip:has-text("My schedule")'); await pages.saudi.waitForTimeout(1200);
     log('UI: My schedule shows the approved OFF day and a read-only notice', (await pages.saudi.textContent('#mainArea')).includes('Read only'));
+
+    // ================================================== Manager edit mode: tap cells, send all to the Owner
+    {
+      let ws = add(T, 56); while (dow(ws) !== 0) ws = add(ws, 1);
+      const wk = [0, 1, 2, 3, 4, 5, 6].map(i => add(ws, i));
+      const targets = wk.filter(d => { const c = cellDb('abdulhalim', d); return c && c.kind === 'SHIFT'; }).slice(0, 2);
+      const tSaudi = wk.find(d => { const c = cellDb('saudi', d); return c && c.kind === 'SHIFT'; });
+      const pm = pages.maha;
+      await pm.click('[data-tab="shifts"]'); await pm.waitForTimeout(800);
+      await pm.click('button.filter-chip:has-text("Overview")'); await pm.waitForTimeout(800);
+      await pm.click('button:has-text("Edit schedule")'); await pm.waitForTimeout(1200);
+      log('Edit: "Edit schedule" opens the week with a tap-to-change hint', (await pm.textContent('#mainArea')).includes('Tap any day to change a shift'));
+      await pm.evaluate((w) => { RosterState.weekStart = w; renderRosterScreen(true); }, ws); await pm.waitForTimeout(1500);
+      for (const d of targets) {
+        await pm.click(`td.rs-tap[onclick*="'abdulhalim','${d}'"]`); await pm.waitForTimeout(300);
+        await pm.click('.rs-opt:has-text("OFF")'); await pm.waitForTimeout(300);
+      }
+      await pm.click(`td.rs-tap[onclick*="'saudi','${tSaudi}'"]`); await pm.waitForTimeout(300);
+      await pm.fill('#rsCS', '16:00'); await pm.fill('#rsCE', '23:00'); await pm.click('.rs-sheet button:has-text("Set")'); await pm.waitForTimeout(300);
+      const barTxt = await pm.textContent('.rs-editbar');
+      log('Edit: three taps → bar shows "3 changes not sent yet"', /3\s*changes not sent yet/.test(barTxt), barTxt);
+      log('Edit: nothing is saved to the roster before sending', cellDb('abdulhalim', targets[0]).kind === 'SHIFT');
+      await pm.click('button:has-text("Review & send")'); await pm.waitForTimeout(1500);
+      log('Edit: review lists all 3 changes (two people) and passes the checks', (await pm.locator('.rs-sheet .rs-diff').count()) === 3 && await pm.isEnabled('#rsSend'));
+      const nBefore = db.prepare('SELECT COUNT(*) n FROM roster_changes').get().n;
+      await pm.click('#rsSend'); await pm.waitForTimeout(1500);
+      const ch = db.prepare('SELECT * FROM roster_changes ORDER BY id DESC LIMIT 1').get();
+      const nItems = db.prepare('SELECT COUNT(*) n FROM roster_change_items WHERE change_id=?').get(ch.id).n;
+      log('Edit: one proposal with all 3 changes goes straight to the Owner (PENDING_OWNER)', db.prepare('SELECT COUNT(*) n FROM roster_changes').get().n === nBefore + 1 && ch.status === 'PENDING_OWNER' && nItems === 3 && ch.proposer_id === 'maha');
+      log('Edit: the bar is cleared after sending', !(await pm.isVisible('.rs-editbar')));
+      log('Edit: the Owner is notified', !!db.prepare(`SELECT 1 FROM notifications WHERE user_id='nasser' AND type='roster_change' AND message LIKE ?`).get('%' + ch.ref + '%'));
+      const okE = await call('nasser', 'POST', `/api/roster/changes/${ch.id}/approve`, { revision: 1 });
+      log('Edit: after Owner approval all 3 days change at once', okE.ok && cellDb('abdulhalim', targets[0]).kind === 'OFF' && cellDb('abdulhalim', targets[1]).kind === 'OFF' && cellDb('saudi', tSaudi).start === '16:00');
+      const se = await pages.saudi.evaluate(() => RosterState.status && RosterState.status.perms.propose);
+      log('Edit: employees cannot edit (no propose right)', se === false);
+    }
 
     // ================================================== rollback
     const dis = await call('nasser', 'POST', '/api/roster/admin/enable', { enabled: false });

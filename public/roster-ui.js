@@ -7,6 +7,7 @@
    Every rule is enforced again on the server.
 ========================================================= */
 const RosterState = {
+  edits: {}, sheet: null, review: false, reviewChecks: null, reason: 'Schedule update', sending: false,
   status: null, tried: false, view: 'month', dept: 'ALL', monthStart: null, weekStart: null,
   data: null, dataKey: null, me: null, changes: null, filter: 'OPEN', detail: null, note: '',
   draft: { id: null, reason: '', items: [], pick: { userId: '', date: '', preset: 'E', start: '15:00', end: '23:00' }, checks: null },
@@ -41,6 +42,14 @@ table.rs-week .rs-chip{flex-direction:column;height:auto;min-height:34px;min-wid
 .rs-card{background:#fff;border:1px solid #e1e5ee;border-radius:10px;padding:10px 12px;margin:8px 0}
 .rs-act{display:flex;gap:14px;align-items:center;cursor:pointer;border-color:#E3A64A;background:#FFF8EC;padding:14px}.rs-big{font:800 30px/1 system-ui,sans-serif;color:#8a5200;min-width:34px;text-align:center}
 .rs-done{color:#1E7F52;background:#F1FAF5;border-color:#CFEBDC;font-weight:600;padding:14px}
+.rs-tap{cursor:pointer}.rs-tap:active{background:#eef3ff}
+td.rs-ed .rs-chip{outline:2.5px solid #002E6D;outline-offset:1px;box-shadow:0 0 0 4px #DCE6F7}
+.rs-editbar{position:sticky;top:0;z-index:5;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:#FFF8EC;border:1px solid #E3A64A;border-radius:10px;padding:8px 10px;margin:6px 0;font-size:13px}
+.rs-sheet-bg{position:fixed;inset:0;background:rgba(10,20,40,.35);z-index:1000}
+.rs-sheet{position:fixed;left:0;right:0;bottom:0;z-index:1001;background:#fff;border-radius:16px 16px 0 0;padding:16px 16px 28px;box-shadow:0 -8px 30px rgba(0,0,0,.18);max-width:640px;margin:0 auto}
+.rs-opts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.rs-opt{border:1.5px solid #d9dfea;background:#fff;border-radius:10px;padding:10px 4px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;cursor:pointer}
+.rs-opt b{font-size:15px}.rs-opt.on{border-color:#002E6D;background:#EEF3FF}
 .rs-line{display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid #f0f2f6;font-size:14px}
 .rs-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .rs-pill{font:700 10.5px ui-monospace,monospace;padding:2px 7px;border-radius:999px;background:#eef1f7;color:#5b6478}
@@ -103,6 +112,7 @@ async function rLoad(force){
   const st = RosterState.status; const v = RosterState.view;
   if(!RosterState.monthStart){ const t = st.today; RosterState.monthStart = t.slice(0, 8) + '01'; RosterState.weekStart = rAdd(t, -rDow(t)); }
   try{
+    if((v === 'month' || v === 'week') && st.perms.propose && !RosterState.shiftTypes) RosterState.shiftTypes = (await api('GET', '/api/roster/shift-types')).shiftTypes;
     if(v === 'month' || v === 'week'){
       let from, to;
       if(v === 'month'){ from = RosterState.monthStart < st.today ? st.today : RosterState.monthStart; const d = new Date(from + 'T00:00:00Z'); to = rIso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0))); }
@@ -134,6 +144,7 @@ function renderRosterScreen(force){
   const ae = document.activeElement;
   // Don't wipe a form the user is typing in when the app's periodic refresh re-renders.
   if(!force && ae && main.contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName) && ['new', 'detail', 'staffing'].includes(RosterState.view)) return;
+  if(!force && (RosterState.sheet || RosterState.review)) return;
   const st = RosterState.status, p = st.perms;
   let h = '<div class="section-title" style="margin-top:4px;">Schedule · 3 months</div>';
   h += '<div class="filter-scroll">';
@@ -152,7 +163,7 @@ function renderRosterScreen(force){
     more.forEach(([k, l]) => { h += '<button class="filter-chip' + (RosterState.view === k ? ' active' : '') + '" style="font-size:12px" onclick="App.rView(\'' + k + '\')">' + l + '</button>'; });
     h += '</div>';
   }
-  if(p.propose) h += '<button class="rs-btn pri" style="width:100%;margin:8px 0 2px;padding:10px" onclick="App.rNew()">+ Propose change</button>';
+  if(p.propose && !['month', 'week'].includes(RosterState.view)) h += '<button class="rs-btn pri" style="width:100%;margin:8px 0 2px;padding:10px" onclick="App.rStartEdit()">✎ Edit schedule</button>';
   if(RosterState.error) h += '<div class="rs-banner rs-bad">' + escapeHtml(RosterState.error) + '</div>';
   const v = RosterState.view;
   if(v === 'month') h += rMonthHtml();
@@ -164,6 +175,7 @@ function renderRosterScreen(force){
   else if(v === 'dashboard') h += rDashHtml();
   else if(v === 'staffing') h += rStaffingHtml();
   else if(v === 'history') h += rHistoryHtml();
+  if(v === 'month' || v === 'week') h += rSheetHtml() + rReviewHtml();
   main.innerHTML = h;
   if(!RosterState.busy && rNeedsLoad()){ RosterState.busy = true; rLoad().finally(() => { RosterState.busy = false; if(State.activeTab === 'shifts') renderRosterScreen(true); }); }
 }
@@ -196,11 +208,73 @@ function rGrid(days, { times = false } = {}){
   d.staff.forEach(s => {
     if(s.department !== dep){ dep = s.department; h += '<tr class="dep"><td colspan="' + (days.length + 1) + '">' + escapeHtml(dep) + '</td></tr>'; }
     h += '<tr><td class="nm">' + escapeHtml(s.name) + '</td>';
-    days.forEach(day => { const c = (d.cells[s.id] || {})[day]; const pp = (pend[s.id] || {})[day]; h += '<td>' + rChip(c, { times, pend: pp }) + '</td>'; });
+    days.forEach(day => {
+      const c = (d.cells[s.id] || {})[day]; const pp = (pend[s.id] || {})[day];
+      const ed = RosterState.edits[s.id + '|' + day];
+      if(rCanEdit(day)) h += '<td class="rs-tap' + (ed ? ' rs-ed' : '') + '" onclick="App.rEditCell(\'' + escapeHtml(s.id) + '\',\'' + day + '\')">' + rChip(ed || c, { times, pend: ed ? null : pp }) + '</td>';
+      else h += '<td>' + rChip(c, { times, pend: pp }) + '</td>';
+    });
     h += '</tr>';
   });
   return h + '</tbody></table></div>';
 }
+/* ---------- Manager edit mode: tap cells, then send all changes to the Owner in one go ---------- */
+function rCanEdit(day){ const st = RosterState.status; return !!(st && st.perms.propose && day >= st.today && day <= st.horizonEnd); }
+function rEditCount(){ return Object.keys(RosterState.edits).length; }
+function rSame(a, b){ return a && b && a.kind === b.kind && (a.kind !== 'SHIFT' || (a.start === b.start && a.end === b.end)); }
+function rStaffOf(id){ return ((RosterState.data && RosterState.data.staff) || []).find(x => x.id === id); }
+function rEditBarHtml(){
+  if(!RosterState.status.perms.propose) return '';
+  const n = rEditCount();
+  if(!n) return '<div class="rs-banner rs-info" style="margin:6px 0">✎ Tap any day to change a shift. When you are done, send all changes to the Owner in one go.</div>';
+  return '<div class="rs-editbar"><span>✎ <b>' + n + '</b> change' + (n > 1 ? 's' : '') + ' not sent yet</span><span class="rs-row"><button class="rs-btn" onclick="App.rClearEdits()">Clear</button><button class="rs-btn pri" onclick="App.rOpenReview()">Review &amp; send ›</button></span></div>';
+}
+function rSheetHtml(){
+  const sh = RosterState.sheet; if(!sh) return '';
+  const s = rStaffOf(sh.userId) || { name: sh.userId, department: '' };
+  const cur = ((RosterState.data.cells[sh.userId] || {})[sh.date]) || null;
+  const ed = RosterState.edits[sh.userId + '|' + sh.date];
+  const types = (RosterState.shiftTypes || []).filter(t => t.dept === s.department);
+  const opts = types.length ? types.map(t => ({ label: t.code, start: t.start, end: t.end })) : Object.keys(R_PRESETS).map(k => ({ label: k, start: R_PRESETS[k][0], end: R_PRESETS[k][1] }));
+  const now = ed || cur;
+  let h = '<div class="rs-sheet-bg" onclick="App.rCloseSheet()"></div><div class="rs-sheet">';
+  h += '<div class="rs-row" style="justify-content:space-between"><b style="font-size:15px">' + escapeHtml(s.name) + '</b><button class="rs-btn" onclick="App.rCloseSheet()">✕</button></div>';
+  h += '<div class="rs-note" style="margin:2px 0 10px">' + rLabel(sh.date) + ' · now: <b>' + (cur ? rFmt(cur) : '—') + '</b>' + (ed ? ' → <b style="color:#002E6D">' + rFmt(ed) + '</b>' : '') + '</div>';
+  if(cur && cur.kind === 'LEAVE'){ h += '<div class="rs-banner rs-warn">This day is approved leave and cannot be changed here.</div></div>'; return h; }
+  h += '<div class="rs-opts">';
+  opts.forEach(o => { const on = now && now.kind === 'SHIFT' && now.start === o.start && now.end === o.end;
+    h += '<button class="rs-opt' + (on ? ' on' : '') + '" onclick="App.rSetCell({kind:\'SHIFT\',start:\'' + o.start + '\',end:\'' + o.end + '\'})"><b>' + escapeHtml(o.label) + '</b><span>' + o.start + '–' + o.end + '</span></button>'; });
+  h += '<button class="rs-opt' + (now && now.kind === 'OFF' ? ' on' : '') + '" onclick="App.rSetCell({kind:\'OFF\'})"><b>OFF</b><span>day off</span></button></div>';
+  const cs = (now && now.kind === 'SHIFT') ? now : { start: '', end: '' };
+  h += '<div class="rs-note" style="margin-top:12px">Other time</div><div class="rs-row"><input id="rsCS" type="time" class="rs-in" value="' + cs.start + '"> – <input id="rsCE" type="time" class="rs-in" value="' + cs.end + '"><button class="rs-btn pri" onclick="App.rSetCustom()">Set</button></div>';
+  if(ed) h += '<button class="rs-btn bad" style="width:100%;margin-top:12px" onclick="App.rSetCell(null)">Undo this change</button>';
+  return h + '</div>';
+}
+function rReviewHtml(){
+  if(!RosterState.review) return '';
+  const r = RosterState.reviewChecks;
+  const list = Object.values(RosterState.edits).sort((a, b) => (a.date + a.userId).localeCompare(b.date + b.userId));
+  let h = '<div class="rs-sheet-bg" onclick="App.rCloseReview()"></div><div class="rs-sheet" style="max-height:85vh;overflow:auto">';
+  h += '<div class="rs-row" style="justify-content:space-between"><b style="font-size:15px">Send ' + list.length + ' change' + (list.length > 1 ? 's' : '') + ' to the Owner</b><button class="rs-btn" onclick="App.rCloseReview()">✕</button></div>';
+  list.forEach(e => {
+    const s = rStaffOf(e.userId); const cur = (RosterState.data.cells[e.userId] || {})[e.date];
+    const errs = r ? r.errors.filter(x => x.userId === e.userId && x.date === e.date) : [];
+    h += '<div class="rs-diff"><span>' + escapeHtml(s ? s.name : e.userId) + ' · ' + rLabel(e.date) + '</span><span class="rs-chip rs-' + rCode(cur) + '">' + (cur ? rFmt(cur) : '—') + '</span><span>→</span><span class="rs-chip rs-' + rCode(e) + '">' + rFmt(e) + '</span></div>';
+    errs.forEach(x => { h += '<div class="rs-banner rs-bad" style="margin:2px 0 6px">✗ ' + escapeHtml(x.message) + ' <a href="#" onclick="event.preventDefault();App.rCloseReview();App.rEditCell(\'' + escapeHtml(e.userId) + '\',\'' + e.date + '\')">Fix</a></div>'; });
+  });
+  if(r){
+    const other = r.errors.filter(x => !x.userId);
+    other.forEach(x => { h += '<div class="rs-banner rs-bad">✗ ' + escapeHtml(x.message) + '</div>'; });
+    if(r.needsOverride) h += '<div class="rs-banner rs-warn">Staffing falls below an approved minimum. You can still send it; the Owner decides.</div>';
+    r.warnings.slice(0, 5).forEach(x => { h += '<div class="rs-banner rs-warn">! ' + escapeHtml(x.message) + '</div>'; });
+  } else h += '<div class="rs-note">Checking…</div>';
+  h += '<div class="rs-note" style="margin-top:10px">Reason (the Owner will see this)</div><textarea id="rsReason" class="rs-in" style="width:100%" rows="2" oninput="RosterState.reason=this.value">' + escapeHtml(RosterState.reason) + '</textarea>';
+  const blocked = !r || (r.errors.length && !r.needsOverride) || RosterState.sending;
+  h += '<button id="rsSend" class="rs-btn pri" style="width:100%;margin-top:10px;padding:12px;font-size:14px" ' + (blocked ? 'disabled' : '') + ' onclick="App.rSendEdits()">' + (RosterState.sending ? 'Sending…' : 'Send to Owner for approval') + '</button>';
+  if(r && r.errors.length && !r.needsOverride) h += '<div class="rs-note">Fix the red items first.</div>';
+  return h + '</div>';
+}
+
 function rMonthHtml(){
   const ms = RosterState.monthStart; if(!ms) return '<div class="rs-note">Loading…</div>';
   const d = new Date(ms + 'T00:00:00Z'); const n = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
@@ -209,7 +283,7 @@ function rMonthHtml(){
   const days = []; for(let i = 0; i < n; i++){ const x = rAdd(ms, i); if(x >= today) days.push(x); }
   let h = '<div class="rs-row" style="justify-content:space-between;margin:6px 0"><button class="rs-btn" ' + (ms <= today ? 'disabled' : '') + ' onclick="App.rMonth(-1)">‹</button><b>' + R_MON[d.getUTCMonth()] + ' ' + d.getUTCFullYear() + (ms < today ? ' · from today' : '') + '</b><button class="rs-btn" ' + (rAdd(ms, n) > RosterState.status.horizonEnd ? 'disabled' : '') + ' onclick="App.rMonth(1)">›</button></div>';
   if(!days.length) return h + '<div class="rs-note">This month is in the past.</div>';
-  h += rDeptChips() + rGrid(days);
+  h += rDeptChips() + rEditBarHtml() + rGrid(days);
   h += '<div class="rs-note">M 07–15 · E 15–23 · N☾ 23–07 (+1) · D 07–16 · OFF weekly off · "·" outside the 3-month window' + (RosterState.status.perms.privileged ? ' · dashed = change pending (current value shown)' : '') + '</div>';
   return h;
 }
@@ -217,7 +291,7 @@ function rWeekHtml(){
   const ws = RosterState.weekStart; if(!ws) return '<div class="rs-note">Loading…</div>';
   const days = []; for(let i = 0; i < 7; i++) days.push(rAdd(ws, i));
   let h = '<div class="rs-row" style="justify-content:space-between;margin:6px 0"><button class="rs-btn" onclick="App.rWeek(-1)">‹</button><b>' + rLabel(ws) + ' – ' + rLabel(days[6]) + '</b><button class="rs-btn" onclick="App.rWeek(1)">›</button></div>';
-  return h + rDeptChips() + rGrid(days, { times: true });
+  return h + rDeptChips() + rEditBarHtml() + rGrid(days, { times: true });
 }
 function rMeHtml(){
   const m = RosterState.me; if(!m) return '<div class="rs-note">Loading…</div>';
@@ -319,6 +393,46 @@ function rDraftHtml(){
 }
 
 Object.assign(App, {
+  rStartEdit(){ RosterState.view = 'week'; renderRosterScreen(true); },
+  rEditCell(userId, date){ RosterState.sheet = { userId, date }; renderRosterScreen(true); },
+  rCloseSheet(){ RosterState.sheet = null; renderRosterScreen(true); },
+  rSetCell(val){
+    const sh = RosterState.sheet; if(!sh) return;
+    const key = sh.userId + '|' + sh.date; const cur = (RosterState.data.cells[sh.userId] || {})[sh.date];
+    if(!val || rSame(val, cur)) delete RosterState.edits[key];
+    else RosterState.edits[key] = Object.assign({ userId: sh.userId, date: sh.date }, val);
+    RosterState.sheet = null; RosterState.reviewChecks = null; renderRosterScreen(true);
+  },
+  rSetCustom(){
+    const a = (document.getElementById('rsCS') || {}).value, b = (document.getElementById('rsCE') || {}).value;
+    if(!a || !b){ showToast('Choose a start and end time.'); return; }
+    App.rSetCell({ kind: 'SHIFT', start: a, end: b });
+  },
+  rClearEdits(){ if(!confirm('Clear all changes that are not sent yet?')) return; RosterState.edits = {}; RosterState.reviewChecks = null; renderRosterScreen(true); },
+  rEditItems(){ return Object.values(RosterState.edits).map(e => ({ userId: e.userId, date: e.date, kind: e.kind, start: e.start, end: e.end })); },
+  async rOpenReview(){
+    RosterState.review = true; RosterState.reviewChecks = null; renderRosterScreen(true);
+    try{ RosterState.reviewChecks = await api('POST', '/api/roster/validate', { items: App.rEditItems() }); }
+    catch(e){ RosterState.reviewChecks = { errors: [{ message: e.message }], warnings: [] }; }
+    renderRosterScreen(true);
+  },
+  rCloseReview(){ RosterState.review = false; renderRosterScreen(true); },
+  async rSendEdits(){
+    const reason = String(RosterState.reason || '').trim();
+    if(!reason){ showToast('Please write a short reason.'); return; }
+    RosterState.sending = true; renderRosterScreen(true);
+    try{
+      const c = await api('POST', '/api/roster/changes', { reason, items: App.rEditItems() });
+      await api('POST', '/api/roster/changes/' + c.change.id + '/submit');
+      const n = rEditCount();
+      RosterState.edits = {}; RosterState.review = false; RosterState.reviewChecks = null; RosterState.reason = 'Schedule update';
+      RosterState.dataKey = null; RosterState.changes = null; RosterState.cov = null;
+      showToast(n + ' change' + (n > 1 ? 's' : '') + ' sent to the Owner for approval');
+    }catch(e){
+      RosterState.reviewChecks = (e.data && e.data.checks) || { errors: [{ message: e.message }], warnings: [] };
+    }
+    RosterState.sending = false; renderRosterScreen(true);
+  },
   rToggleMore(){ RosterState.showMore = !RosterState.showMore; renderRosterScreen(true); },
   rToggleCal(){ RosterState.showCal = !RosterState.showCal; renderRosterScreen(true); },
   rOpenApprovals(){ RosterState.filter = 'MINE'; App.rView('proposals'); },
