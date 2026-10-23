@@ -2255,3 +2255,15 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`Hotel Ops server running at http://localhost:${PORT}`);
 });
+
+// Clean shutdown when Railway stops the old container during a deploy:
+// finish open requests, then exit 0 so the platform does not report a crash.
+let shuttingDown = false;
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    if (shuttingDown) return; shuttingDown = true;
+    console.log(`${sig} received, shutting down cleanly.`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  });
+}
