@@ -148,7 +148,13 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
       await p.goto(`${BASE_URL}/g/${tok(205)}`); await p.waitForSelector('#goEn');
       log(`${label}: welcome shows "Room 205 detected from QR"`, (await p.textContent('#roomDetected')).includes('Room 205'));
       await p.screenshot({ path: `/tmp/gqr-${label}-1-welcome.png` });
+      const heroLogo = await p.evaluate(() => { const i = document.querySelector('.hero-img img'); return i && i.complete && i.naturalWidth > 0 && /brand\/logo-white-full\.png$/.test(i.src); });
+      log(`${label}: welcome uses the official NAS logo file (no typed brand name)`, heroLogo && !/Defaf|NAS HOTEL/.test(await p.textContent('body')));
       await p.click('#goEn'); await p.waitForSelector('#roomChip');
+      const hdr = async () => p.evaluate(() => { const i = document.querySelector('.bar .mark img'); return i && i.complete && i.naturalWidth > 0 ? i.src.split('/').pop() : null; });
+      log(`${label}: header shows the white English NAS logo`, (await hdr()) === 'logo-white-en.png');
+      const bar = await p.evaluate(() => getComputedStyle(document.querySelector('.bar')).backgroundColor);
+      log(`${label}: header is NAS Blue (#002E6D)`, bar === 'rgb(0, 46, 109)', bar);
       log(`${label}: dashboard with Room 205 chip and all service buttons`, (await p.textContent('#roomChip')).includes('205') && await p.locator('.tile').count() === 6 && await p.isVisible('#myBtn') && await p.isVisible('#callBtn'));
       await p.screenshot({ path: `/tmp/gqr-${label}-2-dashboard.png` });
       await p.click('#tile-hk'); await p.click('#opt-hk_bedding'); await p.fill('#noteIn', 'One extra pillow <b>please</b>');
@@ -181,6 +187,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
       await p.click('#langBtn');
       log(`${label}: Arabic switches the page to RTL with Arabic labels`, (await p.evaluate(() => document.documentElement.dir)) === 'rtl' && (await p.textContent('#reqList')).includes('مكتمل'));
       await p.click('[data-go="dash"]'); await p.screenshot({ path: `/tmp/gqr-${label}-4-arabic.png` });
+      log(`${label}: Arabic header shows the white Arabic NAS logo`, (await p.evaluate(() => { const i = document.querySelector('.bar .mark img'); return i && i.complete && i.naturalWidth > 0 ? i.src.split('/').pop() : null; })) === 'logo-white-ar.png');
       await p.click('#tile-inf');
       log(`${label}: Hotel Information opens (check-in / check-out)`, (await p.textContent('#infoList')).length > 20);
       await p.click('[data-go="dash"]'); await p.click('#callBtn');
@@ -214,7 +221,9 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
       const cards = await pa.evaluate(() => { const d = document.createElement('div'); d.innerHTML = gqrPrintHtml(GqrState.rooms); return [d.querySelectorAll('.gqp-card').length, d.querySelectorAll('.gqp-page').length]; });
       log('Print sheet: all 45 active codes on 8 A4 pages of 6', cards[0] === 45 && cards[1] === 8, JSON.stringify(cards));
       await pa.evaluate(() => { let b = document.getElementById('gqrPrint'); if(!b){ b = document.createElement('div'); b.id = 'gqrPrint'; document.body.appendChild(b); } b.innerHTML = gqrPrintHtml(GqrState.rooms); });
-      await pa.waitForTimeout(500); await pa.emulateMedia({ media: 'print' });
+      await pa.waitForTimeout(500);
+      log('Print cards use the official full-colour NAS logo', await pa.evaluate(() => { const l = [...document.querySelectorAll('#gqrPrint .gqp-logo')]; return l.length === 45 && l.every(i => i.complete && i.naturalWidth > 0 && /brand\/logo-color\.png$/.test(i.src)); }) && !/NAS HOTEL|DEFAF/.test(await pa.textContent('#gqrPrint')));
+      await pa.emulateMedia({ media: 'print' });
       await pa.pdf({ path: '/tmp/gqr-all.pdf', format: 'A4', printBackground: true });
       await pa.emulateMedia({ media: 'screen' });
       log('Print sheet renders to a PDF', require('fs').statSync('/tmp/gqr-all.pdf').size > 20000);

@@ -14,7 +14,7 @@ function gqrPng(text, px){
   const q = gqrMatrix(text), n = q.getModuleCount(), quiet = 4, cell = Math.max(2, Math.floor(px / (n + quiet * 2)));
   const size = cell * (n + quiet * 2);
   const c = document.createElement('canvas'); c.width = c.height = size;
-  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, size, size); g.fillStyle = '#132A4A';
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, size, size); g.fillStyle = '#002E6D';
   for(let r = 0; r < n; r++) for(let col = 0; col < n; col++) if(q.isDark(r, col)) g.fillRect((col + quiet) * cell, (r + quiet) * cell, cell, cell);
   return c.toDataURL('image/png');
 }
@@ -44,7 +44,7 @@ function renderGqrScreen(){
 }
 
 function gqrPrintHtml(rooms){
-  const cards = rooms.filter(r => r.enabled).map(r => '<div class="gqp-card"><div class="gqp-top"><img src="/logo.png" alt=""><div><b>NAS HOTEL</b><span>BY DEFAF HOSPITALITY</span></div></div>'
+  const cards = rooms.filter(r => r.enabled).map(r => '<div class="gqp-card"><img class="gqp-logo" src="/guest/brand/logo-color.png" alt="NAS Hotel">'
     + '<div class="gqp-room">Room ' + r.room + ' <span>غرفة ' + r.room + '</span></div><img class="gqp-qr" src="' + gqrPng(r.url, 600) + '" alt="">'
     + '<div class="gqp-cta">Scan for Guest Services</div><div class="gqp-cta ar">امسح الرمز لخدمات الضيوف</div><div class="gqp-small">No app · No login · Housekeeping · Maintenance · Coffee Shop · Reception</div></div>');
   const pages = [];
@@ -56,13 +56,13 @@ function gqrPrintHtml(rooms){
   const css = `
 .gqr-sum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:6px 0}
 .gqr-sum div{background:var(--surface,#fff);border:1px solid var(--border,#E4E7F0);border-radius:12px;padding:10px;text-align:center}
-.gqr-sum b{display:block;font-size:22px;color:#132A4A;font-variant-numeric:tabular-nums}.gqr-sum span{font-size:11.5px;color:#5C6478}
+.gqr-sum b{display:block;font-size:22px;color:#002E6D;font-variant-numeric:tabular-nums}.gqr-sum span{font-size:11.5px;color:#666666}
 .gqr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
 .gqr-card{display:flex;gap:10px;align-items:center;background:var(--surface,#fff);border:1px solid var(--border,#E4E7F0);border-radius:14px;padding:10px}
 .gqr-card img{width:96px;height:96px;image-rendering:pixelated;flex:none}
 .gqr-card.off img{opacity:.25}
 .gqr-meta{display:flex;flex-direction:column;gap:3px;min-width:0}
-.gqr-meta b{font-size:16px;color:#132A4A}.gqr-meta small{color:#5C6478;font-size:12px}
+.gqr-meta b{font-size:16px;color:#002E6D}.gqr-meta small{color:#666666;font-size:12px}
 .gqr-pill{align-self:flex-start;font-size:11px;font-weight:700;border-radius:999px;padding:2px 8px}.gqr-pill.on{background:#E3F4EA;color:#1E8A57}.gqr-pill.off{background:#F1F2F5;color:#666}
 .gqr-act{display:flex;gap:4px;flex-wrap:wrap;margin-top:2px}
 .gqr-act button{border:1px solid var(--border,#E4E7F0);background:#fff;border-radius:8px;padding:5px 8px;font-size:12px;font-weight:600}
@@ -73,15 +73,16 @@ function gqrPrintHtml(rooms){
   @page{size:A4;margin:10mm}
   body *{visibility:hidden!important}
   #gqrPrint,#gqrPrint *{visibility:visible!important}
-  #gqrPrint{display:block!important;position:absolute;left:0;top:0;width:100%}
+  #gqrPrint{display:block!important;position:absolute;left:0;top:0;width:100%;background:#FFFFFF}
+  html,body{background:#FFFFFF!important}
   .gqp-page{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:repeat(3,minmax(0,1fr));gap:6mm;height:262mm;overflow:hidden;page-break-after:always;break-after:page}
   .gqp-page:last-child{page-break-after:auto;break-after:auto}
-  .gqp-card{border:1.2mm solid #B48A55;border-radius:5mm;padding:3mm;overflow:hidden;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1.5mm;font-family:Georgia,serif;color:#132A4A;background:#FAF7F2!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  .gqp-top{display:flex;align-items:center;gap:3mm}.gqp-top img{width:9mm}.gqp-top b{display:block;letter-spacing:.25em;font-size:12pt;font-weight:400}.gqp-top span{font-size:6pt;letter-spacing:.25em;color:#B48A55}
-  .gqp-room{font-size:18pt;line-height:1.1}.gqp-room span{font-size:14pt;color:#B48A55;margin-inline-start:3mm}
-  .gqp-qr{width:40mm;height:40mm;image-rendering:pixelated}
-  .gqp-cta{font-size:11pt}.gqp-cta.ar{direction:rtl;font-family:Tahoma,sans-serif}
-  .gqp-small{font-size:6.5pt;color:#6A7180;font-family:Arial,sans-serif;text-align:center}
+  .gqp-card{border:1mm solid #002E6D;border-bottom-width:3mm;border-bottom-color:#DBA5AB;border-radius:5mm;padding:4mm 3mm 3mm;overflow:hidden;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;gap:1mm;font-family:'DIN Next LT Arabic','DIN Next LT Pro','Segoe UI',Arial,sans-serif;color:#002E6D;background:#FFFFFF!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .gqp-logo{height:12mm;width:auto}
+  .gqp-room{font-size:18pt;line-height:1.1;font-weight:500}.gqp-room span{font-size:15pt;margin-inline-start:3mm;padding-inline-start:3mm;border-inline-start:.6mm solid #DBA5AB}
+  .gqp-qr{width:38mm;height:38mm;image-rendering:pixelated}
+  .gqp-cta{font-size:11pt}.gqp-cta.ar{direction:rtl}
+  .gqp-small{font-size:6.5pt;color:#666666;text-align:center}
 }`;
   const el = document.createElement('style'); el.textContent = css; document.head.appendChild(el);
 })();

@@ -28,7 +28,7 @@
 
   const T = {
     en: {
-      welcome: 'Welcome to', hotel: 'NAS Hotel', by: 'by Defaf Hospitality', detected: 'Room {r} detected from QR',
+      welcome: 'Welcome to', welcome2: 'Welcome', hotel: 'NAS Hotel', by: 'by Defaf Hospitality', detected: 'Room {r} detected from QR',
       tip: 'Scan, choose language, request service instantly.', gs: 'Guest Services', gsSub: "We're here to make your stay more comfortable.",
       room: 'Room {r}', lang: 'العربية',
       hk: 'Housekeeping', hkS: 'Room cleaning, extra items', mt: 'Maintenance', mtS: 'Report an issue', cf: 'Coffee Shop', cfS: 'Food & beverages to your room',
@@ -51,7 +51,7 @@
       demo: 'Demo · sample data · nothing is sent to staff', status: { SENT: 'Sent', AWAITING_CONFIRMATION: 'Awaiting confirmation', IN_PROGRESS: 'In progress', COMPLETED: 'Completed', CANCELLED: 'Cancelled' }
     },
     ar: {
-      welcome: 'أهلاً بك في', hotel: 'فندق ناس', by: 'ضفاف للضيافة', detected: 'تم التعرف على الغرفة {r} من رمز QR',
+      welcome: 'أهلاً بك في', welcome2: 'أهلاً وسهلاً', hotel: 'فندق ناس', by: 'ضفاف للضيافة', detected: 'تم التعرف على الغرفة {r} من رمز QR',
       tip: 'امسح الرمز، اختر اللغة، واطلب الخدمة فوراً.', gs: 'خدمات الضيوف', gsSub: 'نحن هنا لنجعل إقامتك أكثر راحة.',
       room: 'غرفة {r}', lang: 'English',
       hk: 'التدبير المنزلي', hkS: 'تنظيف الغرفة، مستلزمات إضافية', mt: 'الصيانة', mtS: 'الإبلاغ عن مشكلة', cf: 'المقهى', cfS: 'مأكولات ومشروبات إلى غرفتك',
@@ -94,15 +94,17 @@
   }
 
   // ---------------------------------------------------------------- views
-  const header = () => `<header class="bar"><div class="mark"><img src="${window.GUEST_ASSET_BASE || '/'}logo.png" alt=""><div><b>${esc(t('hotel').toUpperCase())}</b><span>${esc(t('by'))}</span></div></div>
+  // Official NAS Hotel logo files only (brand kit) — never typed text.
+  const BRAND = () => (window.GUEST_ASSET_BASE || '/') + 'guest/brand/';
+  const header = () => `<header class="bar"><div class="mark"><img src="${BRAND()}${S.lang === 'ar' ? 'logo-white-ar' : 'logo-white-en'}.png" alt="${esc(t('hotel'))}"></div>
     <button class="lang" id="langBtn">${esc(t('lang'))}</button></header>`;
   const backBtn = (to = 'dash') => `<button class="back" data-go="${to}">${svg('back')}${esc(t('back'))}</button>`;
 
   function vWelcome(){
     const r = S.session.room;
-    return `<div class="hero-img"><div><img src="${window.GUEST_ASSET_BASE || '/'}logo.png" alt=""><b>NAS HOTEL</b><span>by Defaf Hospitality</span></div></div>
+    return `<div class="hero-img"><div><img src="${BRAND()}logo-white-full.png" alt="NAS Hotel · فندق ناس"></div></div>
       <section class="welcome">
-        <h1><small>${esc(T.en.welcome)}</small>${esc(T.en.hotel)}</h1>
+        <h1>${esc(T.en.welcome2)}<small dir="rtl">${esc(T.ar.welcome2)}</small></h1>
         <div class="roomline">${svg('bed', 'ic')}<span id="roomDetected">${esc(T.en.detected.replace('{r}', r))}</span></div>
         <div class="rule"></div>
         <button class="big navy" id="goEn">${svg('globe', 'ic')}<span>English</span>${svg('chev', 'go')}</button>
@@ -222,7 +224,7 @@
       <button class="cta" id="callMeBtn" ${S.busy ? 'disabled' : ''}>${svg('phone')}${esc(t('callMe'))}</button></main>`;
   }
   function vError(msg){
-    return `<div class="hero-img"><div><img src="${window.GUEST_ASSET_BASE || '/'}logo.png" alt=""><b>NAS HOTEL</b></div></div><section class="welcome"><h1 style="font-size:26px">${esc(T.en.bad)}<br><span dir="rtl">${esc(T.ar.bad)}</span></h1><p>${esc(msg || T.en.badS)}<br><span dir="rtl">${esc(T.ar.badS)}</span></p></section>`;
+    return `<div class="hero-img"><div><img src="${BRAND()}logo-white-full.png" alt="NAS Hotel · فندق ناس"></div></div><section class="welcome"><h1 style="font-size:26px">${esc(T.en.bad)}<br><span dir="rtl">${esc(T.ar.bad)}</span></h1><p>${esc(msg || T.en.badS)}<br><span dir="rtl">${esc(T.ar.badS)}</span></p></section>`;
   }
   function vSheet(){
     if(!S.sheet) return '';
