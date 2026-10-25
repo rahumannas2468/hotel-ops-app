@@ -17,7 +17,7 @@ const path = require('path');
 const http = require('http');
 
 const REPO_ROOT = path.join(__dirname, '..');
-const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js', 'task-timer.spec.js', 'dashboard-image.spec.js', 'leave.spec.js', 'multi-staff.spec.js', 'phase1-ops.spec.js', 'phase2-ops.spec.js', 'whatsapp.spec.js', 'roster.spec.js', 'leave2.spec.js'];
+const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js', 'task-timer.spec.js', 'dashboard-image.spec.js', 'leave.spec.js', 'multi-staff.spec.js', 'phase1-ops.spec.js', 'phase2-ops.spec.js', 'whatsapp.spec.js', 'roster.spec.js', 'leave2.spec.js', 'guestqr.spec.js'];
 // WhatsApp Guest Services (2026-10): only whatsapp.spec.js's server gets the
 // WhatsApp feature switched on — in MOCK mode (nothing is ever sent to Meta)
 // with test-only secrets. Every other spec runs with WhatsApp OFF, proving the
@@ -26,6 +26,8 @@ const SPEC_ENV = {
   // 3-Month Roster (Phase 1): only this spec's server may enable the feature.
   'roster.spec.js': { ROSTER_V2_ALLOWED: '1' },
   'leave2.spec.js': { ROSTER_V2_ALLOWED: '1' },
+  // Guest QR Services: only this spec's server has the public guest routes on.
+  'guestqr.spec.js': { GUEST_QR_ENABLED: '1' },
   'whatsapp.spec.js': { WHATSAPP_ENABLED: '1', WA_SEND_MODE: 'mock', WA_SIM_ENABLED: '1', WA_APP_SECRET: 'ci-test-app-secret', WA_VERIFY_TOKEN: 'ci-test-verify-token' },
 };
 const PORT = process.env.PORT || 8080;
@@ -98,7 +100,10 @@ async function runSpec(specName, index) {
 
 (async () => {
   let allPassed = true;
+  // Optional: `node tests/run-all.js guestqr.spec.js` runs just the named spec(s).
+  const only = process.argv.slice(2);
   for (let i = 0; i < SPECS.length; i++) {
+    if (only.length && !only.includes(SPECS[i])) continue;
     const ok = await runSpec(SPECS[i], i);
     if (!ok) allPassed = false;
   }

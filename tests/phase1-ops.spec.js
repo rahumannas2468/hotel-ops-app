@@ -416,6 +416,15 @@ function ymd(d){ return d.toISOString().slice(0,10); }
     const reportsStillWork = await pageOwner.evaluate(async () => { const r = await api('GET', '/api/reports/summary?period=daily'); return !!r.report; });
     log('Existing Task Reports API still works and is unaffected by Ops data', reportsStillWork);
 
+    // Guest QR Services (2026-10): without GUEST_QR_ENABLED=1 the public guest routes do not exist.
+    {
+      const { BASE_URL } = require('./helpers/login');
+      const { DatabaseSync } = require('node:sqlite');
+      const t = new DatabaseSync(process.env.HOTEL_DB_PATH).prepare('SELECT token FROM guest_qr WHERE room=101').get().token;
+      const r1 = await fetch(`${BASE_URL}/api/guest/${t}/session`);
+      const r2 = await fetch(`${BASE_URL}/api/guest/${t}/requests`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'hk_towels', clientKey: 'abcdefgh1234' }) });
+      log('Guest QR public routes are off unless GUEST_QR_ENABLED=1 (404)', r1.status === 404 && r2.status === 404);
+    }
   } catch (e) {
     log('UNEXPECTED EXCEPTION', false, e.stack || String(e));
   } finally {
