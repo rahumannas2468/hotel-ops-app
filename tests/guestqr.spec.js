@@ -39,7 +39,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     const cat = s1.data.catalog;
     log('Catalog: housekeeping, maintenance, coffee (with prices), reception and complaint items', ['Housekeeping', 'Maintenance', 'Coffee Shop', 'Reception'].every(d => cat.some(c => c.dept === d)) && cat.some(c => c.key === 'cp_complaint') && cat.filter(c => c.dept === 'Coffee Shop').every(c => c.price > 0));
     log('Hotel information is included', Array.isArray(s1.data.info) && s1.data.info.length > 0);
-    log('The session reveals no guest name, booking or earlier requests', JSON.stringify(Object.keys(s1.data).sort()) === '["catalog","hotel","info","room"]' && !/guest_name|booking|folio/i.test(JSON.stringify(s1.data)));
+    log('The session reveals no guest name, booking or earlier requests', JSON.stringify(Object.keys(s1.data).sort()) === '["catalog","hotel","info","menu","room"]' && !/guest_name|booking|folio/i.test(JSON.stringify(s1.data)));
     const bad = await g('GET', `/api/guest/notarealtoken123456789/session`);
     log('An unknown QR token is refused (404)', bad.status === 404);
     const html = await fetch(`${BASE_URL}/g/${T101}`); const htmlText = await html.text();
@@ -121,7 +121,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     log('The photo is not readable without a staff login (401)', phAnon.status === 401);
 
     // ================================================== rate limit (room 113)
-    const T113 = tok(113); const kinds = ['hk_water', 'hk_toiletries', 'hk_bedding', 'hk_linen', 'hk_laundry', 'mt_tv', 'mt_wifi'];
+    const T113 = tok(113); const kinds = ['hk_water', 'hk_toiletries', 'hk_pillow', 'hk_linen', 'hk_laundry', 'mt_tv', 'mt_wifi'];
     const st = [];
     for (const k of kinds) st.push((await g('POST', `/api/guest/${T113}/requests`, { kind: k, clientKey: ck() })).status);
     log('Rate limit: the 7th request from one room within 10 minutes is refused (429)', st.slice(0, 6).every(s => s === 201) && st[6] === 429, st.join(','));
@@ -157,7 +157,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
       log(`${label}: header is NAS Blue (#002E6D)`, bar === 'rgb(0, 46, 109)', bar);
       log(`${label}: dashboard with Room 205 chip and all service buttons`, (await p.textContent('#roomChip')).includes('205') && await p.locator('.tile').count() === 6 && await p.isVisible('#myBtn') && await p.isVisible('#callBtn'));
       await p.screenshot({ path: `/tmp/gqr-${label}-2-dashboard.png` });
-      await p.click('#tile-hk'); await p.click('#opt-hk_bedding'); await p.fill('#noteIn', 'One extra pillow <b>please</b>');
+      await p.click('#tile-hk'); await p.click('#opt-hk_pillow'); await p.fill('#noteIn', 'One extra pillow <b>please</b>');
       await p.click('#sendBtn'); await p.click('#yesBtn'); await p.waitForSelector('#refOut');
       const ref = await p.textContent('#refOut');
       log(`${label}: housekeeping request → tracking screen with reference and timeline`, /^NAS-205-\d{4}$/.test(ref) && (await p.textContent('#timeline')).includes('Sent'));
@@ -165,20 +165,23 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
       await p.screenshot({ path: `/tmp/gqr-${label}-3-tracking.png` });
       // coffee
       await p.click('#newReqBtn'); await p.click('#tile-cf');
+      await p.evaluate(() => document.querySelectorAll('.pc .pimg img').forEach(i => { i.loading = 'eager'; }));
       await p.waitForFunction(() => [...document.querySelectorAll('.pc .pimg img')].every(i => i.complete));
-      const cards = await p.evaluate(() => [...document.querySelectorAll('.pc')].map(c => { const i = c.querySelector('.pimg img'); return { ok: !!i && i.naturalWidth > 0, name: !!c.querySelector('.pname').textContent, price: /\d/.test(c.querySelector('.price').textContent) }; }));
-      log(`${label}: coffee shows 8 product cards, each with its photo, name and price`, cards.length === 8 && cards.every(c => c.ok && c.name && c.price), JSON.stringify(cards.filter(c => !c.ok)));
+      const nCf = cat.filter(c => c.dept === 'Coffee Shop').length;
+      const cards = await p.evaluate(() => [...document.querySelectorAll('.pc')].map(c => { const i = c.querySelector('.pimg img'); return { ok: i ? i.naturalWidth > 0 : !!c.querySelector('.pimg .ph'), name: !!c.querySelector('.pname').textContent, price: /\d/.test(c.querySelector('.price').textContent) }; }));
+      log(`${label}: coffee shows every menu item as a card with a photo (or branded placeholder), name and price`, cards.length === nCf && cards.every(c => c.ok && c.name && c.price), JSON.stringify(cards.filter(c => !c.ok)));
       const cols = await p.evaluate(() => getComputedStyle(document.querySelector('.pgrid')).gridTemplateColumns.split(' ').length);
       log(`${label}: coffee cards are a 2-column grid on the phone`, cols === 2, String(cols));
-      log(`${label}: minus is disabled at 0 and Send order is disabled with an empty cart`, await p.isDisabled('#minus-cf_latte') && await p.isDisabled('#orderBtn'));
-      await p.click('#plus-cf_latte'); await p.click('#plus-cf_latte'); await p.click('#plus-cf_juice'); await p.click('#minus-cf_juice'); await p.click('#plus-cf_tea');
+      log(`${label}: empty cart → no cart bar`, await p.evaluate(() => document.querySelector('#cartBar').hidden));
+      await p.click('#add-cf_latte'); await p.click('#plus-cf_latte'); await p.click('#add-cf_juice'); await p.click('#minus-cf_juice'); await p.click('#add-cf_tea');
       const tot = await p.textContent('#total');
       const exp = cat.find(c => c.key === 'cf_latte').price * 2 + cat.find(c => c.key === 'cf_tea').price;
       log(`${label}: coffee quantities and total update (${exp} SAR)`, tot.startsWith(String(exp)), tot);
       log(`${label}: selected cards are highlighted with a quantity badge`, await p.evaluate(() => document.querySelector('#card-cf_latte').classList.contains('sel') && document.querySelector('#qb-cf_latte').textContent === '2' && document.querySelector('#qb-cf_juice').hidden && !document.querySelector('#card-cf_juice').classList.contains('sel')));
       const obar = await p.evaluate(() => { const r = document.querySelector('.orderbar').getBoundingClientRect(); return Math.abs(r.bottom - window.innerHeight) < 2 && document.querySelector('#cartCount').textContent.includes('3'); });
-      log(`${label}: order bar with item count and total stays at the bottom of the screen`, obar);
+      log(`${label}: cart bar with item count and total stays at the bottom of the screen`, obar);
       await p.screenshot({ path: `/tmp/gqr-${label}-5-coffee.png` });
+      await p.click('#viewCartBtn'); await p.waitForSelector('#cartList');
       await p.click('#orderBtn'); await p.click('#yesBtn'); await p.waitForSelector('#refOut');
       log(`${label}: coffee order shows "Awaiting confirmation"`, (await p.textContent('#timeline')).includes('Awaiting confirmation'));
       // maintenance with photo

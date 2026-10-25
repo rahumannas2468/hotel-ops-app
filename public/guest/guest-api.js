@@ -11,6 +11,7 @@ window.GuestAPI = (function(){
   return {
     session: (tok) => call('GET', '/api/guest/' + encodeURIComponent(tok) + '/session'),
     create: (tok, body) => call('POST', '/api/guest/' + encodeURIComponent(tok) + '/requests', body),
-    track: (tok, list) => call('POST', '/api/guest/' + encodeURIComponent(tok) + '/track', { requests: list })
+    track: (tok, list) => call('POST', '/api/guest/' + encodeURIComponent(tok) + '/track', { requests: list }),
+    rate: (tok, body) => call('POST', '/api/guest/' + encodeURIComponent(tok) + '/rate', body)
   };
 })();
