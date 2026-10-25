@@ -3472,6 +3472,8 @@ function renderOpsScreen(){
   if(OpsState.view === 'gqr' && typeof renderGqrScreen === 'function') return renderGqrScreen();
   // Guest Feedback (2026-10) — Owner/Admin + Manager only; screen in guestfb-admin.js
   if(OpsState.view === 'gfb' && typeof renderGfbScreen === 'function') return renderGfbScreen();
+  // Coffee Shop Menu (2026-10) — Guest QR digital menu; screen in guestmenu-admin.js
+  if(OpsState.view === 'gm' && typeof renderGmScreen === 'function') return renderGmScreen();
   return renderOpsHub();
 }
 
@@ -3494,6 +3496,9 @@ function renderOpsHub(){
   if(isAdmin()){
     html += adminHubCardHtml('🏷️','Room QR Codes','Scan links for every room','App.opsOpenRoomQr()');
     if(typeof renderGqrScreen === 'function') html += adminHubCardHtml('🔳','Guest QR Codes','Guest Services stickers · print, disable, statistics','App.gqrOpen()');
+  }
+  if(typeof gmCanOpen === 'function' && gmCanOpen()){
+    html += adminHubCardHtml('☕','Coffee Shop Menu','Guest QR menu · prices, photos, sold out','App.gmOpen()');
   }
   if(typeof gfbCanView === 'function' && gfbCanView()){
     html += adminHubCardHtml('⭐','Guest Feedback','Guest star ratings &amp; reviews · private to management','App.gfbOpen()');

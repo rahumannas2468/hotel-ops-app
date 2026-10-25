@@ -192,12 +192,14 @@
      swaps to the same placeholder (no broken-image icons). Prices are
      VAT-inclusive; the server recomputes every total. */
   const CAT_ICON = { coffee: 'cup', tea: 'tea', drinks: 'glass', juice: 'juice', bakery: 'bread', sandwiches: 'sandwich', snacks: 'snack' };
-  const MENU_BASE = () => (window.GUEST_ASSET_BASE || '/') + 'guest/menu/';
   const menu = () => S.session.menu || { demo: false, vatRate: 0.15, categories: [] };
   const cfItems = () => S.session.catalog.filter(c => c.dept === 'Coffee Shop');
   const ph = i => `<span class="ph">${svg(CAT_ICON[i.cat] || 'cup')}<small>${esc(t('photoSoon'))}</small></span>`;
-  const menuPhoto = i => i.photo
-    ? `<img src="${MENU_BASE()}${esc(i.photo)}.jpg" alt="" loading="lazy" decoding="async" width="400" height="260" data-fallback="${esc(CAT_ICON[i.cat] || 'cup')}">`
+  // Server gives an absolute same-origin path ("/guest/menu/…" or "/api/guest/<token>/menu-photo/…");
+  // the browser preview gives a relative one. Anything else is ignored.
+  const photoSrc = u => typeof u !== 'string' ? null : /^\/(guest\/menu|api\/guest)\//.test(u) ? u : /^(\.\/)?guest\/menu\/[a-z0-9_]+\.jpg$/.test(u) ? u : /^data:image\/(jpeg|png|webp);base64,/.test(u) ? u : null;
+  const menuPhoto = i => photoSrc(i.photoUrl)
+    ? `<img src="${esc(photoSrc(i.photoUrl))}" alt="" loading="lazy" decoding="async" width="400" height="260" data-fallback="${esc(CAT_ICON[i.cat] || 'cup')}">`
     : ph(i);
   const money = n => (Math.round(n * 100) / 100).toFixed(2).replace(/\.00$/, '');
   const pct = () => Math.round(menu().vatRate * 100);

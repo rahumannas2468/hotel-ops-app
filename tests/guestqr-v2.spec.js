@@ -82,12 +82,12 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     log('Every menu item: SAR price, EN + AR description, category and availability', cf.every(c => c.price > 0 && c.descEn && c.descAr && menu.categories.some(m => m.key === c.cat) && typeof c.available === 'boolean'));
     log('Some items are marked Unavailable', cf.filter(c => !c.available).length >= 1);
     let photoOk = true, nPhotos = 0;
-    for (const c of cf.filter(c => c.photo)) {
-      const r = await fetch(`${BASE_URL}/guest/menu/${c.photo}.jpg`); nPhotos++;
+    for (const c of cf.filter(c => c.photoUrl)) {
+      const r = await fetch(BASE_URL + c.photoUrl); nPhotos++;
       const b = Buffer.from(await r.arrayBuffer());
       if (r.status !== 200 || !/image\/jpeg/.test(r.headers.get('content-type')) || b[0] !== 0xFF || b[1] !== 0xD8 || b.length < 5000) photoOk = false;
     }
-    log(`Every product photo is served from this server as a real JPEG (${nPhotos} photos, no external links)`, photoOk && nPhotos >= 8 && cf.every(c => !c.photo || /^[a-z_]+$/.test(c.photo)));
+    log(`Every product photo is served from this server as a real JPEG (${nPhotos} photos, no external links)`, photoOk && nPhotos >= 8 && cf.every(c => !c.photoUrl || /^\/guest\/menu\/[a-z_]+\.jpg$/.test(c.photoUrl)));
     const off = cf.find(c => !c.available);
     const offR = await req(106, { kind: 'coffee_order', items: [{ key: off.key, qty: 1 }] });
     log('Ordering an unavailable item is refused (409)', offR.status === 409 && offR.data.unavailable === off.key);
@@ -254,7 +254,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
       await p.evaluate(() => document.querySelectorAll('.pc .pimg img').forEach(i => { i.loading = 'eager'; }));
       await p.waitForFunction(() => [...document.querySelectorAll('.pc .pimg img')].every(i => i.complete));
       const imgs = await p.evaluate(() => ({ photos: [...document.querySelectorAll('.pc .pimg img')].filter(i => i.naturalWidth > 0).length, broken: [...document.querySelectorAll('.pc .pimg img')].filter(i => !i.naturalWidth).length, ph: document.querySelectorAll('.pc .pimg .ph').length, cards: document.querySelectorAll('.pc').length }));
-      log(`${label}: product photos load, others show the branded placeholder, none broken`, imgs.broken === 0 && imgs.photos === cf.filter(c => c.photo).length && imgs.photos + imgs.ph === imgs.cards && !badImg.length, JSON.stringify(imgs));
+      log(`${label}: product photos load, others show the branded placeholder, none broken`, imgs.broken === 0 && imgs.photos === cf.filter(c => c.photoUrl).length && imgs.photos + imgs.ph === imgs.cards && !badImg.length, JSON.stringify(imgs));
       const cols = await p.evaluate(() => getComputedStyle(document.querySelector('.pgrid')).gridTemplateColumns.split(' ').length);
       log(`${label}: two-column product grid`, cols === 2);
       await p.click('#add-cf_spanish'); await p.click('#plus-cf_spanish'); await p.click('#add-cf_croissant'); await p.click('#add-cf_lemonmint');
