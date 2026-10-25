@@ -37,7 +37,7 @@
       noRoom: 'No need to enter your room number.', noRoomS: 'We detected your room from the QR code.',
       back: 'Back to Services', choose: 'What do you need?', note: 'Add a note (optional)', noteReq: 'Please describe the request', time: 'Wake-up time',
       photo: 'Add a photo (optional)', photoBtn: 'Take or choose photo', photoRemove: 'Remove', send: 'Send request', sending: 'Sending…',
-      cfTitle: 'Coffee Shop', cfSub: 'Delivered to your room', total: 'Total', sar: 'SAR', order: 'Send order', cfNote: 'Our team will call your room to confirm before preparing. Payment is settled after confirmation.',
+      cfTitle: 'Coffee Shop', cfSub: 'Delivered to your room', total: 'Total', sar: 'SAR', order: 'Send order', nItems: '{n} items selected', less: 'Remove one', more: 'Add one', cfNotePh: 'e.g. no sugar, extra milk', cfNote: 'Our team will call your room to confirm before preparing. Payment is settled after confirmation.',
       confirmT: 'Send this request?', confirmCf: 'Send this order for confirmation?', yes: 'Yes, send', cancel: 'Cancel',
       reqId: 'Request ID', roomN: 'Room Number', requested: 'Requested', newReq: 'New Request',
       sSent: 'Sent', sSentD: 'Your request has been sent to our team.', sAcc: 'Accepted', sAccD: 'Our team has accepted your request.',
@@ -60,7 +60,7 @@
       noRoom: 'لا حاجة لإدخال رقم الغرفة.', noRoomS: 'تم التعرف على غرفتك من رمز QR.',
       back: 'العودة إلى الخدمات', choose: 'ماذا تحتاج؟', note: 'أضف ملاحظة (اختياري)', noteReq: 'يرجى وصف الطلب', time: 'وقت الإيقاظ',
       photo: 'أضف صورة (اختياري)', photoBtn: 'التقط أو اختر صورة', photoRemove: 'إزالة', send: 'إرسال الطلب', sending: 'جارٍ الإرسال…',
-      cfTitle: 'المقهى', cfSub: 'التوصيل إلى غرفتك', total: 'المجموع', sar: 'ريال', order: 'إرسال الطلب', cfNote: 'سيتصل فريقنا بغرفتك للتأكيد قبل التحضير. يتم الدفع بعد التأكيد.',
+      cfTitle: 'المقهى', cfSub: 'التوصيل إلى غرفتك', total: 'المجموع', sar: 'ريال', order: 'إرسال الطلب', nItems: 'العناصر المختارة: {n}', less: 'إزالة واحد', more: 'إضافة واحد', cfNotePh: 'مثال: بدون سكر، حليب إضافي', cfNote: 'سيتصل فريقنا بغرفتك للتأكيد قبل التحضير. يتم الدفع بعد التأكيد.',
       confirmT: 'إرسال هذا الطلب؟', confirmCf: 'إرسال الطلب للتأكيد؟', yes: 'نعم، أرسل', cancel: 'إلغاء',
       reqId: 'رقم الطلب', roomN: 'رقم الغرفة', requested: 'وقت الطلب', newReq: 'طلب جديد',
       sSent: 'تم الإرسال', sSentD: 'تم إرسال طلبك إلى فريقنا.', sAcc: 'تم القبول', sAccD: 'قبل فريقنا طلبك.',
@@ -84,6 +84,7 @@
   };
   const t = (k, v) => { let s = T[S.lang][k]; if(v) for(const x in v) s = s.replace('{' + x + '}', v[x]); return s; };
   const nm = o => S.lang === 'ar' ? o.ar : o.en;
+  const desc = o => (S.lang === 'ar' ? o.descAr : o.descEn) || '';
   const fmtTime = ms => ms ? new Date(ms).toLocaleString(S.lang === 'ar' ? 'ar-SA-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   const fmtClock = ms => ms ? new Date(ms).toLocaleTimeString(S.lang === 'ar' ? 'ar-SA-u-nu-latn' : 'en-GB', { hour: '2-digit', minute: '2-digit' }) : '';
   const uid = () => (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -165,19 +166,44 @@
     return h;
   }
 
-  function vCoffee(){
+  // Coffee Shop — photo menu cards (2-column grid on phones). Photos live in
+  // /guest/menu/<item key>.jpg (same origin, CSP-safe); an item without a photo
+  // (e.g. one added later in the WhatsApp catalog) shows a branded placeholder.
+  const MENU_PHOTOS = ['cf_espresso', 'cf_latte', 'cf_cappuccino', 'cf_arabic', 'cf_tea', 'cf_juice', 'cf_croissant', 'cf_sandwich'];
+  const menuPhoto = i => MENU_PHOTOS.includes(i.key)
+    ? `<img src="${BRAND().replace(/brand\/$/, 'menu/')}${esc(i.key)}.jpg" alt="" loading="lazy" decoding="async" width="400" height="260">`
+    : `<span class="ph">${svg('cup')}</span>`;
+  function cartTotals(){
     const items = deptItems('Coffee Shop');
-    const total = items.reduce((s, i) => s + (S.cart[i.key] || 0) * (i.price || 0), 0);
-    const count = Object.values(S.cart).reduce((a, b) => a + b, 0);
-    let h = header() + backBtn() + `<main class="page"><div class="head"><div class="badge">${svg('cup')}</div><div><h2>${esc(t('cfTitle'))}</h2><p>${esc(t('cfSub'))}</p></div></div><div class="menu">`;
-    h += items.map(i => `<div class="mi"><span><b>${esc(nm(i))}</b><small>${i.price != null ? i.price + ' ' + esc(t('sar')) : ''}</small></span>
-      <span class="step"><button data-qty="-1" data-key="${esc(i.key)}" aria-label="−" id="minus-${esc(i.key)}">−</button><span id="qty-${esc(i.key)}">${S.cart[i.key] || 0}</span><button data-qty="1" data-key="${esc(i.key)}" aria-label="+" id="plus-${esc(i.key)}">+</button></span></div>`).join('');
-    h += `</div><div class="field"><label for="noteIn">${esc(t('note'))}</label><textarea id="noteIn" maxlength="500">${esc(S.note)}</textarea></div>
-      <div class="total"><span>${esc(t('total'))}</span><span id="total">${total} ${esc(t('sar'))}</span></div>
+    return { items, total: items.reduce((s, i) => s + (S.cart[i.key] || 0) * (i.price || 0), 0), count: Object.values(S.cart).reduce((a, b) => a + b, 0) };
+  }
+  function vCoffee(){
+    const { items, total, count } = cartTotals();
+    let h = header() + backBtn() + `<main class="page coffee"><div class="head"><div class="badge">${svg('cup')}</div><div><h2>${esc(t('cfTitle'))}</h2><p>${esc(t('cfSub'))}</p></div></div><div class="pgrid" id="menuGrid">`;
+    h += items.map(i => { const q = S.cart[i.key] || 0, k = esc(i.key);
+      return `<article class="pc${q ? ' sel' : ''}" id="card-${k}"><div class="pimg">${menuPhoto(i)}<span class="qbadge" id="qb-${k}"${q ? '' : ' hidden'}>${q}</span></div>
+      <div class="pbody"><b class="pname">${esc(nm(i))}</b>${desc(i) ? `<small class="pdesc">${esc(desc(i))}</small>` : ''}
+      <div class="prow"><span class="price">${i.price != null ? `${i.price} <small>${esc(t('sar'))}</small>` : ''}</span>
+      <span class="step"><button data-qty="-1" data-key="${k}" aria-label="${esc(t('less'))} ${esc(nm(i))}" id="minus-${k}"${q ? '' : ' disabled'}>−</button><span id="qty-${k}" aria-live="polite">${q}</span><button data-qty="1" data-key="${k}" aria-label="${esc(t('more'))} ${esc(nm(i))}" id="plus-${k}"${q >= 10 ? ' disabled' : ''}>+</button></span></div></div></article>`; }).join('');
+    h += `</div><div class="field"><label for="noteIn">${esc(t('note'))}</label><textarea id="noteIn" maxlength="500" placeholder="${esc(t('cfNotePh'))}">${esc(S.note)}</textarea></div>
       <div class="warn">${esc(t('cfNote'))}</div>`;
     if(S.error) h += `<div class="err" id="err">${esc(S.error)}</div>`;
-    h += `<button class="cta" id="orderBtn" ${count && !S.busy ? '' : 'disabled'}>${esc(S.busy ? t('sending') : t('order'))}</button></main>`;
+    h += `</main><div class="orderbar"><div class="ob-sum"><small id="cartCount">${esc(t('nItems', { n: count }))}</small><b><span id="total">${total} ${esc(t('sar'))}</span></b></div>
+      <button class="cta" id="orderBtn" ${count && !S.busy ? '' : 'disabled'}>${esc(S.busy ? t('sending') : t('order'))}</button></div>`;
     return h;
+  }
+  // Quantity changes update the cards in place (no re-render: photos stay put, no flicker).
+  function updCoffee(k){
+    const q = S.cart[k] || 0, { total, count } = cartTotals();
+    const set = (id, fn) => { const el = document.getElementById(id); if(el) fn(el); };
+    set('qty-' + k, el => { el.textContent = q; });
+    set('qb-' + k, el => { el.textContent = q; el.hidden = !q; });
+    set('card-' + k, el => el.classList.toggle('sel', !!q));
+    set('minus-' + k, el => { el.disabled = !q; });
+    set('plus-' + k, el => { el.disabled = q >= 10; });
+    set('total', el => { el.textContent = total + ' ' + t('sar'); });
+    set('cartCount', el => { el.textContent = t('nItems', { n: count }); });
+    set('orderBtn', el => { el.disabled = !count || S.busy; });
   }
 
   function timeline(r){
@@ -300,7 +326,7 @@
       return go('svc', { dept: d, pick: null, note: '', photo: null });
     }
     if(b.dataset.pick){ S.pick = b.dataset.pick; S.error = null; S.dup = null; return render(); }
-    if(b.dataset.qty){ const k = b.dataset.key; S.cart[k] = Math.max(0, Math.min(10, (S.cart[k] || 0) + Number(b.dataset.qty))); if(!S.cart[k]) delete S.cart[k]; return render(); }
+    if(b.dataset.qty){ const k = b.dataset.key; S.cart[k] = Math.max(0, Math.min(10, (S.cart[k] || 0) + Number(b.dataset.qty))); if(!S.cart[k]) delete S.cart[k]; return S.view === 'coffee' && $('#card-' + k) ? updCoffee(k) : render(); }
     if(b.id === 'photoBtn'){ $('#photoIn').click(); return; }
     if(b.id === 'photoDel'){ S.photo = null; return render(); }
     if(b.dataset.sheet === 'no'){ S.sheet = null; return render(); }

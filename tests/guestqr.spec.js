@@ -165,10 +165,20 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
       await p.screenshot({ path: `/tmp/gqr-${label}-3-tracking.png` });
       // coffee
       await p.click('#newReqBtn'); await p.click('#tile-cf');
+      await p.waitForFunction(() => [...document.querySelectorAll('.pc .pimg img')].every(i => i.complete));
+      const cards = await p.evaluate(() => [...document.querySelectorAll('.pc')].map(c => { const i = c.querySelector('.pimg img'); return { ok: !!i && i.naturalWidth > 0, name: !!c.querySelector('.pname').textContent, price: /\d/.test(c.querySelector('.price').textContent) }; }));
+      log(`${label}: coffee shows 8 product cards, each with its photo, name and price`, cards.length === 8 && cards.every(c => c.ok && c.name && c.price), JSON.stringify(cards.filter(c => !c.ok)));
+      const cols = await p.evaluate(() => getComputedStyle(document.querySelector('.pgrid')).gridTemplateColumns.split(' ').length);
+      log(`${label}: coffee cards are a 2-column grid on the phone`, cols === 2, String(cols));
+      log(`${label}: minus is disabled at 0 and Send order is disabled with an empty cart`, await p.isDisabled('#minus-cf_latte') && await p.isDisabled('#orderBtn'));
       await p.click('#plus-cf_latte'); await p.click('#plus-cf_latte'); await p.click('#plus-cf_juice'); await p.click('#minus-cf_juice'); await p.click('#plus-cf_tea');
       const tot = await p.textContent('#total');
       const exp = cat.find(c => c.key === 'cf_latte').price * 2 + cat.find(c => c.key === 'cf_tea').price;
       log(`${label}: coffee quantities and total update (${exp} SAR)`, tot.startsWith(String(exp)), tot);
+      log(`${label}: selected cards are highlighted with a quantity badge`, await p.evaluate(() => document.querySelector('#card-cf_latte').classList.contains('sel') && document.querySelector('#qb-cf_latte').textContent === '2' && document.querySelector('#qb-cf_juice').hidden && !document.querySelector('#card-cf_juice').classList.contains('sel')));
+      const obar = await p.evaluate(() => { const r = document.querySelector('.orderbar').getBoundingClientRect(); return Math.abs(r.bottom - window.innerHeight) < 2 && document.querySelector('#cartCount').textContent.includes('3'); });
+      log(`${label}: order bar with item count and total stays at the bottom of the screen`, obar);
+      await p.screenshot({ path: `/tmp/gqr-${label}-5-coffee.png` });
       await p.click('#orderBtn'); await p.click('#yesBtn'); await p.waitForSelector('#refOut');
       log(`${label}: coffee order shows "Awaiting confirmation"`, (await p.textContent('#timeline')).includes('Awaiting confirmation'));
       // maintenance with photo
