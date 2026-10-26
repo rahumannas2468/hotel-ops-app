@@ -137,7 +137,7 @@ function resolvePeriodBounds(period, params){
 // Departments whose staff can be assigned operational tasks — used for the
 // Employee Performance table. Kept here (not in shared-data.js) because it
 // is purely a reporting concern, not a validation rule.
-const OPERATIONAL_DEPTS = ['Reception','Housekeeping','Maintenance','Coffee Shop'];
+const OPERATIONAL_DEPTS = ['Reception','Housekeeping','Maintenance','Coffee Shop','Laundry'];
 
 /**
  * Build the full report for an arbitrary [startMs,endMs) window (already
