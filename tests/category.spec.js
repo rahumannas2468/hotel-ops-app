@@ -30,7 +30,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     const bodyBeforeCategory = await pageRecep.textContent('.modal-sheet');
     log('New Task form has no separate "Department" step label', !/\d\.\s*Department/.test(bodyBeforeCategory));
     const catChipsText = await pageRecep.locator('.field-label:has-text("2. Type of Task") + .chip-row .chip').allTextContents();
-    log('Category step shows exactly the 4 categories', JSON.stringify(catChipsText.map(t => t.trim()).sort()) === JSON.stringify(['COFFEE SHOP', 'HOUSEKEEPING', 'MAINTENANCE', 'RECEPTION'].sort()), JSON.stringify(catChipsText));
+    log('Category step shows exactly the 5 categories (Laundry added 2026-10)', JSON.stringify(catChipsText.map(t => t.trim()).sort()) === JSON.stringify(['COFFEE SHOP', 'HOUSEKEEPING', 'LAUNDRY', 'MAINTENANCE', 'RECEPTION'].sort()), JSON.stringify(catChipsText));
 
     // Pick COFFEE SHOP category -> only its 3 task types should show, dept auto-set
     await pageRecep.click('.chip:has-text("COFFEE SHOP")');
