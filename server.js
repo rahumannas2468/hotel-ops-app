@@ -75,6 +75,7 @@ const ESCALATION = require('./escalation');
 const WHATSAPP = require('./whatsapp');
 const ROSTER = require('./roster'); // 3-Month Staff Roster, Phase 1 (2026-10) — inert unless ROSTER_V2_ALLOWED=1 and the flag is on
 const LEAVE2 = require('./leave2'); // Employee self-service leave, Phase 3 (2026-10) — inert unless enabled (dev only)
+const GUESTQR = require('./guestqr'); // Guest QR Services (2026-10) — public routes inert unless GUEST_QR_ENABLED=1
 
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -326,11 +327,13 @@ setInterval(() => {
 const MIME = {
   '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8',
   '.js':'application/javascript; charset=utf-8', '.json':'application/json; charset=utf-8',
-  '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon',
+  '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon', '.jpg':'image/jpeg', '.webp':'image/webp',
 };
 function serveStatic(req, res, urlPath){
   // Public privacy policy (needed for Meta App Review / WhatsApp): /privacy
   let rel = urlPath === '/' ? '/index.html' : (urlPath === '/privacy' || urlPath === '/privacy/') ? '/privacy.html' : urlPath;
+  // Guest QR page: /g/<room token> always serves the guest app; the token is read client-side.
+  if(/^\/g\/[A-Za-z0-9_-]{16,64}\/?$/.test(urlPath)) rel = '/guest/index.html';
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
   if(!filePath.startsWith(PUBLIC_DIR)){ res.writeHead(403, securityHeaders()); return res.end('Forbidden'); }
   fs.readFile(filePath, (err, data) => {
@@ -353,7 +356,7 @@ function serveStatic(req, res, urlPath){
     // data already had). Root-caused during the 2026-09 admin-config
     // rollout — see the Tamil deployment report for the full trail
     // (shared-data.js -> /api/constants -> loadConstants() -> here).
-    else if(rel === '/index.html' || rel === '/app.js' || rel === '/style.css' || rel === '/whatsapp-ui.js'){
+    else if(rel === '/index.html' || rel === '/app.js' || rel === '/style.css' || rel === '/whatsapp-ui.js' || rel.startsWith('/guest/')){
       headers['Cache-Control'] = 'no-cache, must-revalidate';
     }
     res.writeHead(200, headers);
@@ -2228,6 +2231,7 @@ SCHEDULER.startScheduler();
 // 3-Month Staff Roster routes (/api/roster/*)
 ROSTER.register({ route, authenticate, sendJSON, readBody });
 LEAVE2.register({ route, authenticate, sendJSON, readBody });
+GUESTQR.register({ route, authenticate, sendJSON, readBody, clientIp });
 
 const server = http.createServer(async (req, res) => {
   try{
@@ -2237,6 +2241,18 @@ const server = http.createServer(async (req, res) => {
     if(req.method === 'OPTIONS'){
       res.writeHead(204, Object.assign({}, corsHeaders(), securityHeaders()));
       return res.end();
+    }
+
+    // Guest domain (e.g. guest.hotelnas.com.sa, set with GUEST_HOST): ONLY the
+    // guest pages and guest APIs exist there — the staff app, staff login and
+    // every staff API answer 404 on that host, so guests never see staff screens.
+    const GUEST_HOST = String(process.env.GUEST_HOST || '').toLowerCase();
+    if(GUEST_HOST && String(req.headers.host || '').toLowerCase().split(':')[0] === GUEST_HOST){
+      const guestApi = /^\/api\/(guest|stay)\//.test(pathname);
+      const guestPage = pathname === '/' || /^\/(g|f)\/[A-Za-z0-9_-]{16,64}\/?$/.test(pathname) || /^\/guest\//.test(pathname) || /^\/(favicon\.ico|hotel-bg\.jpg|icons\/[a-z0-9-]+\.png)$/.test(pathname);
+      if(pathname.startsWith('/api/') && !guestApi) return sendJSON(res, 404, { error:'Not found.' });
+      if(!pathname.startsWith('/api/') && !guestPage){ res.writeHead(404, Object.assign({ 'Content-Type':'text/plain' }, securityHeaders())); return res.end('Not found'); }
+      if(pathname === '/') return serveStatic(req, res, '/guest/landing.html');
     }
 
     if(pathname.startsWith('/api/')){

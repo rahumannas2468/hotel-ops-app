@@ -85,7 +85,8 @@ const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/logi
     await pageA.waitForTimeout(300);
     await pageA.locator('.um-role-edit .chip', { hasText: 'Maintenance' }).click();
     await pageA.locator('button:has-text("Save Role")').click();
-    await pageA.waitForTimeout(600);
+    // Wait (up to 10 s) for the re-render instead of a fixed 600 ms pause (CI flake).
+    await pageA.waitForFunction(() => /MAINTENANCE[\s\S]*?Juwel Mia[\s\S]*?Maintenance/i.test((document.querySelector('#mainArea') || {}).textContent || ''), null, { timeout: 10000 }).catch(() => {});
     const bodyTextA3 = await pageA.textContent('#mainArea');
     log('Changing Role to Maintenance moves Juwel into the Maintenance group with matching Department', /MAINTENANCE[\s\S]*?Juwel Mia[\s\S]*?Maintenance/i.test(bodyTextA3));
 
@@ -115,14 +116,14 @@ const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/logi
     await pageD.fill('#loginUsername', 'turkey');
     await pageD.fill('#loginPassword', 'whatever-not-checked');
     await pageD.click('button:has-text("LOGIN")');
-    await pageD.waitForTimeout(600);
+    await pageD.waitForFunction(() => /disabled/i.test((document.querySelector('#loginCard') || {}).textContent || ''), null, { timeout: 8000 }).catch(() => {});
     const loginErrText = await pageD.textContent('#loginCard').catch(() => '');
     log('Disabled account is refused at login', /disabled/i.test(loginErrText));
     await disabledLoginCtx.close();
 
     const turkeyCard2 = pageA.locator('.um-card', { hasText: 'Turkey' });
     await turkeyCard2.locator('button:has-text("Enable")').click();
-    await pageA.waitForTimeout(500);
+    await pageA.waitForFunction(() => /Turkey[\s\S]{0,40}ACTIVE/.test(document.querySelector('#mainArea').textContent), null, { timeout: 8000 }).catch(() => {});
     const bodyTextA5 = await pageA.textContent('#mainArea');
     log('Turkey shows ACTIVE again after the admin re-enables the account', /Turkey[\s\S]{0,40}ACTIVE/.test(bodyTextA5));
 

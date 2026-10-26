@@ -138,9 +138,10 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     await pageMobile.fill('#loginUsername', 'ahmad');
     await pageMobile.fill('#loginPassword', readSeedPassword('ahmad'));
     await pageMobile.click('button:has-text("LOGIN")');
-    await pageMobile.waitForTimeout(700);
+    // Wait for the outcome (slow CI runners need more than a fixed 700 ms).
+    await pageMobile.waitForSelector('#fcPass1:visible, #appShell:visible', { timeout: 10000 }).catch(() => {});
     const fc1m = await pageMobile.locator('#fcPass1').isVisible().catch(() => false);
-    if (fc1m) { await pageMobile.fill('#fcPass1', 'RegTest123'); await pageMobile.fill('#fcPass2', 'RegTest123'); await pageMobile.click('button:has-text("SET PASSWORD")'); await pageMobile.waitForTimeout(700); }
+    if (fc1m) { await pageMobile.fill('#fcPass1', 'RegTest123'); await pageMobile.fill('#fcPass2', 'RegTest123'); await pageMobile.click('button:has-text("SET PASSWORD")'); await pageMobile.waitForSelector('#appShell:visible', { timeout: 10000 }).catch(() => {}); }
     log('Mobile viewport: login + forced password change works', await pageMobile.locator('#appShell').isVisible());
     // NAS UI Redesign (2026-09): the old fixed full-screen #bgPhoto layer
     // was removed in favor of a single inline, rounded-corner hotel photo

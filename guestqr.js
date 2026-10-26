@@ -1,0 +1,840 @@
+'use strict';
+/* =========================================================
+   Guest QR Services (2026-10, prototype)
+
+   A guest scans the QR sticker in the room -> https://<host>/g/<token>
+   -> the guest page (public/guest/) shows that room, no login, no app.
+   Every request becomes a normal Hotel Ops task (tasks table, NEW,
+   unassigned) in the department's existing queue — the same task system
+   WhatsApp Guest Services uses — and the guest can follow its status.
+
+   Trust model: a scan proves only that someone saw the sticker, never that
+   they are the guest of that room. Therefore:
+   - The page shows NO guest name, booking, folio or earlier requests.
+   - "My requests" lists only requests made from this browser, each read
+     with its own random tracking key (only its hash is stored).
+   - Anything that costs money (Coffee Shop) is created as "awaiting staff
+     confirmation": staff call the room before preparing or charging.
+   - Per-token and per-IP rate limits, duplicate and replay protection,
+     server-side validation of every field, small image-only uploads.
+   - Tokens are random, per room, can be disabled and regenerated (the old
+     sticker stops working immediately).
+
+   Safety: purely additive tables. All public routes answer 404 unless the
+   server runs with GUEST_QR_ENABLED=1, so deploying this file changes
+   nothing until that is switched on deliberately.
+========================================================= */
+const crypto = require('crypto');
+const { db } = require('./db');
+const CONFIG = require('./config');
+const NOTIFY = require('./notify');
+const AUDIT = require('./audit');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS guest_qr (
+  room INTEGER PRIMARY KEY,
+  token TEXT NOT NULL UNIQUE,
+  version INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  scans INTEGER NOT NULL DEFAULT 0,
+  last_scan_at INTEGER,
+  created_at INTEGER NOT NULL,
+  rotated_at INTEGER,
+  rotated_by TEXT
+);
+CREATE TABLE IF NOT EXISTS guest_qr_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ref TEXT UNIQUE,
+  room INTEGER NOT NULL,
+  qr_version INTEGER NOT NULL,
+  dept TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  title_ar TEXT NOT NULL,
+  items TEXT,
+  amount REAL,
+  note TEXT,
+  has_photo INTEGER NOT NULL DEFAULT 0,
+  needs_confirm INTEGER NOT NULL DEFAULT 0,
+  track_hash TEXT NOT NULL,
+  client_key TEXT,
+  ip_hash TEXT,
+  task_id INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gqr_req_room ON guest_qr_requests(room, kind, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_gqr_req_client ON guest_qr_requests(room, client_key);
+CREATE TABLE IF NOT EXISTS guest_qr_photos (
+  request_id INTEGER PRIMARY KEY,
+  mime TEXT NOT NULL,
+  data_uri TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+-- Guest ratings (1-5 stars + optional text), one per completed request.
+-- PRIVATE: read only through the management functions below (Owner / Admin
+-- and Manager). No task, notification, audit or staff screen copies the
+-- stars or the text.
+CREATE TABLE IF NOT EXISTS guest_qr_ratings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  request_id INTEGER NOT NULL UNIQUE,
+  task_id INTEGER,
+  room INTEGER NOT NULL,
+  dept TEXT NOT NULL,
+  grp TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),
+  comment TEXT,
+  ip_hash TEXT,
+  created_at INTEGER NOT NULL,
+  ack_by TEXT,
+  ack_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_gqr_rating_time ON guest_qr_ratings(created_at);
+CREATE TABLE IF NOT EXISTS guest_qr_scans (
+  room INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  scans INTEGER NOT NULL DEFAULT 0,
+  requests INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (room, day)
+);
+`);
+
+const ACTOR = 'guest-qr';
+const clock = { offsetMs: 0, now(){ return Date.now() + this.offsetMs; } };
+const enabled = () => process.env.GUEST_QR_ENABLED === '1';
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+const genToken = () => crypto.randomBytes(18).toString('base64url');           // 24 chars, 144 bits
+const dayRiyadh = (t) => new Date(t + 3 * 3600000).toISOString().slice(0, 10);
+const fail = (code, error, extra) => Object.assign({ error, code }, extra || {});
+
+/* ---------------------------------------------------------------- catalog
+   Guest-facing services, built from the Hotel Ops task types guests can
+   actually ask for (shared-data.js TASK_TYPES: Room Cleaning, Extra Towels,
+   Extra Pillow, Extra Linen, Housekeeping, Lost & Found, AC / Electrical /
+   Plumbing / Water / TV / Internet problems, Maintenance, Guest Complaint,
+   Other). Each item lands in that task type's normal department queue with
+   its normal SLA. Internal types (Room Check, Checkout Check, deliveries,
+   recurring work) and anything HR / leave / roster / payroll are NOT here.
+   Complaints carry the Guest Complaint Log category (complaints.js).
+   This list is QR-only: the WhatsApp catalog (wa_catalog, max 10 rows per
+   WhatsApp list) is left untouched. */
+const SERVICES = [
+  // key, dept, en, ar, desc_en, desc_ar, task_type, priority, field, complaint_category
+  ['hk_clean', 'Housekeeping', 'Room cleaning', 'تنظيف الغرفة', 'Full room service', 'تنظيف كامل للغرفة', 'Room Cleaning', 'Normal', 'note'],
+  ['hk_towels', 'Housekeeping', 'Extra towels', 'مناشف إضافية', 'Bath and hand towels', 'مناشف حمام ويد', 'Extra Towels', 'Normal', 'note'],
+  ['hk_pillow', 'Housekeeping', 'Extra pillows', 'وسائد إضافية', 'Soft or firm pillow', 'وسادة ناعمة أو صلبة', 'Extra Pillow', 'Normal', 'note'],
+  ['hk_blanket', 'Housekeeping', 'Extra blanket', 'بطانية إضافية', 'Warm blanket', 'بطانية دافئة', 'Extra Linen', 'Normal', 'note'],
+  ['hk_linen', 'Housekeeping', 'Change bed linen', 'تغيير البياضات', 'Fresh bed sheets', 'شراشف سرير نظيفة', 'Extra Linen', 'Normal', 'note'],
+  ['hk_water', 'Housekeeping', 'Drinking water', 'مياه شرب', 'Bottled water', 'مياه معبأة', 'Housekeeping', 'Normal', 'note'],
+  ['hk_tissue', 'Housekeeping', 'Bathroom tissue', 'مناديل الحمام', 'Toilet and facial tissue', 'ورق الحمام والمناديل', 'Housekeeping', 'Normal', 'note'],
+  ['hk_toiletries', 'Housekeeping', 'Bathroom amenities', 'مستلزمات الحمام', 'Soap, shampoo, dental kit', 'صابون، شامبو، أدوات أسنان', 'Housekeeping', 'Normal', 'note'],
+  ['hk_trash', 'Housekeeping', 'Trash collection', 'جمع النفايات', 'We empty the bins', 'إفراغ سلال النفايات', 'Housekeeping', 'Normal', 'note'],
+  ['hk_laundry', 'Housekeeping', 'Laundry pickup', 'استلام الغسيل', 'We collect from your room', 'نستلم الملابس من غرفتك', 'Housekeeping', 'Normal', 'note'],
+  ['hk_lost', 'Housekeeping', 'Report a lost item', 'الإبلاغ عن غرض مفقود', 'Tell us what you lost', 'أخبرنا بما فقدته', 'Lost & Found', 'Normal', 'note-required'],
+  ['hk_other', 'Housekeeping', 'Other housekeeping request', 'طلب آخر للتدبير المنزلي', 'Describe what you need', 'اكتب ما تحتاجه', 'Housekeeping', 'Normal', 'note-required'],
+  ['mt_ac', 'Maintenance', 'Air conditioner', 'المكيف', 'Not cooling, noisy or leaking', 'لا يبرد، صوت مرتفع أو تسريب', 'AC Problem', 'Urgent', 'note'],
+  ['mt_tv', 'Maintenance', 'Television', 'التلفاز', 'No signal or remote issue', 'لا توجد إشارة أو مشكلة في الريموت', 'TV Problem', 'Normal', 'note'],
+  ['mt_wifi', 'Maintenance', 'Wi-Fi', 'الواي فاي', 'Cannot connect or slow', 'لا يمكن الاتصال أو بطيء', 'Internet / Wi-Fi Problem', 'Normal', 'note'],
+  ['mt_light', 'Maintenance', 'Lighting', 'الإنارة', 'A light is not working', 'إنارة لا تعمل', 'Electrical Problem', 'Normal', 'note'],
+  ['mt_power', 'Maintenance', 'Electrical / sockets', 'الكهرباء / المقابس', 'No power or a socket not working', 'انقطاع الكهرباء أو مقبس لا يعمل', 'Electrical Problem', 'Urgent', 'note'],
+  ['mt_water', 'Maintenance', 'Bathroom / plumbing', 'الحمام / السباكة', 'Toilet, drain, shower, hot water', 'المرحاض، التصريف، الدش، الماء الساخن', 'Plumbing Problem', 'Normal', 'note'],
+  ['mt_leak', 'Maintenance', 'Water leakage', 'تسريب مياه', 'Water leaking in the room', 'تسريب مياه في الغرفة', 'Water Problem', 'Urgent', 'note'],
+  ['mt_door', 'Maintenance', 'Door lock / key card', 'قفل الباب / البطاقة', 'Door or key card problem', 'مشكلة في الباب أو البطاقة', 'Maintenance', 'Urgent', 'note'],
+  ['mt_furniture', 'Maintenance', 'Furniture', 'الأثاث', 'Broken chair, table, wardrobe…', 'كرسي أو طاولة أو خزانة تالفة…', 'Maintenance', 'Normal', 'note'],
+  ['mt_other', 'Maintenance', 'Other maintenance issue', 'مشكلة صيانة أخرى', 'Describe the problem', 'اكتب المشكلة', 'Maintenance', 'Normal', 'note-required'],
+  ['rc_desk', 'Reception', 'Front desk assistance', 'مساعدة مكتب الاستقبال', 'A receptionist will help you', 'سيساعدك موظف الاستقبال', 'Other', 'Normal', 'note'],
+  ['rc_luggage', 'Reception', 'Luggage assistance', 'المساعدة بالأمتعة', 'Porter to your room', 'حمل الأمتعة من غرفتك', 'Other', 'Normal', 'note'],
+  ['rc_wakeup', 'Reception', 'Wake-up call', 'مكالمة إيقاظ', 'Choose a time', 'اختر الوقت', 'Other', 'Normal', 'time'],
+  ['rc_taxi', 'Reception', 'Taxi assistance', 'المساعدة في طلب سيارة أجرة', 'Tell us the time and destination', 'أخبرنا بالوقت والوجهة', 'Other', 'Normal', 'note-required'],
+  ['rc_room', 'Reception', 'Room enquiry', 'استفسار عن الغرفة', 'Extend stay, room change, billing', 'تمديد الإقامة، تغيير الغرفة، الفاتورة', 'Other', 'Normal', 'note-required'],
+  ['rc_late', 'Reception', 'Late check-out request', 'طلب مغادرة متأخرة', 'Subject to availability', 'حسب التوفر', 'Other', 'Normal', 'note'],
+  ['rc_general', 'Reception', 'General assistance', 'مساعدة عامة', 'Ask Reception anything', 'اسأل الاستقبال عن أي شيء', 'Other', 'Normal', 'note'],
+  ['rc_call', 'Reception', 'Please call my room', 'يرجى الاتصال بغرفتي', 'Reception will phone you', 'سيتصل بك الاستقبال', 'Other', 'Normal', null],
+  ['cp_cleanliness', 'Reception', 'Room cleanliness', 'نظافة الغرفة', 'The room was not clean', 'الغرفة لم تكن نظيفة', 'Guest Complaint', 'Urgent', 'note', 'Cleanliness'],
+  ['cp_staff', 'Reception', 'Staff service', 'خدمة الموظفين', 'Service or behaviour', 'الخدمة أو التعامل', 'Guest Complaint', 'Urgent', 'note', 'Staff Behavior'],
+  ['cp_noise', 'Reception', 'Noise', 'الإزعاج', 'Noise in or near the room', 'ضوضاء في الغرفة أو بالقرب منها', 'Guest Complaint', 'Urgent', 'note', 'Noise'],
+  ['cp_ac', 'Reception', 'Air conditioning', 'التكييف', 'Room too hot or too cold', 'الغرفة حارة أو باردة جداً', 'Guest Complaint', 'Urgent', 'note', 'Air Conditioning'],
+  ['cp_mt_delay', 'Reception', 'Maintenance delay', 'تأخر الصيانة', 'A repair is taking too long', 'إصلاح يستغرق وقتاً طويلاً', 'Guest Complaint', 'Urgent', 'note', 'Maintenance Delay'],
+  ['cp_hk_delay', 'Reception', 'Housekeeping delay', 'تأخر التدبير المنزلي', 'A housekeeping request is late', 'طلب التدبير المنزلي متأخر', 'Guest Complaint', 'Urgent', 'note', 'Housekeeping Delay'],
+  ['cp_complaint', 'Reception', 'Other complaint', 'شكوى أخرى', 'Tell us what went wrong', 'أخبرنا بما حدث', 'Guest Complaint', 'Urgent', 'note-required', 'Other'],
+];
+const isComplaint = (key) => /^cp_/.test(key);
+const DEPT_FALLBACK = { Housekeeping: 'Housekeeping', Maintenance: 'Maintenance', 'Coffee Shop': 'Room Service Delivery', Reception: 'Other' };
+
+/* ---------------------------------------------------------------- Coffee Shop menu
+   DEMO MENU — sample items, prices and availability for the prototype only.
+   The real NAS Coffee Shop menu, prices and availability are NOT confirmed,
+   so this list is used only when the server runs with GUEST_QR_DEMO_MENU=1
+   (tests / browser preview). Without it the guest page keeps the existing
+   Coffee Shop items from the Hotel Ops catalog (wa_catalog) — nothing here
+   reaches production by itself.
+   Prices are VAT-inclusive (Saudi VAT 15 %, to be confirmed by Accounts). */
+const VAT_RATE = 0.15;
+const MENU_CATS = [
+  ['coffee', 'Coffee', 'القهوة'], ['tea', 'Tea', 'الشاي'], ['drinks', 'Drinks', 'المشروبات'], ['juice', 'Juice', 'العصائر'],
+  ['bakery', 'Bakery', 'المخبوزات'], ['sandwiches', 'Sandwiches', 'السندويشات'], ['snacks', 'Snacks', 'الوجبات الخفيفة'],
+];
+const DEMO_MENU = [
+  // key, cat, en, ar, desc_en, desc_ar, price, available, photo
+  ['cf_espresso', 'coffee', 'Espresso', 'إسبريسو', 'Rich single shot', 'جرعة مركّزة غنية', 10, 1, 1],
+  ['cf_americano', 'coffee', 'Americano', 'أمريكانو', 'Espresso with hot water', 'إسبريسو مع ماء ساخن', 12, 1, 0],
+  ['cf_cappuccino', 'coffee', 'Cappuccino', 'كابتشينو', 'Espresso, steamed milk, deep foam', 'إسبريسو مع حليب ورغوة كثيفة', 16, 1, 1],
+  ['cf_latte', 'coffee', 'Latte', 'لاتيه', 'Smooth espresso with milk', 'إسبريسو ناعم مع الحليب', 16, 1, 1],
+  ['cf_spanish', 'coffee', 'Spanish latte', 'سبانش لاتيه', 'Latte with sweetened condensed milk', 'لاتيه مع الحليب المكثف المحلى', 18, 1, 0],
+  ['cf_mocha', 'coffee', 'Mocha', 'موكا', 'Espresso, chocolate and milk', 'إسبريسو مع الشوكولاتة والحليب', 18, 1, 0],
+  ['cf_arabic', 'coffee', 'Arabic coffee', 'قهوة عربية', 'With cardamom, served with dates', 'بالهيل، تقدم مع التمر', 12, 1, 1],
+  ['cf_karak', 'tea', 'Karak tea', 'شاي كرك', 'Spiced milk tea', 'شاي بالحليب والبهارات', 9, 1, 0],
+  ['cf_tea', 'tea', 'Black tea', 'شاي أسود', 'Classic tea, fresh mint on request', 'شاي كلاسيكي، نعناع عند الطلب', 8, 1, 1],
+  ['cf_green', 'tea', 'Green tea', 'شاي أخضر', 'Light and refreshing', 'خفيف ومنعش', 9, 1, 0],
+  ['cf_hotchoc', 'drinks', 'Hot chocolate', 'شوكولاتة ساخنة', 'Creamy cocoa with milk', 'كاكاو كريمي بالحليب', 16, 1, 0],
+  ['cf_iced_latte', 'drinks', 'Iced latte', 'لاتيه مثلج', 'Espresso and cold milk over ice', 'إسبريسو وحليب بارد مع الثلج', 18, 1, 0],
+  ['cf_soft', 'drinks', 'Soft drink', 'مشروب غازي', 'Can — flavour confirmed by phone', 'علبة — يتم تأكيد النكهة هاتفياً', 6, 1, 0],
+  ['cf_juice', 'juice', 'Fresh orange juice', 'عصير برتقال طازج', 'Freshly squeezed', 'معصور طازجاً', 15, 1, 1],
+  ['cf_lemonmint', 'juice', 'Lemon mint', 'ليمون بالنعناع', 'Fresh lemon blended with mint', 'ليمون طازج مع النعناع', 14, 1, 0],
+  ['cf_mango', 'juice', 'Mango juice', 'عصير مانجو', 'Fresh mango', 'مانجو طازجة', 15, 0, 0],
+  ['cf_croissant', 'bakery', 'Croissant', 'كرواسون', 'Butter croissant', 'كرواسون بالزبدة', 9, 1, 1],
+  ['cf_choc_croissant', 'bakery', 'Chocolate croissant', 'كرواسون بالشوكولاتة', 'Filled with chocolate', 'محشو بالشوكولاتة', 11, 1, 0],
+  ['cf_muffin', 'bakery', 'Blueberry muffin', 'مافن التوت الأزرق', 'Baked daily', 'يخبز يومياً', 10, 0, 0],
+  ['cf_cookies', 'bakery', 'Cookies (2 pcs)', 'كوكيز (قطعتان)', 'Chocolate chip', 'برقائق الشوكولاتة', 8, 1, 0],
+  ['cf_sandwich', 'sandwiches', 'Club sandwich', 'كلوب ساندويتش', 'Chicken, egg, lettuce, tomato, fries', 'دجاج، بيض، خس، طماطم، بطاطس', 24, 1, 1],
+  ['cf_chicken', 'sandwiches', 'Chicken sandwich', 'ساندويتش دجاج', 'Grilled chicken, garlic sauce', 'دجاج مشوي مع صوص الثوم', 22, 1, 0],
+  ['cf_cheese', 'sandwiches', 'Cheese sandwich', 'ساندويتش جبن', 'Toasted, mixed cheese', 'محمص بالأجبان المشكلة', 16, 1, 0],
+  ['cf_halloumi', 'sandwiches', 'Halloumi sandwich', 'ساندويتش حلومي', 'Grilled halloumi, tomato, rocket', 'حلومي مشوي، طماطم، جرجير', 18, 1, 0],
+  ['cf_fruit', 'snacks', 'Fresh fruit cup', 'كوب فواكه طازجة', 'Seasonal fruit', 'فواكه موسمية', 14, 1, 0],
+  ['cf_nuts', 'snacks', 'Mixed nuts', 'مكسرات مشكلة', 'Roasted, lightly salted', 'محمصة وقليلة الملح', 10, 1, 0],
+  ['cf_chips', 'snacks', 'Potato chips', 'رقائق البطاطس', 'Classic salted', 'مملحة كلاسيكية', 5, 1, 0],
+];
+const demoMenuOn = () => process.env.GUEST_QR_DEMO_MENU === '1';
+// Existing Hotel Ops coffee items (wa_catalog) mapped to a menu category.
+const WA_CAT = { cf_espresso: 'coffee', cf_latte: 'coffee', cf_cappuccino: 'coffee', cf_arabic: 'coffee', cf_tea: 'tea', cf_juice: 'juice', cf_croissant: 'bakery', cf_sandwich: 'sandwiches' };
+const PHOTO_KEYS = new Set(DEMO_MENU.filter(m => m[8]).map(m => m[0]));
+
+/* Coffee Shop menu manager (Ops → Coffee Shop Menu). The menu lives in
+   guest_menu, seeded once from DEMO_MENU (every row flagged demo=1).
+   What guests see:
+   - menu PUBLISHED by the Owner  → this table (real menu, no demo banner);
+   - not published + GUEST_QR_DEMO_MENU=1 (tests / preview) → this table, labelled DEMO;
+   - otherwise → the existing Hotel Ops coffee items (wa_catalog), unchanged.
+   Owner / Admin edits items, prices, photos and publishes; Owner / Admin,
+   Manager and Coffee Shop staff can mark items available / sold out.
+   Nothing is ever hard-deleted — items are hidden (active=0). */
+db.exec(`
+CREATE TABLE IF NOT EXISTS guest_menu (
+  key TEXT PRIMARY KEY,
+  cat TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  title_ar TEXT NOT NULL,
+  desc_en TEXT NOT NULL DEFAULT '',
+  desc_ar TEXT NOT NULL DEFAULT '',
+  price REAL NOT NULL,
+  available INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  photo_mime TEXT,
+  photo_data TEXT,
+  photo_ver INTEGER NOT NULL DEFAULT 0,
+  demo INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER,
+  updated_by TEXT
+);
+CREATE TABLE IF NOT EXISTS guest_qr_settings (key TEXT PRIMARY KEY, value TEXT);
+`);
+(function seedMenu(){
+  if(db.prepare('SELECT COUNT(*) n FROM guest_menu').get().n) return;
+  const ins = db.prepare('INSERT INTO guest_menu (key,cat,title_en,title_ar,desc_en,desc_ar,price,available,active,sort_order,demo) VALUES (?,?,?,?,?,?,?,?,1,?,1)');
+  DEMO_MENU.forEach((m, i) => ins.run(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], i * 10));
+})();
+const getSetting = (k) => { const r = db.prepare('SELECT value FROM guest_qr_settings WHERE key=?').get(k); return r ? r.value : null; };
+const setSetting = (k, v) => db.prepare('INSERT INTO guest_qr_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, v == null ? null : String(v));
+const menuPublished = () => getSetting('menu_published') === '1';
+const menuFromDb = () => menuPublished() || demoMenuOn();
+
+function waCoffee(){
+  try{ return db.prepare("SELECT * FROM wa_catalog WHERE active=1 AND dept='Coffee Shop' ORDER BY sort_order").all(); }
+  catch(e){ return []; }   // WhatsApp module not loaded (e.g. isolated test)
+}
+// photoUrl needs the room token (uploaded photos are served under /api/guest/<token>/…).
+function menuItems(token){
+  if(menuFromDb()){
+    const demo = !menuPublished();
+    return db.prepare('SELECT * FROM guest_menu WHERE active=1 ORDER BY sort_order, key').all().map(r => ({
+      key: r.key, dept: 'Coffee Shop', cat: r.cat, en: r.title_en, ar: r.title_ar, descEn: r.desc_en, descAr: r.desc_ar, price: r.price, available: !!r.available,
+      photoUrl: r.photo_data ? (token ? `/api/guest/${token}/menu-photo/${r.key}?v=${r.photo_ver}` : null) : (PHOTO_KEYS.has(r.key) ? `/guest/menu/${r.key}.jpg` : null), demo }));
+  }
+  return waCoffee().map(r => ({ key: r.key, dept: 'Coffee Shop', cat: WA_CAT[r.key] || 'drinks', en: r.title_en, ar: r.title_ar,
+    descEn: r.desc_en || '', descAr: r.desc_ar || '', price: r.price, available: true, photoUrl: PHOTO_KEYS.has(r.key) ? `/guest/menu/${r.key}.jpg` : null, demo: false }));
+}
+function catalog(token){
+  const items = SERVICES.map(e => ({ key: e[0], dept: e[1], en: e[2], ar: e[3], descEn: e[4], descAr: e[5], taskType: e[6], priority: e[7],
+    price: null, field: e[8], complaint: isComplaint(e[0]), complaintCategory: e[9] || null }));
+  for(const m of menuItems(token)) items.push(Object.assign({ taskType: 'Room Service Delivery', priority: 'Normal', field: 'note', complaint: false }, m));
+  return items;
+}
+const round2 = (n) => Math.round(n * 100) / 100;
+function vatSplit(total){ const vat = round2(total * VAT_RATE / (1 + VAT_RATE)); return { subtotal: round2(total - vat), vat, total: round2(total) }; }
+function hotelInfo(){
+  try{
+    return db.prepare('SELECT key, title_en, title_ar, body_en, body_ar FROM wa_hotel_info WHERE active=1 ORDER BY sort_order').all()
+      .map(r => ({ key: r.key, en: r.title_en, ar: r.title_ar, bodyEn: r.body_en, bodyAr: r.body_ar }));
+  }catch(e){ return []; }
+}
+
+/* ---------------------------------------------------------------- tokens */
+function ensureTokens(){
+  const rooms = db.prepare('SELECT number FROM rooms ORDER BY number').all();
+  const ins = db.prepare('INSERT OR IGNORE INTO guest_qr (room, token, created_at) VALUES (?,?,?)');
+  for(const r of rooms) ins.run(r.number, genToken(), clock.now());
+}
+ensureTokens();
+
+function resolve(token){
+  if(typeof token !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(token)) return fail(404, 'This QR code is not recognised. Please contact Reception.');
+  const q = db.prepare('SELECT * FROM guest_qr WHERE token=?').get(token);
+  if(!q) return fail(404, 'This QR code is not recognised. Please contact Reception.');
+  if(!q.enabled) return fail(410, 'This QR code is currently switched off. Please contact Reception.');
+  const room = db.prepare('SELECT enabled FROM rooms WHERE number=?').get(q.room);
+  if(!room || !room.enabled) return fail(410, 'This room is not currently active. Please contact Reception.');
+  return { qr: q };
+}
+
+/* ---------------------------------------------------------------- limits */
+const hits = new Map();   // key -> [timestamps]
+function over(key, max, windowMs){
+  const now = clock.now();
+  const arr = (hits.get(key) || []).filter(t => now - t < windowMs);
+  hits.set(key, arr);
+  return arr.length >= max;
+}
+function record(key){ const arr = hits.get(key) || []; arr.push(clock.now()); hits.set(key, arr); }
+function limited(key, max, windowMs){ if(over(key, max, windowMs)) return true; record(key); return false; }
+// Hotel Wi-Fi puts every guest behind ONE public address, so the per-address
+// limits are generous; the per-room limit (one QR token) is the real guard.
+const LIMITS = { perRoom: [6, 10 * 60000], perIp: [60, 10 * 60000], scansPerIp: [300, 10 * 60000], dupWindowMs: 15 * 60000 };
+// Forget idle limiter keys so the map cannot grow without bound (every
+// address / room ever seen would otherwise stay in memory forever).
+const HITS_TTL_MS = 60 * 60000;
+function sweepHits(){
+  const now = clock.now();
+  for(const [k, arr] of hits){ if(!arr.length || now - arr[arr.length - 1] > HITS_TTL_MS) hits.delete(k); }
+}
+setInterval(sweepHits, 10 * 60000).unref();
+// Guest photos are stored in the database, so cap them: a leaked room QR must
+// never be able to fill the disk that Hotel Ops itself runs on (the
+// production volume is 500 MB). Per room per day, per day for the hotel, and
+// a hard total for all guest photos ever stored.
+const mbEnv = (name, dflt) => Math.round((Number(process.env[name]) > 0 ? Number(process.env[name]) : dflt) * 1024 * 1024);
+const PHOTO_CAPS = { perRoomPerDay: 5, bytesPerDay: mbEnv('GUEST_QR_PHOTO_BUDGET_MB', 25), bytesTotal: mbEnv('GUEST_QR_PHOTO_TOTAL_MB', 100) };
+function photoBudgetOk(room, size, now){
+  const since = now - 86400000;
+  const roomN = db.prepare('SELECT COUNT(*) n FROM guest_qr_photos p JOIN guest_qr_requests g ON g.id=p.request_id WHERE g.room=? AND p.created_at>?').get(room, since).n;
+  if(roomN >= PHOTO_CAPS.perRoomPerDay) return false;
+  const day = db.prepare('SELECT COALESCE(SUM(LENGTH(data_uri)),0) b FROM guest_qr_photos WHERE created_at>?').get(since).b;
+  if(day + size > PHOTO_CAPS.bytesPerDay) return false;
+  const total = db.prepare('SELECT COALESCE(SUM(LENGTH(data_uri)),0) b FROM guest_qr_photos').get().b;
+  return total + size <= PHOTO_CAPS.bytesTotal;
+}
+
+/* ---------------------------------------------------------------- status */
+function statusOf(r, task){
+  if(!task) return { code: 'SENT' };
+  if(task.status === 'COMPLETED') return { code: 'COMPLETED', at: task.completed_at };
+  if(task.status === 'CANCELLED') return { code: 'CANCELLED' };
+  if(task.status === 'IN_PROGRESS' || task.status === 'ACCEPTED') return { code: 'IN_PROGRESS', at: task.accepted_at || task.started_at };
+  return { code: r.needs_confirm ? 'AWAITING_CONFIRMATION' : 'SENT' };
+}
+// Guest-side view of ONE request (only ever returned to the browser holding
+// its tracking key). Includes that guest's own star rating, never anyone else's.
+function publicReq(r){
+  const task = r.task_id ? db.prepare('SELECT status, accepted_at, started_at, completed_at FROM tasks WHERE id=?').get(r.task_id) : null;
+  const s = statusOf(r, task);
+  const rt = db.prepare('SELECT stars, created_at FROM guest_qr_ratings WHERE request_id=?').get(r.id);
+  return Object.assign({
+    ref: r.ref, room: r.room, dept: r.dept, kind: r.kind, titleEn: r.title_en, titleAr: r.title_ar,
+    items: r.items ? JSON.parse(r.items) : null, amount: r.amount, note: r.note, hasPhoto: !!r.has_photo,
+    needsConfirm: !!r.needs_confirm, status: s.code, createdAt: r.created_at,
+    acceptedAt: task ? (task.accepted_at || task.started_at || null) : null, completedAt: task ? task.completed_at : null,
+    rating: rt ? { stars: rt.stars, at: rt.created_at } : null,
+    canRate: !rt && s.code === 'COMPLETED' && clock.now() - r.created_at <= TRACK_DAYS * 86400000
+  }, r.amount != null && r.kind === 'coffee_order' ? vatSplit(r.amount) : {});
+}
+
+/* ---------------------------------------------------------------- ratings */
+const TRACK_DAYS = 3;
+const LOW_STARS = 2;
+const GROUPS = ['Housekeeping', 'Maintenance', 'Coffee Shop', 'Reception', 'Complaints'];
+const groupOf = (r) => isComplaint(r.kind) ? 'Complaints' : (GROUPS.includes(r.dept) ? r.dept : 'Reception');
+
+function rate(token, body, ip){
+  const r0 = resolve(token); if(r0.error) return r0;
+  const ipHash = sha('ip:' + ip).slice(0, 24);
+  if(limited('rate:' + ipHash, 30, 10 * 60000)) return fail(429, 'Please wait a few minutes.');
+  const ref = typeof body.ref === 'string' ? body.ref : '', key = typeof body.key === 'string' ? body.key : '';
+  const r = db.prepare('SELECT * FROM guest_qr_requests WHERE ref=? AND room=?').get(ref, r0.qr.room);
+  // Same answer for "no such request", "other room" and "wrong key": nothing leaks.
+  if(!r || r.track_hash !== sha(key) || clock.now() - r.created_at > TRACK_DAYS * 86400000) return fail(404, 'Request not found.');
+  const stars = Number(body.stars);
+  if(!Number.isInteger(stars) || stars < 1 || stars > 5) return fail(400, 'Please choose 1 to 5 stars.');
+  const task = r.task_id ? db.prepare('SELECT status FROM tasks WHERE id=?').get(r.task_id) : null;
+  if(!task || task.status !== 'COMPLETED') return fail(409, 'You can rate this request once it is completed.');
+  const comment = cleanText(body.comment, 500) || null;
+  const now = clock.now();
+  let id;
+  try{
+    id = Number(db.prepare(`INSERT INTO guest_qr_ratings (request_id,task_id,room,dept,grp,kind,stars,comment,ip_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      .run(r.id, r.task_id, r.room, r.dept, groupOf(r), r.kind, stars, comment, ipHash, now).lastInsertRowid);
+  }catch(e){
+    if(/UNIQUE/i.test(String(e.message))) return fail(409, 'This request has already been rated. Thank you!', { alreadyRated: true });
+    throw e;
+  }
+  if(stars <= LOW_STARS){
+    // Management only; the message names the request, never the guest's text.
+    const msg = `Low guest rating ${stars}★ · ${r.ref} · Room ${r.room} · ${groupOf(r)}`;
+    for(const role of MGMT_ROLES) NOTIFY.notifyRole(role, 'guest_low_rating', msg, { refType: 'guest_feedback', refId: id, severity: 'high' });
+  }
+  return { ok: true, request: publicReq(r) };
+}
+
+/* ---------------------------------------------------------------- management feedback
+   Every read of guest_qr_ratings goes through feedback()/ackRating(), which
+   refuse any user who is not Owner / Admin or Manager — the rule lives in the
+   data layer, not only in the screen or the route. */
+const MGMT_ROLES = ['Owner / Admin', 'Manager'];
+const isMgmt = (u) => !!u && MGMT_ROLES.includes(u.role) && (u.status === undefined || u.status === 'ACTIVE');
+function feedback(user, q = {}){
+  if(!isMgmt(user)) return fail(403, 'Guest feedback is visible to Owner / Admin and Manager only.');
+  const now = clock.now();
+  const to = Number(q.to) > 0 ? Number(q.to) : now;
+  const from = Number(q.from) > 0 ? Number(q.from) : to - 30 * 86400000;
+  if(from > to) return fail(400, 'Invalid date range.');
+  const grp = GROUPS.includes(q.dept) ? q.dept : null;
+  const room = Number(q.room) > 0 ? Number(q.room) : null;
+  let where = 'x.created_at>=? AND x.created_at<=?'; const args = [from, to];
+  if(grp){ where += ' AND x.grp=?'; args.push(grp); }
+  if(room){ where += ' AND x.room=?'; args.push(room); }
+  const rows = db.prepare(`SELECT x.*, g.ref, g.title_en, t.completed_at FROM guest_qr_ratings x JOIN guest_qr_requests g ON g.id=x.request_id
+    LEFT JOIN tasks t ON t.id=x.task_id WHERE ${where} ORDER BY x.created_at DESC`).all(...args);
+  const avg = (list) => list.length ? round2(list.reduce((s, r) => s + r.stars, 0) / list.length) : null;
+  const breakdown = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }; rows.forEach(r => breakdown[r.stars]++);
+  // Completed Guest QR tasks in the same range (by completion time) vs. how many were rated.
+  let cw = `g.task_id=t.id AND t.status='COMPLETED' AND t.completed_at>=? AND t.completed_at<=?`; const cargs = [from, to];
+  if(room){ cw += ' AND g.room=?'; cargs.push(room); }
+  const completedRows = db.prepare(`SELECT g.id, g.kind, g.dept FROM guest_qr_requests g JOIN tasks t ON ${cw}`).all(...cargs)
+    .filter(r => !grp || groupOf(r) === grp);
+  const ratedIds = new Set(db.prepare('SELECT request_id FROM guest_qr_ratings').all().map(r => r.request_id));
+  const ratedOfCompleted = completedRows.filter(r => ratedIds.has(r.id)).length;
+  const byDept = GROUPS.map(d => { const l = rows.filter(r => r.grp === d);
+    return { dept: d, avg: avg(l), count: l.length, low: l.filter(r => r.stars <= LOW_STARS).length,
+      completed: completedRows.filter(r => groupOf(r) === d).length }; });
+  const roomMap = new Map();
+  rows.forEach(r => { const m = roomMap.get(r.room) || []; m.push(r); roomMap.set(r.room, m); });
+  const rooms = [...roomMap.entries()].map(([rm, l]) => ({ room: rm, avg: avg(l), count: l.length, low: l.filter(r => r.stars <= LOW_STARS).length, last: l[0].created_at }))
+    .sort((a, b) => (a.avg - b.avg) || (b.count - a.count) || (a.room - b.room));
+  const dayMap = new Map();
+  rows.forEach(r => { const d = dayRiyadh(r.created_at); const m = dayMap.get(d) || []; m.push(r); dayMap.set(d, m); });
+  const daily = [...dayMap.entries()].map(([day, l]) => ({ day, avg: avg(l), count: l.length })).sort((a, b) => a.day < b.day ? -1 : 1);
+  const item = (r) => ({ id: r.id, ref: r.ref, taskId: r.task_id, room: r.room, dept: r.grp, service: r.title_en, stars: r.stars, comment: r.comment,
+    createdAt: r.created_at, completedAt: r.completed_at, ackBy: r.ack_by, ackAt: r.ack_at });
+  return {
+    range: { from, to }, filter: { dept: grp, room },
+    summary: { avg: avg(rows), total: rows.length, withComment: rows.filter(r => r.comment).length, low: rows.filter(r => r.stars <= LOW_STARS).length,
+      lowOpen: rows.filter(r => r.stars <= LOW_STARS && !r.ack_at).length, completed: completedRows.length, ratedOfCompleted,
+      rateRate: completedRows.length ? round2(ratedOfCompleted / completedRows.length * 100) : null },
+    byDept, breakdown, rooms, daily,
+    low: rows.filter(r => r.stars <= LOW_STARS).map(item),
+    comments: rows.filter(r => r.comment).map(item),
+    history: rows.slice(0, 300).map(item),
+  };
+}
+function ackRating(user, id){
+  if(!isMgmt(user)) return fail(403, 'Guest feedback is visible to Owner / Admin and Manager only.');
+  const r = db.prepare('UPDATE guest_qr_ratings SET ack_by=?, ack_at=? WHERE id=? AND ack_at IS NULL').run(user.id, clock.now(), Number(id));
+  if(!r.changes) return fail(404, 'Not found or already followed up.');
+  try{ AUDIT.logAudit(user.id, 'guest_feedback.follow_up', 'guest_feedback', String(id), null); }catch(e){}
+  return { ok: true };
+}
+
+/* ---------------------------------------------------------------- create */
+function cleanText(s, max){ return String(s == null ? '' : s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, max); }
+const PHOTO_MIME = ['image/jpeg', 'image/png', 'image/webp'];
+const PHOTO_MAX = Math.round(2.5 * 1024 * 1024 * 4 / 3);   // ~2.5 MB file as a data URI
+
+function createRequest(token, body, ip){
+  const r0 = resolve(token); if(r0.error) return r0;
+  const qr = r0.qr, room = qr.room, now = clock.now();
+  const ipHash = sha('ip:' + ip).slice(0, 24);
+  // Only requests that are actually created count towards the limits.
+  if(over('room:' + room, ...LIMITS.perRoom) || over('ip:' + ipHash, ...LIMITS.perIp))
+    return fail(429, 'Too many requests from this room. Please wait a few minutes or call Reception.');
+  // Cheap guard against scripted floods of invalid calls from one address.
+  if(limited('bad:' + ipHash, 200, 10 * 60000)) return fail(429, 'Please wait a few minutes.');
+
+  const clientKey = cleanText(body.clientKey, 64);
+  if(!/^[A-Za-z0-9_-]{8,64}$/.test(clientKey)) return fail(400, 'Invalid request.');
+  // Replay / double-tap: the same clientKey returns the original request.
+  const again = db.prepare('SELECT * FROM guest_qr_requests WHERE room=? AND client_key=?').get(room, clientKey);
+  if(again) return { request: publicReq(again), duplicate: true, replay: true };
+
+  const cat = catalog();
+  let kind, dept, titleEn, titleAr, items = null, amount = null, taskTypeName, priority, needsConfirm = 0, complaintCategory = null;
+  const note = cleanText(body.note, 500);
+
+  if(body.kind === 'coffee_order'){
+    if(!Array.isArray(body.items) || !body.items.length || body.items.length > 20) return fail(400, 'Choose at least one item.');
+    const lines = [];
+    for(const it of body.items){
+      const c = cat.find(x => x.key === (it && it.key) && x.dept === 'Coffee Shop');
+      const qty = Number(it && it.qty);
+      if(!c || !Number.isInteger(qty) || qty < 1 || qty > 10) return fail(400, 'Invalid menu item or quantity.');
+      if(!c.available) return fail(409, `${c.en} is not available right now.`, { unavailable: c.key });
+      if(lines.some(l => l.key === c.key)) return fail(400, 'Invalid menu item or quantity.');
+      lines.push({ key: c.key, en: c.en, ar: c.ar, qty, price: c.price, line: round2((c.price || 0) * qty) });
+    }
+    const total = lines.reduce((s, l) => s + l.line, 0);
+    if(lines.reduce((s, l) => s + l.qty, 0) > 20) return fail(400, 'That is a large order — please call the Coffee Shop.');
+    kind = 'coffee_order'; dept = 'Coffee Shop'; items = lines; amount = Math.round(total * 100) / 100;
+    titleEn = 'Coffee Shop order'; titleAr = 'طلب من المقهى'; taskTypeName = 'Room Service Delivery'; priority = 'Normal'; needsConfirm = 1;
+  } else {
+    const c = cat.find(x => x.key === body.kind && x.dept !== 'Coffee Shop');
+    if(!c) return fail(400, 'Unknown service.');
+    if(c.field === 'note-required' && note.length < 3) return fail(400, 'Please describe the request.');
+    if(c.field === 'time' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.time || ''))) return fail(400, 'Please choose a wake-up time.');
+    kind = c.key; dept = c.dept; titleEn = c.en; titleAr = c.ar; taskTypeName = c.taskType; priority = c.priority;
+    if(c.complaint){ titleEn = 'Complaint: ' + c.en; titleAr = 'شكوى: ' + c.ar; complaintCategory = c.complaintCategory; }
+    if(c.field === 'time') items = { time: body.time };
+  }
+
+  // Photo (complaints and maintenance only)
+  let photo = null;
+  if(body.photo){
+    if(!(isComplaint(kind) || dept === 'Maintenance')) return fail(400, 'A photo can only be added to a complaint or maintenance request.');
+    const m = /^data:(image\/(?:jpeg|png|webp));base64,[A-Za-z0-9+/=]+$/.exec(String(body.photo));
+    if(!m || !PHOTO_MIME.includes(m[1])) return fail(400, 'The photo must be a JPG, PNG or WEBP image.');
+    if(body.photo.length > PHOTO_MAX) return fail(413, 'The photo is too large (max 2.5 MB).');
+    if(!photoBudgetOk(room, body.photo.length, now)) return fail(429, 'Photo limit reached for today. Please send the request without a photo or call Reception.', { photoLimit: true });
+    photo = { mime: m[1], data: body.photo };
+  }
+
+  // Duplicate: same room + same service still open in the last 15 minutes.
+  if(kind !== 'coffee_order'){
+    const d = db.prepare(`SELECT g.* FROM guest_qr_requests g LEFT JOIN tasks t ON t.id=g.task_id
+      WHERE g.room=? AND g.kind=? AND g.created_at>? AND (t.status IS NULL OR t.status NOT IN ('COMPLETED','CANCELLED')) ORDER BY g.id DESC LIMIT 1`)
+      .get(room, kind, now - LIMITS.dupWindowMs);
+    if(d) return fail(409, 'This request was already sent and our team is on it.', { duplicateRef: d.ref });
+  }
+
+  const typeRow = CONFIG.findEnabledTaskType(taskTypeName) || CONFIG.findEnabledTaskType(DEPT_FALLBACK[dept]);
+  if(!typeRow) return fail(503, 'This service is not available right now. Please call Reception.');
+
+  const trackKey = crypto.randomBytes(18).toString('base64url');
+  let id, taskId, ref;
+  db.exec('BEGIN');
+  try{
+    id = Number(db.prepare(`INSERT INTO guest_qr_requests (room,qr_version,dept,kind,title_en,title_ar,items,amount,note,has_photo,needs_confirm,track_hash,client_key,ip_hash,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(room, qr.version, typeRow.category, kind, titleEn, titleAr, items ? JSON.stringify(items) : null, amount, note || null,
+      photo ? 1 : 0, needsConfirm, sha(trackKey), clientKey, ipHash, now).lastInsertRowid);
+    ref = `NAS-${room}-${String(id).padStart(4, '0')}`;
+    const lines = [`[Guest QR ${ref}] ${titleEn}`];
+    if(kind === 'coffee_order'){
+      items.forEach(l => lines.push(`${l.qty} × ${l.en}${l.price != null ? ' @ ' + l.price + ' = ' + l.line + ' SAR' : ''}`));
+      const v = vatSplit(amount);
+      lines.push(`Total ${v.total} SAR incl. VAT ${v.vat} SAR (subtotal ${v.subtotal} SAR)${menuPublished() ? '' : (menuFromDb() ? ' — DEMO MENU PRICES' : ' — menu prices not yet confirmed')}.`);
+      lines.push(`STAFF CONFIRMATION REQUIRED: call Room ${room} to confirm before preparing. No payment or room charge has been made.`);
+    }
+    if(items && items.time) lines.push(`Wake-up time: ${items.time}`);
+    if(note) lines.push(`Guest note: ${note}`);
+    if(photo) lines.push('Guest attached a photo (Guest QR request).');
+    lines.push('Source: room QR code — the guest identity is NOT verified.');
+    taskId = Number(db.prepare(`INSERT INTO tasks (room,type,dept,priority,description,status,created_by,created_at,guest_request_category)
+      VALUES (?,?,?,?,?,'NEW',?,?,?)`).run(room, typeRow.name, typeRow.category, priority === 'Urgent' ? 'Urgent' : 'Normal', lines.join('\n').slice(0, 2000), ACTOR, now, 'Guest QR').lastInsertRowid);
+    // Guest Complaint Log category (complaints.js) — column exists once that module has loaded.
+    if(complaintCategory){ try{ db.prepare('UPDATE tasks SET complaint_category=? WHERE id=?').run(complaintCategory, taskId); }catch(e){} }
+    db.prepare('UPDATE guest_qr_requests SET ref=?, task_id=? WHERE id=?').run(ref, taskId, id);
+    if(photo) db.prepare('INSERT INTO guest_qr_photos (request_id,mime,data_uri,created_at) VALUES (?,?,?,?)').run(id, photo.mime, photo.data, now);
+    db.prepare(`INSERT INTO guest_qr_scans (room,day,scans,requests) VALUES (?,?,0,1) ON CONFLICT(room,day) DO UPDATE SET requests=requests+1`).run(room, dayRiyadh(now));
+    db.exec('COMMIT');
+  }catch(e){ db.exec('ROLLBACK'); throw e; }
+  NOTIFY.notifyRole(typeRow.category, 'guest_qr_request', `Guest QR ${ref}: ${titleEn} · Room ${room}${needsConfirm ? ' · confirm by phone' : ''}`,
+    { refType: 'task', refId: taskId, severity: priority === 'Urgent' ? 'high' : 'normal' });
+  if(isComplaint(kind)) NOTIFY.notifyRole('Owner / Admin', 'guest_qr_request', `Guest complaint ${ref} · Room ${room}`, { refType: 'task', refId: taskId, severity: 'high' });
+  try{ AUDIT.logAudit(ACTOR, 'guest_qr.request', 'task', String(taskId), `${ref} room ${room} ${kind}`); }catch(e){}
+  record('room:' + room); record('ip:' + ipHash);
+  const row = db.prepare('SELECT * FROM guest_qr_requests WHERE id=?').get(id);
+  return { request: publicReq(row), trackKey };
+}
+
+function track(token, list){
+  const r0 = resolve(token); if(r0.error) return r0;
+  if(!Array.isArray(list) || list.length > 30) return fail(400, 'Invalid request.');
+  const out = [];
+  for(const x of list){
+    if(!x || typeof x.ref !== 'string' || typeof x.key !== 'string') continue;
+    const r = db.prepare('SELECT * FROM guest_qr_requests WHERE ref=? AND room=?').get(x.ref, r0.qr.room);
+    // Wrong key, other room, or a request older than 3 days: simply not returned.
+    if(!r || r.track_hash !== sha(x.key) || clock.now() - r.created_at > TRACK_DAYS * 86400000) continue;
+    out.push(publicReq(r));
+  }
+  return { requests: out };
+}
+
+function session(token, ip){
+  if(limited('scan:' + sha('ip:' + ip).slice(0, 24), ...LIMITS.scansPerIp)) return fail(429, 'Please wait a moment and try again.');
+  const r0 = resolve(token); if(r0.error) return r0;
+  const now = clock.now();
+  db.prepare('UPDATE guest_qr SET scans=scans+1, last_scan_at=? WHERE room=?').run(now, r0.qr.room);
+  db.prepare(`INSERT INTO guest_qr_scans (room,day,scans,requests) VALUES (?,?,1,0) ON CONFLICT(room,day) DO UPDATE SET scans=scans+1`).run(r0.qr.room, dayRiyadh(now));
+  const cat = catalog(token).map(c => {
+    const o = { key: c.key, dept: c.dept, en: c.en, ar: c.ar, descEn: c.descEn, descAr: c.descAr, price: c.price, field: c.field };
+    if(c.complaint) o.complaint = true;
+    if(c.dept === 'Coffee Shop') Object.assign(o, { cat: c.cat, available: c.available, photoUrl: c.photoUrl });
+    return o;
+  });
+  const menu = { demo: !menuPublished(), vatRate: VAT_RATE, pricesIncludeVat: true,
+    categories: MENU_CATS.filter(m => cat.some(c => c.cat === m[0])).map(m => ({ key: m[0], en: m[1], ar: m[2] })) };
+  return { room: r0.qr.room, catalog: cat, menu, info: hotelInfo(), hotel: { en: 'NAS Hotel', ar: 'فندق ناس', by: 'Defaf Hospitality' } };
+}
+
+/* ---------------------------------------------------------------- Coffee Shop menu manager */
+const MENU_EDIT_ROLES = ['Owner / Admin'];
+const MENU_AVAIL_ROLES = ['Owner / Admin', 'Manager', 'Coffee Shop'];
+const canEditMenu = (u) => !!u && MENU_EDIT_ROLES.includes(u.role);
+const canToggleMenu = (u) => !!u && MENU_AVAIL_ROLES.includes(u.role);
+const MENU_PHOTO_MAX = Math.round(1.5 * 1024 * 1024 * 4 / 3);   // ~1.5 MB file as a data URI (the screen shrinks photos first)
+function menuRow(r, withPhoto){
+  return { key: r.key, cat: r.cat, en: r.title_en, ar: r.title_ar, descEn: r.desc_en, descAr: r.desc_ar, price: r.price, available: !!r.available, active: !!r.active,
+    sort: r.sort_order, demo: !!r.demo, hasPhoto: !!r.photo_data, builtInPhoto: !r.photo_data && PHOTO_KEYS.has(r.key),
+    photo: withPhoto ? (r.photo_data || null) : undefined, updatedAt: r.updated_at, updatedBy: r.updated_by };
+}
+function menuAdminList(user){
+  if(!canToggleMenu(user)) return fail(403, 'Coffee Shop menu is for Owner / Admin, Manager and Coffee Shop staff.');
+  return { published: menuPublished(), publishedAt: Number(getSetting('menu_published_at')) || null, publishedBy: getSetting('menu_published_by'),
+    demoPreview: demoMenuOn(), vatRate: VAT_RATE, categories: MENU_CATS.map(m => ({ key: m[0], en: m[1], ar: m[2] })),
+    canEdit: canEditMenu(user), canToggle: true,
+    items: db.prepare('SELECT * FROM guest_menu ORDER BY sort_order, key').all().map(r => menuRow(r, true)) };
+}
+function validItem(b, partial){
+  const out = {};
+  const txt = (v, min, max, label) => { const t = cleanText(v, max); if(t.length < min) throw fail(400, `${label} is required.`); return t; };
+  try{
+    if(!partial || b.en !== undefined) out.title_en = txt(b.en, 2, 60, 'English name');
+    if(!partial || b.ar !== undefined){ out.title_ar = txt(b.ar, 2, 60, 'Arabic name'); if(!/[\u0600-\u06FF]/.test(out.title_ar)) throw fail(400, 'Arabic name must be in Arabic.'); }
+    if(!partial || b.descEn !== undefined) out.desc_en = cleanText(b.descEn, 120);
+    if(!partial || b.descAr !== undefined) out.desc_ar = cleanText(b.descAr, 120);
+    if(!partial || b.price !== undefined){ const p = Number(b.price); if(!(p >= 0.5 && p <= 1000) || Math.abs(Math.round(p * 100) - p * 100) > 1e-6) throw fail(400, 'Price must be between 0.50 and 1000 SAR.'); out.price = p; }
+    if(!partial || b.cat !== undefined){ if(!MENU_CATS.some(m => m[0] === b.cat)) throw fail(400, 'Unknown category.'); out.cat = b.cat; }
+    if(b.active !== undefined) out.active = b.active ? 1 : 0;
+    if(b.sort !== undefined){ const n = Number(b.sort); if(!Number.isInteger(n) || n < 0 || n > 100000) throw fail(400, 'Invalid order.'); out.sort_order = n; }
+  }catch(e){ if(e && e.code) return e; throw e; }
+  return { fields: out };
+}
+function menuSave(user, key, body){
+  if(!canEditMenu(user)) return fail(403, 'Only Owner / Admin can edit the Coffee Shop menu.');
+  const row = db.prepare('SELECT * FROM guest_menu WHERE key=?').get(key);
+  if(!row) return fail(404, 'Menu item not found.');
+  const v = validItem(body || {}, true); if(v.error) return v;
+  const f = v.fields; if(!Object.keys(f).length) return fail(400, 'Nothing to change.');
+  f.updated_at = clock.now(); f.updated_by = user.id;
+  db.prepare(`UPDATE guest_menu SET ${Object.keys(f).map(k => k + '=?').join(',')} WHERE key=?`).run(...Object.values(f), key);
+  const changes = Object.keys(v.fields).filter(k => !/^updated_/.test(k)).map(k => k === 'price' ? `price ${row.price}→${f.price}` : k).join(', ');
+  try{ AUDIT.logAudit(user.id, 'guest_menu.edit', 'guest_menu', key, changes); }catch(e){}
+  return { item: menuRow(db.prepare('SELECT * FROM guest_menu WHERE key=?').get(key), true) };
+}
+function menuAdd(user, body){
+  if(!canEditMenu(user)) return fail(403, 'Only Owner / Admin can edit the Coffee Shop menu.');
+  const v = validItem(body || {}, false); if(v.error) return v;
+  const base = 'cf_' + (v.fields.title_en.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'item');
+  let key = base, n = 2; while(db.prepare('SELECT 1 FROM guest_menu WHERE key=?').get(key)) key = base + '_' + n++;
+  const sort = (db.prepare('SELECT COALESCE(MAX(sort_order),0) m FROM guest_menu WHERE cat=?').get(v.fields.cat).m || 0) + 1;
+  db.prepare(`INSERT INTO guest_menu (key,cat,title_en,title_ar,desc_en,desc_ar,price,available,active,sort_order,demo,updated_at,updated_by) VALUES (?,?,?,?,?,?,?,1,1,?,0,?,?)`)
+    .run(key, v.fields.cat, v.fields.title_en, v.fields.title_ar, v.fields.desc_en, v.fields.desc_ar, v.fields.price, sort, clock.now(), user.id);
+  try{ AUDIT.logAudit(user.id, 'guest_menu.add', 'guest_menu', key, `${v.fields.title_en} ${v.fields.price} SAR`); }catch(e){}
+  return { item: menuRow(db.prepare('SELECT * FROM guest_menu WHERE key=?').get(key), true) };
+}
+function menuAvailability(user, key, available){
+  if(!canToggleMenu(user)) return fail(403, 'Only Owner / Admin, Manager or Coffee Shop staff can change availability.');
+  const r = db.prepare('UPDATE guest_menu SET available=?, updated_at=?, updated_by=? WHERE key=?').run(available ? 1 : 0, clock.now(), user.id, key);
+  if(!r.changes) return fail(404, 'Menu item not found.');
+  try{ AUDIT.logAudit(user.id, available ? 'guest_menu.available' : 'guest_menu.sold_out', 'guest_menu', key, null); }catch(e){}
+  return { ok: true, available: !!available };
+}
+function menuPhoto(user, key, photo){
+  if(!canEditMenu(user)) return fail(403, 'Only Owner / Admin can change menu photos.');
+  if(!db.prepare('SELECT 1 FROM guest_menu WHERE key=?').get(key)) return fail(404, 'Menu item not found.');
+  if(photo === null){
+    db.prepare('UPDATE guest_menu SET photo_mime=NULL, photo_data=NULL, photo_ver=photo_ver+1, updated_at=?, updated_by=? WHERE key=?').run(clock.now(), user.id, key);
+    try{ AUDIT.logAudit(user.id, 'guest_menu.photo_remove', 'guest_menu', key, null); }catch(e){}
+    return { ok: true };
+  }
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,[A-Za-z0-9+/=]+$/.exec(String(photo || ''));
+  if(!m) return fail(400, 'The photo must be a JPG, PNG or WEBP image.');
+  if(photo.length > MENU_PHOTO_MAX) return fail(413, 'The photo is too large (max 1.5 MB).');
+  db.prepare('UPDATE guest_menu SET photo_mime=?, photo_data=?, photo_ver=photo_ver+1, updated_at=?, updated_by=? WHERE key=?').run(m[1], photo, clock.now(), user.id, key);
+  try{ AUDIT.logAudit(user.id, 'guest_menu.photo', 'guest_menu', key, null); }catch(e){}
+  return { ok: true };
+}
+// Publishing makes the edited menu the real one for guests (no DEMO label).
+// Owner / Admin only, with an explicit confirmation, and every visible item
+// must have English + Arabic names and a price.
+function menuPublish(user, on, confirm){
+  if(!canEditMenu(user)) return fail(403, 'Only Owner / Admin can publish the Coffee Shop menu.');
+  if(on){
+    if(confirm !== 'PUBLISH') return fail(400, 'Type PUBLISH to confirm the menu and prices are final.');
+    const rows = db.prepare('SELECT * FROM guest_menu WHERE active=1').all();
+    if(!rows.length) return fail(409, 'The menu has no visible items.');
+    if(rows.some(r => !(r.price > 0) || !r.title_en || !r.title_ar)) return fail(409, 'Every visible item needs English and Arabic names and a price.');
+    db.prepare('UPDATE guest_menu SET demo=0').run();
+    setSetting('menu_published', '1'); setSetting('menu_published_at', clock.now()); setSetting('menu_published_by', user.id);
+  } else {
+    setSetting('menu_published', '0');
+  }
+  try{ AUDIT.logAudit(user.id, on ? 'guest_menu.publish' : 'guest_menu.unpublish', 'guest_menu', 'menu', null); }catch(e){}
+  return { ok: true, published: menuPublished() };
+}
+function menuPhotoFile(token, key){
+  const r0 = resolve(token); if(r0.error) return r0;
+  if(!menuFromDb()) return fail(404, 'Not found.');
+  const r = db.prepare('SELECT photo_mime, photo_data FROM guest_menu WHERE key=? AND active=1').get(key);
+  if(!r || !r.photo_data) return fail(404, 'Not found.');
+  return { mime: r.photo_mime, buf: Buffer.from(r.photo_data.split(',')[1], 'base64') };
+}
+
+/* ---------------------------------------------------------------- admin */
+function adminList(baseUrl){
+  ensureTokens();
+  const since = dayRiyadh(clock.now() - 29 * 86400000);
+  return db.prepare('SELECT * FROM guest_qr ORDER BY room').all().map(q => {
+    const s = db.prepare('SELECT COALESCE(SUM(scans),0) scans, COALESCE(SUM(requests),0) requests FROM guest_qr_scans WHERE room=? AND day>=?').get(q.room, since);
+    return { room: q.room, url: baseUrl + '/g/' + q.token, enabled: !!q.enabled, version: q.version, scansTotal: q.scans, lastScanAt: q.last_scan_at,
+      scans30: s.scans, requests30: s.requests, rotatedAt: q.rotated_at };
+  });
+}
+function adminSetEnabled(actor, room, on){
+  const r = db.prepare('UPDATE guest_qr SET enabled=? WHERE room=?').run(on ? 1 : 0, room);
+  if(!r.changes) return fail(404, 'Room not found.');
+  AUDIT.logAudit(actor, on ? 'guest_qr.enable' : 'guest_qr.disable', 'room', String(room), null);
+  return { ok: true };
+}
+function adminRegenerate(actor, room){
+  const r = db.prepare('UPDATE guest_qr SET token=?, version=version+1, rotated_at=?, rotated_by=? WHERE room=?').run(genToken(), clock.now(), actor, room);
+  if(!r.changes) return fail(404, 'Room not found.');
+  AUDIT.logAudit(actor, 'guest_qr.regenerate', 'room', String(room), null);
+  return { ok: true };
+}
+// Same rule as the staff task list (GET /api/tasks): Owner / Admin, Manager
+// and Reception see every task; department staff only their own department's
+// unassigned tasks or tasks assigned to them; Accounts / others see none.
+function canSeeTaskPhoto(u, taskId){
+  if(!u) return false;
+  if(u.role === 'Owner / Admin' || u.role === 'Manager' || u.department === 'Reception') return true;
+  if(!['Housekeeping', 'Maintenance', 'Coffee Shop'].includes(u.department)) return false;
+  const t = db.prepare('SELECT assigned_id, dept FROM tasks WHERE id=?').get(taskId);
+  if(!t) return false;
+  if(t.assigned_id === u.id) return true;
+  let multi = false;
+  try{ multi = !!db.prepare('SELECT 1 FROM task_assignees WHERE task_id=? LIMIT 1').get(taskId);
+       if(db.prepare('SELECT 1 FROM task_assignees WHERE task_id=? AND user_id=?').get(taskId, u.id)) return true; }catch(e){}
+  return !t.assigned_id && !multi && t.dept === u.department;
+}
+function photoFor(taskId){
+  return db.prepare('SELECT p.mime, p.data_uri FROM guest_qr_photos p JOIN guest_qr_requests g ON g.id=p.request_id WHERE g.task_id=?').get(taskId) || null;
+}
+
+/* ---------------------------------------------------------------- routes */
+// Client address for the guest limits. With TRUST_PROXY=1 the server's own
+// clientIp() is used (unchanged). Without it — the production default — the
+// socket address is Railway's edge proxy, i.e. ONE address for every guest,
+// which would turn the per-address limits into hotel-wide limits. In that case
+// take the LAST X-Forwarded-For entry: it is the one appended by the proxy in
+// front of the app, so a guest cannot forge it by sending their own header.
+function guestIpFrom(req, clientIp){
+  if(process.env.TRUST_PROXY === '1') return clientIp(req);
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',').map(x => x.trim()).filter(Boolean);
+  return fwd.length ? fwd[fwd.length - 1] : (req.socket && req.socket.remoteAddress) || 'unknown';
+}
+
+function register({ route, authenticate, sendJSON, readBody, clientIp: serverClientIp }){
+  const clientIp = (req) => guestIpFrom(req, serverClientIp);
+  const off = (res) => sendJSON(res, 404, { error: 'Not found.' });
+  const send = (res, r, ok = 200) => r.error ? sendJSON(res, r.code || 400, r) : sendJSON(res, ok, r);
+  const noStore = (res) => { try{ res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer'); }catch(e){} };
+
+  route('GET', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/session$/, async (req, res, p) => {
+    if(!enabled()) return off(res);
+    noStore(res); send(res, session(p[0], clientIp(req)));
+  });
+  route('POST', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/requests$/, async (req, res, p) => {
+    if(!enabled()) return off(res);
+    noStore(res);
+    const r = createRequest(p[0], await readBody(req), clientIp(req));
+    send(res, r, r.replay ? 200 : 201);
+  });
+  route('POST', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/track$/, async (req, res, p) => {
+    if(!enabled()) return off(res);
+    noStore(res);
+    if(limited('track:' + sha('ip:' + clientIp(req)).slice(0, 24), 120, 10 * 60000)) return sendJSON(res, 429, { error: 'Please wait a moment.' });
+    const b = await readBody(req);
+    send(res, track(p[0], b.requests));
+  });
+
+  route('POST', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/rate$/, async (req, res, p) => {
+    if(!enabled()) return off(res);
+    noStore(res);
+    send(res, rate(p[0], await readBody(req), clientIp(req)), 201);
+  });
+
+  route('GET', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/menu-photo\/([a-z0-9_]{2,40})$/, async (req, res, p) => {
+    if(!enabled()) return off(res);
+    const f = menuPhotoFile(p[0], p[1]);
+    if(f.error) return sendJSON(res, f.code || 404, { error: f.error });
+    res.writeHead(200, { 'Content-Type': f.mime, 'Content-Length': f.buf.length, 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'", 'Referrer-Policy': 'no-referrer' });
+    res.end(f.buf);
+  });
+
+  // ---- Coffee Shop menu manager (Owner / Admin edit; + Manager / Coffee Shop availability)
+  const staff = (req, res) => { const a = authenticate(req); if(!a){ sendJSON(res, 401, { error: 'Not authenticated.' }); return null; } return a.user; };
+  route('GET', /^\/api\/admin\/guest-menu$/, async (req, res) => { const u = staff(req, res); if(!u) return; noStore(res); send(res, menuAdminList(u)); });
+  route('POST', /^\/api\/admin\/guest-menu\/items$/, async (req, res) => { const u = staff(req, res); if(!u) return; send(res, menuAdd(u, await readBody(req)), 201); });
+  route('PUT', /^\/api\/admin\/guest-menu\/items\/([a-z0-9_]{2,40})$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; send(res, menuSave(u, p[0], await readBody(req))); });
+  route('POST', /^\/api\/admin\/guest-menu\/items\/([a-z0-9_]{2,40})\/availability$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuAvailability(u, p[0], !!b.available)); });
+  route('POST', /^\/api\/admin\/guest-menu\/items\/([a-z0-9_]{2,40})\/photo$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuPhoto(u, p[0], b.remove ? null : b.photo)); });
+  route('POST', /^\/api\/admin\/guest-menu\/publish$/, async (req, res) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuPublish(u, !!b.publish, b.confirm)); });
+
+  // ---- Guest feedback: Owner / Admin and Manager only (enforced again in feedback()).
+  route('GET', /^\/api\/admin\/guest-feedback$/, async (req, res) => {
+    const a = authenticate(req); if(!a) return sendJSON(res, 401, { error: 'Not authenticated.' });
+    noStore(res);
+    const u = new URL(req.url, 'http://x');
+    send(res, feedback(a.user, Object.fromEntries(u.searchParams)));
+  });
+  route('POST', /^\/api\/admin\/guest-feedback\/(\d+)\/ack$/, async (req, res, p) => {
+    const a = authenticate(req); if(!a) return sendJSON(res, 401, { error: 'Not authenticated.' });
+    send(res, ackRating(a.user, p[0]));
+  });
+
+  // ---- Admin (Owner / Admin), works even while the public side is off
+  const admin = (req, res) => {
+    const a = authenticate(req);
+    if(!a){ sendJSON(res, 401, { error: 'Not authenticated.' }); return null; }
+    if(a.user.role !== 'Owner / Admin'){ sendJSON(res, 403, { error: 'Admin access required.' }); return null; }
+    return a.user;
+  };
+  const base = (req) => process.env.GUEST_QR_BASE_URL || ((req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host);
+  route('GET', /^\/api\/admin\/guest-qr$/, async (req, res) => {
+    const u = admin(req, res); if(!u) return;
+    sendJSON(res, 200, { enabled: enabled(), rooms: adminList(base(req)) });
+  });
+  route('POST', /^\/api\/admin\/guest-qr\/(\d+)\/(enable|disable|regenerate)$/, async (req, res, p) => {
+    const u = admin(req, res); if(!u) return;
+    const room = Number(p[0]);
+    send(res, p[1] === 'regenerate' ? adminRegenerate(u.id, room) : adminSetEnabled(u.id, room, p[1] === 'enable'));
+  });
+  route('GET', /^\/api\/tasks\/(\d+)\/guest-photo$/, async (req, res, p) => {
+    const a = authenticate(req); if(!a) return sendJSON(res, 401, { error: 'Not authenticated.' });
+    if(!canSeeTaskPhoto(a.user, Number(p[0]))) return sendJSON(res, 404, { error: 'No photo.' });
+    const ph = photoFor(Number(p[0]));
+    if(!ph) return sendJSON(res, 404, { error: 'No photo.' });
+    sendJSON(res, 200, { photo: ph.data_uri });
+  });
+}
+
+module.exports = { menuAdminList, menuSave, menuAdd, menuAvailability, menuPhoto, menuPublish, register, enabled, resolve, createRequest, track, session, catalog, rate, feedback, ackRating, vatSplit, VAT_RATE, adminList, adminRegenerate, adminSetEnabled, clock, LIMITS, hits, sweepHits, PHOTO_CAPS, canSeeTaskPhoto, guestIpFrom };
