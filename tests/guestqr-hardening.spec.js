@@ -3,7 +3,7 @@
 //  - guest photos are capped per room per day and by a daily byte budget, so a
 //    leaked QR code cannot fill the disk Hotel Ops runs on;
 //  - a guest photo on a task is only visible to staff who can see that task.
-// run-all.js starts this spec with GUEST_QR_ENABLED=1 and GUEST_QR_PHOTO_BUDGET_MB=1.
+// run-all.js starts this spec with GUEST_QR_ENABLED=1, GUEST_QR_PHOTO_BUDGET_MB=1 and GUEST_QR_PHOTO_TOTAL_MB=2.
 const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { BASE_URL, makeLog } = require('./helpers/login');
@@ -53,9 +53,15 @@ const { BASE_URL, makeLog } = require('./helpers/login');
     log('Photos: the 6th photo from the same room today is refused with a clear message', sixth.status === 429 && sixth.data && sixth.data.photoLimit === true && /without a photo/.test(sixth.data.error));
     const noPhoto = await req(201, 'mt_water');
     log('Photos: the same request without a photo still goes through', noPhoto.status === 201);
-    // Daily byte budget (1 MB in this spec): fill it with one stored photo, then a new photo is refused.
+    // Total cap (2 MB in this spec): an OLD stored photo (2 days ago, outside the daily window) fills it.
     const anyReq = db.prepare('SELECT id FROM guest_qr_requests ORDER BY id LIMIT 1').get().id;
-    db.prepare('INSERT INTO guest_qr_photos (request_id,mime,data_uri,created_at) VALUES (?,?,?,?)').run(anyReq, 'image/png', 'x'.repeat(1024 * 1024), Date.now());
+    const addFiller = (bytes, at) => db.prepare('INSERT INTO guest_qr_photos (request_id,mime,data_uri,created_at) VALUES (?,?,?,?)').run(anyReq, 'image/png', 'x'.repeat(bytes), at);
+    const filler = addFiller(2 * 1024 * 1024, Date.now() - 2 * 86400000);
+    const total = await req(202, 'mt_ac', { photo: PNG });
+    log('Photos: once the TOTAL guest-photo storage cap is reached, new photos are refused (disk protection)', total.status === 429 && total.data && total.data.photoLimit === true);
+    db.prepare('DELETE FROM guest_qr_photos WHERE rowid=?').run(filler.lastInsertRowid);   // test DB only
+    // Daily budget (1 MB in this spec): fill it with a photo stored today, then a new photo is refused.
+    addFiller(1024 * 1024, Date.now());
     const budget = await req(202, 'mt_ac', { photo: PNG });
     log('Photos: once the daily storage budget is used, new photos are refused (disk protection)', budget.status === 429 && budget.data && budget.data.photoLimit === true);
     log('Photos: refused photo requests create no task', db.prepare("SELECT COUNT(*) n FROM guest_qr_requests WHERE room=202").get().n === 0);
