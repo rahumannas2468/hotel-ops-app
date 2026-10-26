@@ -32,7 +32,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     let cf = s.catalog.filter(c => c.dept === 'Coffee Shop');
     const wa = db.prepare(`SELECT key FROM wa_catalog WHERE dept='Coffee Shop' AND active=1`).all().map(r => r.key).sort();
     log('Not published, no demo flag → guests keep the existing Hotel Ops coffee items (labelled demo)', JSON.stringify(cf.map(c => c.key).sort()) === JSON.stringify(wa) && s.menu.demo === true);
-    log('The editable menu is seeded once from the demo list (27 items, all flagged demo)', db.prepare('SELECT COUNT(*) n, SUM(demo) d FROM guest_menu').get().n === 27 && db.prepare('SELECT SUM(demo) d FROM guest_menu').get().d === 27);
+    log('The editable menu is seeded once from the demo list (27 items, all flagged demo)', db.prepare("SELECT COUNT(*) n FROM guest_menu WHERE shop='coffee'").get().n === 27 && db.prepare("SELECT SUM(demo) d FROM guest_menu WHERE shop='coffee'").get().d === 27);
 
     const pages = {};
     const as = async (u, pw, vp) => { const ctx = await browser.newContext(vp || { viewport: { width: 1100, height: 900 } }); const p = await ctx.newPage(); await login(p, u, pw, 'GuestMenu123'); pages[u] = p; };
@@ -88,7 +88,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     log('Coffee Shop staff cannot publish (403)', (await call('cafemenu', 'POST', '/api/admin/guest-menu/publish', { publish: true, confirm: 'PUBLISH' })).status === 403);
     log('Manager cannot publish (403)', (await call('mahamenu', 'POST', '/api/admin/guest-menu/publish', { publish: true, confirm: 'PUBLISH' })).status === 403);
     const pub = await call('nasser', 'POST', '/api/admin/guest-menu/publish', { publish: true, confirm: 'PUBLISH' });
-    log('Owner publishes the menu (audited, demo flags cleared)', pub.ok && pub.data.published === true && db.prepare('SELECT SUM(demo) d FROM guest_menu').get().d === 0 && !!db.prepare(`SELECT 1 FROM audit_log WHERE action='guest_menu.publish'`).get());
+    log('Owner publishes the menu (audited, demo flags cleared)', pub.ok && pub.data.published === true && db.prepare("SELECT SUM(demo) d FROM guest_menu WHERE shop='coffee'").get().d === 0 && !!db.prepare(`SELECT 1 FROM audit_log WHERE action='guest_menu.publish'`).get());
     s = await session(102); cf = s.catalog.filter(c => c.dept === 'Coffee Shop');
     log('Guests now see the published menu without the demo label', s.menu.demo === false && cf.length === 27);
     log('…with the new price and the new item', cf.find(c => c.key === 'cf_latte').price === 17.5 && !!cf.find(c => c.key === 'cf_saffron_tea'));
@@ -156,7 +156,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     const un = await call('nasser', 'POST', '/api/admin/guest-menu/publish', { publish: false });
     s = await session(104);
     log('Owner can unpublish → guests are back on the old Hotel Ops items (labelled demo)', un.ok && s.menu.demo === true && JSON.stringify(s.catalog.filter(c => c.dept === 'Coffee Shop').map(c => c.key).sort()) === JSON.stringify(wa));
-    log('Nothing was deleted (28 menu rows kept)', db.prepare('SELECT COUNT(*) n FROM guest_menu').get().n === 28);
+    log('Nothing was deleted (28 menu rows kept)', db.prepare("SELECT COUNT(*) n FROM guest_menu WHERE shop='coffee'").get().n === 28);
   } catch (e) {
     log('Spec crashed', false, e.stack);
   } finally {

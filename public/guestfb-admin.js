@@ -3,8 +3,8 @@
    requests. The server refuses every other role (GET /api/admin/guest-feedback
    → 403); this screen is only the view. */
 const GfbState = { data: null, error: null, loading: false, range: '30', from: '', to: '', dept: '', room: '', tab: 'overview' };
-const GFB_DEPTS = ['Housekeeping', 'Maintenance', 'Coffee Shop', 'Reception', 'Complaints'];
-const GFB_ICON = { Housekeeping: '🛏️', Maintenance: '🔧', 'Coffee Shop': '☕', Reception: '🛎️', Complaints: '📝' };
+const GFB_DEPTS = ['Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry', 'Reception', 'Complaints'];
+const GFB_ICON = { Housekeeping: '🛏️', Maintenance: '🔧', 'Coffee Shop': '☕', Laundry: '👕', Reception: '🛎️', Complaints: '📝' };
 
 function gfbCanView(){ return !!(State.me && (State.me.role === 'Owner / Admin' || State.me.role === 'Manager')); }
 function gfbStars(n, size){

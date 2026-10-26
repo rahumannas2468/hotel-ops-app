@@ -2,38 +2,48 @@
    Owner / Admin: edit names (EN/AR), descriptions, prices, categories,
    photos, show/hide, add items, publish. Manager and Coffee Shop staff:
    mark items available / sold out. The server enforces the same rules. */
-const GmState = { data: null, error: null, cat: 'all', q: '', edit: null, adding: false, busy: false, confirm: '' };
-
-function gmCanOpen(){ return !!(State.me && ['Owner / Admin', 'Manager', 'Coffee Shop'].includes(State.me.role)); }
+/* Laundry (2026-10): the same screen also manages the Laundry price list
+   (shop 'laundry'): Owner / Admin edits and publishes; Manager and Laundry
+   staff mark items available / unavailable. */
+const GmState = { shop: 'coffee', data: null, error: null, cat: 'all', q: '', edit: null, adding: false, busy: false, confirm: '' };
+const GM_SHOPS = {
+  coffee: { title: 'Coffee Shop Menu', staff: 'Coffee Shop', icon: '☕', list: 'menu', search: 'Search menu…', lock: 'The Coffee Shop menu is for Owner / Admin, Manager and Coffee Shop staff.',
+    note: 'Orders are always confirmed by phone before preparing — no payment is taken in the app.', demo: '🧪 <b>Demo menu — not published.</b> Guests do not see these prices as final. Edit the items and prices, then the Owner publishes.', live: 'guests see this menu' },
+  laundry: { title: 'Laundry Price List', staff: 'Laundry', icon: '👕', list: 'price list', search: 'Search laundry items…', lock: 'The Laundry price list is for Owner / Admin, Manager and Laundry staff.',
+    note: 'Prices are per piece. Laundry orders are confirmed by phone and the pieces are counted at pickup — no payment is taken in the app.', demo: '🧪 <b>Demo price list — not published.</b> Guests see only "Laundry pickup only" until the Owner sets the real prices and publishes.', live: 'guests see this price list' },
+};
+const gmCfg = () => GM_SHOPS[GmState.shop] || GM_SHOPS.coffee;
+function gmCanOpen(shop){ const cfg = GM_SHOPS[shop || 'coffee']; return !!(State.me && ['Owner / Admin', 'Manager', cfg.staff].includes(State.me.role)); }
 function gmThumb(i){
   const src = i.photo || (i.builtInPhoto ? '/guest/menu/' + i.key + '.jpg' : null);
-  return src ? '<img src="' + escapeHtml(src) + '" alt="">' : '<span class="gm-ph">☕</span>';
+  return src ? '<img src="' + escapeHtml(src) + '" alt="">' : '<span class="gm-ph">' + gmCfg().icon + '</span>';
 }
 function gmMoney(n){ return (Math.round(n * 100) / 100).toFixed(2).replace(/\.00$/, ''); }
 
 function renderGmScreen(){
   const main = document.getElementById('mainArea');
-  if(!gmCanOpen()){ main.innerHTML = opsBackBtn() + '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>The Coffee Shop menu is for Owner / Admin, Manager and Coffee Shop staff.</div>'; return; }
+  const cfg = gmCfg();
+  if(!gmCanOpen(GmState.shop)){ main.innerHTML = opsBackBtn() + '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>' + cfg.lock + '</div>'; return; }
   const s = GmState, d = s.data;
-  let h = opsBackBtn() + '<div class="section-title" style="margin-top:4px;">Coffee Shop Menu</div>';
+  let h = opsBackBtn() + '<div class="section-title" style="margin-top:4px;" id="gmTitle">' + cfg.title + '</div>';
   if(s.error) h += '<div class="banner-error" id="gmErr">' + escapeHtml(s.error) + '</div>';
   if(!d){ main.innerHTML = h + '<div class="empty-state" style="padding:24px 16px;">Loading…</div>'; return; }
   h += d.published
-    ? '<div class="gm-status live" id="gmStatus">✅ <b>Published</b> — guests see this menu' + (d.publishedAt ? ' · since ' + new Date(d.publishedAt).toLocaleDateString('en-GB') : '') + '</div>'
-    : '<div class="gm-status" id="gmStatus">🧪 <b>Demo menu — not published.</b> Guests do not see these prices as final. Edit the items and prices, then the Owner publishes.</div>';
-  h += '<div class="gm-note">Prices include ' + Math.round(d.vatRate * 100) + '% VAT. Orders are always confirmed by phone before preparing — no payment is taken in the app.</div>';
+    ? '<div class="gm-status live" id="gmStatus">✅ <b>Published</b> — ' + cfg.live + (d.publishedAt ? ' · since ' + new Date(d.publishedAt).toLocaleDateString('en-GB') : '') + '</div>'
+    : '<div class="gm-status" id="gmStatus">' + cfg.demo + '</div>';
+  h += '<div class="gm-note">Prices include ' + Math.round(d.vatRate * 100) + '% VAT. ' + cfg.note + '</div>';
   if(d.canEdit){
     h += '<div class="gm-bar">';
     h += '<button class="btn btn-primary gm-btn" id="gmAddBtn" onclick="App.gmAdd()">+ Add item</button>';
-    if(!d.published) h += '<div class="gm-pub"><input id="gmConfirm" placeholder="Type PUBLISH" value="' + escapeHtml(s.confirm) + '" oninput="GmState.confirm=this.value"><button class="btn gm-btn gm-dark" id="gmPublishBtn" onclick="App.gmPublish(true)">Publish menu</button></div>';
+    if(!d.published) h += '<div class="gm-pub"><input id="gmConfirm" placeholder="Type PUBLISH" value="' + escapeHtml(s.confirm) + '" oninput="GmState.confirm=this.value"><button class="btn gm-btn gm-dark" id="gmPublishBtn" onclick="App.gmPublish(true)">Publish ' + cfg.list + '</button></div>';
     else h += '<button class="btn gm-btn gm-ghost" id="gmUnpublishBtn" onclick="App.gmPublish(false)">Back to demo (unpublish)</button>';
     h += '</div>';
   }
-  if(s.adding) h += gmForm({ key: '', cat: s.cat !== 'all' ? s.cat : 'coffee', en: '', ar: '', descEn: '', descAr: '', price: '', active: true }, d, true);
+  if(s.adding) h += gmForm({ key: '', cat: s.cat !== 'all' ? s.cat : (d.categories[0] || {}).key, en: '', ar: '', descEn: '', descAr: '', price: '', active: true }, d, true);
   h += '<div class="gm-cats">' + [{ key: 'all', en: 'All' }].concat(d.categories).map(c => {
     const n = c.key === 'all' ? d.items.length : d.items.filter(i => i.cat === c.key).length;
     return '<button class="' + (s.cat === c.key ? 'on' : '') + '" id="gmCat-' + c.key + '" onclick="App.gmSet(\'cat\',\'' + c.key + '\')">' + escapeHtml(c.en) + ' <small>' + n + '</small></button>'; }).join('') + '</div>';
-  h += '<input class="gm-search" id="gmSearch" placeholder="Search menu…" value="' + escapeHtml(s.q) + '" oninput="App.gmSearch(this.value)">';
+  h += '<input class="gm-search" id="gmSearch" placeholder="' + cfg.search + '" value="' + escapeHtml(s.q) + '" oninput="App.gmSearch(this.value)">';
   const q = s.q.trim().toLowerCase();
   const list = d.items.filter(i => (s.cat === 'all' || i.cat === s.cat) && (!q || (i.en + ' ' + i.ar).toLowerCase().includes(q)));
   h += '<div class="gm-list" id="gmList">' + (list.length ? list.map(i => s.edit === i.key ? gmForm(i, d, false) : gmRow(i, d)).join('') : '<div class="empty-state">No items.</div>') + '</div>';
@@ -45,20 +55,20 @@ function gmRow(i, d){
     + '<div class="gm-th">' + gmThumb(i) + '</div>'
     + '<div class="gm-tx"><b>' + escapeHtml(i.en) + '</b><span dir="rtl">' + escapeHtml(i.ar) + '</span><small>' + escapeHtml(cat ? cat.en : i.cat) + ' · ' + gmMoney(i.price) + ' SAR'
     + (i.active ? '' : ' · <em>hidden from guests</em>') + (i.demo ? ' · demo' : '') + '</small></div>'
-    + '<div class="gm-ac"><label class="gm-sw" title="Available"><input type="checkbox" id="gmAv-' + i.key + '" ' + (i.available ? 'checked' : '') + ' onchange="App.gmAvail(\'' + i.key + '\',this.checked)"><span></span><em>' + (i.available ? 'Available' : 'Sold out') + '</em></label>'
+    + '<div class="gm-ac"><label class="gm-sw" title="Available"><input type="checkbox" id="gmAv-' + i.key + '" ' + (i.available ? 'checked' : '') + ' onchange="App.gmAvail(\'' + i.key + '\',this.checked)"><span></span><em>' + (i.available ? 'Available' : (GmState.shop === 'laundry' ? 'Unavailable' : 'Sold out')) + '</em></label>'
     + (d.canEdit ? '<button class="gm-edit" id="gmEdit-' + i.key + '" onclick="App.gmSet(\'edit\',\'' + i.key + '\')">Edit</button>' : '') + '</div></div>';
 }
 function gmForm(i, d, isNew){
   const id = isNew ? 'new' : i.key;
   return '<div class="gm-form" id="gmForm-' + id + '">'
-    + (isNew ? '<div class="gm-h">New menu item</div>' : '<div class="gm-fph">' + gmThumb(i) + '<div><button class="gm-edit" id="gmPhotoBtn" onclick="document.getElementById(\'gmPhotoIn\').click()">' + (i.hasPhoto || i.builtInPhoto ? 'Change photo' : 'Add photo') + '</button>'
+    + (isNew ? '<div class="gm-h">New ' + (GmState.shop === 'laundry' ? 'laundry item' : 'menu item') + '</div>' : '<div class="gm-fph">' + gmThumb(i) + '<div><button class="gm-edit" id="gmPhotoBtn" onclick="document.getElementById(\'gmPhotoIn\').click()">' + (i.hasPhoto || i.builtInPhoto ? 'Change photo' : 'Add photo') + '</button>'
       + (i.hasPhoto ? ' <button class="gm-edit" id="gmPhotoDel" onclick="App.gmPhotoRemove(\'' + i.key + '\')">Remove photo</button>' : '')
       + '<input type="file" id="gmPhotoIn" accept="image/jpeg,image/png,image/webp" hidden onchange="App.gmPhoto(\'' + i.key + '\',this.files[0])"><small>Use your own photo of the real item (JPG / PNG, landscape). It is resized automatically.</small></div></div>')
     + '<div class="gm-grid"><label>Name (English)<input id="gmF-en" maxlength="60" value="' + escapeHtml(i.en) + '"></label>'
     + '<label>Name (Arabic)<input id="gmF-ar" dir="rtl" maxlength="60" value="' + escapeHtml(i.ar) + '"></label>'
     + '<label>Description (English)<input id="gmF-descEn" maxlength="120" value="' + escapeHtml(i.descEn) + '"></label>'
     + '<label>Description (Arabic)<input id="gmF-descAr" dir="rtl" maxlength="120" value="' + escapeHtml(i.descAr) + '"></label>'
-    + '<label>Price (SAR, incl. VAT)<input id="gmF-price" inputmode="decimal" value="' + escapeHtml(i.price) + '"></label>'
+    + '<label>Price (SAR, incl. VAT' + (GmState.shop === 'laundry' ? ', per piece' : '') + ')<input id="gmF-price" inputmode="decimal" value="' + escapeHtml(i.price) + '"></label>'
     + '<label>Category<select id="gmF-cat">' + d.categories.map(c => '<option value="' + c.key + '"' + (c.key === i.cat ? ' selected' : '') + '>' + escapeHtml(c.en) + '</option>').join('') + '</select></label>'
     + '<label class="gm-chk"><input type="checkbox" id="gmF-active" ' + (i.active ? 'checked' : '') + '> Show to guests</label></div>'
     + '<div class="gm-fa"><button class="btn btn-primary gm-btn" id="gmSave" onclick="App.gmSave(\'' + id + '\')">' + (isNew ? 'Add item' : 'Save') + '</button><button class="btn gm-btn gm-ghost" onclick="App.gmCancel()">Cancel</button></div></div>';
@@ -108,9 +118,13 @@ async function gmShrink(file){
 }
 
 Object.assign(App, {
-  async gmOpen(){ OpsState.view = 'gm'; GmState.error = null; GmState.edit = null; GmState.adding = false; renderOpsScreen(); return App.gmLoad(); },
+  async gmOpen(shop){
+    shop = shop === 'laundry' ? 'laundry' : 'coffee';
+    if(GmState.shop !== shop) Object.assign(GmState, { shop, data: null, cat: 'all', q: '', confirm: '' });
+    OpsState.view = 'gm'; GmState.error = null; GmState.edit = null; GmState.adding = false; renderOpsScreen(); return App.gmLoad();
+  },
   async gmLoad(){
-    try{ GmState.data = await api('GET', '/api/admin/guest-menu'); GmState.error = null; }
+    try{ GmState.data = await api('GET', '/api/admin/guest-menu?shop=' + GmState.shop); GmState.error = null; }
     catch(e){ GmState.error = e.message; }
     if(OpsState.view === 'gm') renderOpsScreen();
   },
@@ -120,16 +134,16 @@ Object.assign(App, {
   gmCancel(){ GmState.adding = false; GmState.edit = null; GmState.error = null; renderOpsScreen(); },
   async gmSave(id){
     const v = k => (document.getElementById('gmF-' + k) || {}).value;
-    const body = { en: v('en'), ar: v('ar'), descEn: v('descEn'), descAr: v('descAr'), price: Number(String(v('price')).replace(',', '.')), cat: v('cat'), active: document.getElementById('gmF-active').checked };
+    const body = { shop: GmState.shop, en: v('en'), ar: v('ar'), descEn: v('descEn'), descAr: v('descAr'), price: Number(String(v('price')).replace(',', '.')), cat: v('cat'), active: document.getElementById('gmF-active').checked };
     try{
       if(id === 'new') await api('POST', '/api/admin/guest-menu/items', body);
       else await api('PUT', '/api/admin/guest-menu/items/' + id, body);
-      GmState.adding = false; GmState.edit = null; GmState.error = null; showToast('Menu saved');
+      GmState.adding = false; GmState.edit = null; GmState.error = null; showToast(GmState.shop === 'laundry' ? 'Price list saved' : 'Menu saved');
     }catch(e){ GmState.error = e.message; renderOpsScreen(); return; }
     App.gmLoad();
   },
   async gmAvail(key, on){
-    try{ await api('POST', '/api/admin/guest-menu/items/' + key + '/availability', { available: on }); showToast(on ? 'Available' : 'Marked sold out'); }
+    try{ await api('POST', '/api/admin/guest-menu/items/' + key + '/availability', { available: on }); showToast(on ? 'Available' : (GmState.shop === 'laundry' ? 'Marked unavailable' : 'Marked sold out')); }
     catch(e){ showToast(e.message); }
     App.gmLoad();
   },
@@ -144,7 +158,7 @@ Object.assign(App, {
     App.gmLoad();
   },
   async gmPublish(on){
-    try{ await api('POST', '/api/admin/guest-menu/publish', { publish: on, confirm: on ? GmState.confirm.trim() : undefined }); GmState.confirm = ''; GmState.error = null; showToast(on ? 'Menu published' : 'Back to demo'); }
+    try{ await api('POST', '/api/admin/guest-menu/publish', { shop: GmState.shop, publish: on, confirm: on ? GmState.confirm.trim() : undefined }); GmState.confirm = ''; GmState.error = null; showToast(on ? (GmState.shop === 'laundry' ? 'Price list published' : 'Menu published') : 'Back to demo'); }
     catch(e){ GmState.error = e.message; }
     App.gmLoad();
   }

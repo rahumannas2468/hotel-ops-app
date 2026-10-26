@@ -150,8 +150,8 @@ for(const [col, def] of [['leave_app_id', 'INTEGER'], ['leave_category', 'TEXT']
   if(!db.prepare('PRAGMA table_info(roster_assignments)').all().some(c => c.name === col)) db.exec(`ALTER TABLE roster_assignments ADD COLUMN ${col} ${def}`);
 }
 
-const ROSTER_DEPTS = ['Reception', 'Housekeeping', 'Maintenance', 'Coffee Shop'];
-const RESTRICTED_9H = ['Housekeeping', 'Maintenance', 'Coffee Shop'];
+const ROSTER_DEPTS = ['Reception', 'Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry'];
+const RESTRICTED_9H = ['Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry'];
 const PERMS = ['roster.propose', 'roster.final_approve', 'leave.first_approve_accountant'];
 const OPEN = ['DRAFT', 'PENDING_ACCOUNTS', 'PENDING_OWNER'];
 const DEFAULTS = { enabled: '0', horizon_days: '92', rest_hours: '8' };

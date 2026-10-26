@@ -10,7 +10,7 @@ const FLOORS = [
 ];
 const ALL_ROOMS = FLOORS.flatMap(f => f.rooms);
 
-const DEPARTMENTS = ['Reception','Housekeeping','Maintenance','Coffee Shop','Accounts','Management'];
+const DEPARTMENTS = ['Reception','Housekeeping','Maintenance','Coffee Shop','Laundry','Accounts','Management'];
 
 // Task types are grouped into 4 top-level categories shown in the New
 // Task screen (Reception, Housekeeping, Maintenance, Coffee Shop) — the
@@ -43,13 +43,15 @@ const TASK_TYPES = [
   { name:'Lost & Found', dept:'Housekeeping' },
   { name:'Maintenance', dept:'Maintenance' },
   { name:'Other', dept:'Reception' },
+  // Laundry (2026-10): guest laundry orders from the Guest QR app and laundry pickups.
+  { name:'Laundry Service', dept:'Laundry' },
 ];
 const DELIVERY_TYPES = ['Food Delivery','Outside Food Delivery','Room Service Delivery'];
 
 // The 4 main task categories shown on the New Task screen, in display
 // order. Each is exactly one department, so selecting a category also
 // sets the task's department (see TASK_TYPES above).
-const TASK_CATEGORIES = ['Reception','Housekeeping','Maintenance','Coffee Shop'];
+const TASK_CATEGORIES = ['Reception','Housekeeping','Maintenance','Coffee Shop','Laundry'];
 
 const DAY_NAMES = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const DAY_NAMES_FULL = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -58,7 +60,7 @@ const DAY_NAMES_FULL = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Frid
 // required Leave approval stages (Accounts -> Manager -> Owner/Admin).
 // Like Owner/Admin it has no task work-queue of its own (see
 // ROLE_DEPARTMENT below) — it is an administrative/approval role only.
-const ROLES = ['Owner / Admin','Reception','Housekeeping','Maintenance','Coffee Shop','Accounts','Manager'];
+const ROLES = ['Owner / Admin','Reception','Housekeeping','Maintenance','Coffee Shop','Laundry','Accounts','Manager'];
 const SLA_MIN = { Urgent: 15, Normal: 30 };
 
 // Leave Management (2026-09). Only these 5 operational roles can submit a
@@ -66,7 +68,7 @@ const SLA_MIN = { Urgent: 15, Normal: 30 };
 // approval chain, not requesters, so self-approval can never arise for
 // the two later stages. (An Accounts employee can still request leave;
 // see leave.js for how that single-approver edge case is handled.)
-const LEAVE_REQUESTER_ROLES = ['Reception','Housekeeping','Maintenance','Coffee Shop','Accounts'];
+const LEAVE_REQUESTER_ROLES = ['Reception','Housekeeping','Maintenance','Coffee Shop','Laundry','Accounts'];
 // Initial Leave Types — seeded once into the leave_types table (see
 // leave.js) and Admin-editable from there afterwards (add / rename /
 // enable-disable), exactly like Task Types in config.js. This array is
@@ -109,6 +111,7 @@ const ROLE_DEPARTMENT = {
   'Housekeeping': 'Housekeeping',
   'Maintenance': 'Maintenance',
   'Coffee Shop': 'Coffee Shop',
+  'Laundry': 'Laundry',
   'Accounts': 'Accounts',
   'Manager': 'Management',
 };

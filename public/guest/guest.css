@@ -242,3 +242,11 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .demo .row{display:flex;gap:4px;flex-wrap:wrap}
 .demo button{background:#444;color:#fff;border:0;border-radius:8px;padding:6px 8px;font-size:12px}
 @media (prefers-reduced-motion: reduce){ *{transition:none!important} }
+
+/* Laundry (2026-10) */
+.tiles>.tile:last-child:nth-child(odd){grid-column:1/-1;min-height:96px}
+.pickup{display:grid;gap:6px;margin:4px 0 12px}.pickup>small{color:var(--muted);font-size:13px}
+.pickup .opt{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:12px;text-align:start}
+.pickup .pk{width:42px;height:42px;border-radius:12px;background:var(--nas-crepe);display:grid;place-items:center;color:var(--navy)}
+.pickup .pk svg{width:24px;height:24px}.pickup .go{width:18px;height:18px;color:var(--muted)}
+[dir=rtl] .pickup .go{transform:scaleX(-1)}

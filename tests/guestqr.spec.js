@@ -39,7 +39,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
     const cat = s1.data.catalog;
     log('Catalog: housekeeping, maintenance, coffee (with prices), reception and complaint items', ['Housekeeping', 'Maintenance', 'Coffee Shop', 'Reception'].every(d => cat.some(c => c.dept === d)) && cat.some(c => c.key === 'cp_complaint') && cat.filter(c => c.dept === 'Coffee Shop').every(c => c.price > 0));
     log('Hotel information is included', Array.isArray(s1.data.info) && s1.data.info.length > 0);
-    log('The session reveals no guest name, booking or earlier requests', JSON.stringify(Object.keys(s1.data).sort()) === '["catalog","hotel","info","menu","room"]' && !/guest_name|booking|folio/i.test(JSON.stringify(s1.data)));
+    log('The session reveals no guest name, booking or earlier requests', JSON.stringify(Object.keys(s1.data).sort()) === '["catalog","hotel","info","laundry","menu","room"]' && !/guest_name|booking|folio/i.test(JSON.stringify(s1.data)));
     const bad = await g('GET', `/api/guest/notarealtoken123456789/session`);
     log('An unknown QR token is refused (404)', bad.status === 404);
     const html = await fetch(`${BASE_URL}/g/${T101}`); const htmlText = await html.text();
@@ -155,7 +155,7 @@ const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./he
       log(`${label}: header shows the white English NAS logo`, (await hdr()) === 'logo-white-en.png');
       const bar = await p.evaluate(() => getComputedStyle(document.querySelector('.bar')).backgroundColor);
       log(`${label}: header is NAS Blue (#002E6D)`, bar === 'rgb(0, 46, 109)', bar);
-      log(`${label}: dashboard with Room 205 chip and all service buttons`, (await p.textContent('#roomChip')).includes('205') && await p.locator('.tile').count() === 6 && await p.isVisible('#myBtn') && await p.isVisible('#callBtn'));
+      log(`${label}: dashboard with Room 205 chip and all service buttons`, (await p.textContent('#roomChip')).includes('205') && await p.locator('.tile').count() === 7 && await p.isVisible('#myBtn') && await p.isVisible('#callBtn'));
       await p.screenshot({ path: `/tmp/gqr-${label}-2-dashboard.png` });
       await p.click('#tile-hk'); await p.click('#opt-hk_pillow'); await p.fill('#noteIn', 'One extra pillow <b>please</b>');
       await p.click('#sendBtn'); await p.click('#yesBtn'); await p.waitForSelector('#refOut');

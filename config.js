@@ -102,6 +102,15 @@ if(!taskTypeCols.includes('sla_min')){
     SHARED.TASK_TYPES.forEach((t, i) => ins.run(t.name, t.dept, i));
   });
 })();
+// Laundry (2026-10): databases seeded before the Laundry department existed
+// get its one task type added once. Additive only — nothing else is touched,
+// and if an admin later renames or disables it, it is never re-added.
+(function addLaundryTaskType(){
+  if(db.prepare("SELECT 1 FROM task_types WHERE category='Laundry'").get()) return;
+  if(db.prepare("SELECT 1 FROM task_types WHERE name='Laundry Service'").get()) return;
+  const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order),-1) m FROM task_types').get().m;
+  db.prepare("INSERT INTO task_types (name,category,sort_order,enabled) VALUES ('Laundry Service','Laundry',?,1)").run(maxOrder + 1);
+})();
 
 const DASHBOARD_CARD_DEFAULTS = [
   { key:'total', displayName:'Total' },

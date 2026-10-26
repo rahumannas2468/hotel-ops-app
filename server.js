@@ -573,7 +573,7 @@ route('GET', /^\/api\/tasks$/, async (req,res) => {
   let rows;
   if(u.role === 'Owner / Admin' || u.department === 'Reception'){
     rows = db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all();
-  } else if(u.department === 'Housekeeping' || u.department === 'Maintenance' || u.department === 'Coffee Shop'){
+  } else if(u.department === 'Housekeeping' || u.department === 'Maintenance' || u.department === 'Coffee Shop' || u.department === 'Laundry'){
     // Multi-Staff (2026-09): a task with rows in task_assignees is NOT
     // "unassigned" even though assigned_id is NULL for it — it has real,
     // specific assignees — so it must be excluded from the generic
@@ -1064,7 +1064,7 @@ route('PUT', /^\/api\/shifts\/([a-z0-9._-]+)$/, async (req,res,params) => {
   const schedule = Array.isArray(body.schedule) ? body.schedule : null;
   if(!schedule || schedule.length !== 7) return sendJSON(res, 400, { error:'Schedule must have 7 days.' });
 
-  const restricted = row.department === 'Housekeeping' || row.department === 'Maintenance' || row.department === 'Coffee Shop';
+  const restricted = row.department === 'Housekeeping' || row.department === 'Maintenance' || row.department === 'Coffee Shop' || row.department === 'Laundry';
   function durationHours(s,e){
     const toMin = t => { const [h,m] = t.split(':').map(Number); return h*60+m; };
     let a = toMin(s), b = toMin(e);
