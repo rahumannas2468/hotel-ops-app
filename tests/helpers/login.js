@@ -48,13 +48,16 @@ async function login(page, username, password, newPw) {
   await page.fill('#loginUsername', username);
   await page.fill('#loginPassword', password);
   await page.click('button:has-text("LOGIN")');
-  await page.waitForTimeout(700);
+  // Wait for the outcome instead of a fixed pause: slow CI runners can take
+  // well over 700 ms. One of these appears: the forced password change, the
+  // app shell, or (for a refused login) neither — then we give up after 10 s.
+  await page.waitForSelector('#fcPass1:visible, #appShell:visible', { timeout: 10000 }).catch(() => {});
   const forcedChange = await page.locator('#fcPass1').isVisible().catch(() => false);
   if (forcedChange) {
     await page.fill('#fcPass1', newPw || 'TestPass123');
     await page.fill('#fcPass2', newPw || 'TestPass123');
     await page.click('button:has-text("SET PASSWORD")');
-    await page.waitForTimeout(700);
+    await page.waitForSelector('#appShell:visible', { timeout: 10000 }).catch(() => {});
   }
 }
 
