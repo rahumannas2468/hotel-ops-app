@@ -29,6 +29,10 @@
     cart: '<path d="M3 4h2l2.2 10.5a1.5 1.5 0 0 0 1.5 1.2h8.6a1.5 1.5 0 0 0 1.5-1.2L20 8H6.2"/><circle cx="9.5" cy="19.5" r="1.3"/><circle cx="17" cy="19.5" r="1.3"/>',
     trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
     star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/>',
+    shirt: '<path d="M8.5 3.5L3.5 6.5l2 4 2-1V20h9V9.5l2 1 2-4-5-3a3.5 3.5 0 0 1-7 0z"/>',
+    iron: '<path d="M3 17h15.5a2.5 2.5 0 0 0 2.5-2.5V9h-9.5A8.5 8.5 0 0 0 3 17zM8.5 6H18v3M7 13.5h.01M10 13.5h.01"/>',
+    drop: '<path d="M12 3.5c3 4 6 7.2 6 10.8a6 6 0 0 1-12 0c0-3.6 3-6.8 6-10.8zM9.5 15a2.5 2.5 0 0 0 2.5 2.5"/>',
+    bag: '<path d="M5 8.5h14l-1.2 11.5H6.2zM9 8.5V7a3 3 0 0 1 6 0v1.5"/>',
     check: '<path d="M5 12l5 5L19 8"/>', plus: '<path d="M12 5v14M5 12h14"/>', cam: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'
   };
   const svg = (k, cls) => `<svg class="${cls || ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${I[k]}</svg>`;
@@ -39,6 +43,12 @@
       tip: 'Scan, choose language, request service instantly.', gs: 'Guest Services', gsSub: "We're here to make your stay more comfortable.",
       room: 'Room {r}', lang: 'العربية',
       hk: 'Housekeeping', hkS: 'Room cleaning, extra items', mt: 'Maintenance', mtS: 'Report an issue', cf: 'Coffee Shop', cfS: 'Food & beverages to your room',
+      ld: 'Laundry', ldS: 'Wash, iron & dry clean',
+      ldTitle: 'Laundry', ldSub: 'Collected from your room', ldPickup: 'Laundry pickup only', ldPickupS: 'We collect your bag — our team counts the items',
+      ldNote: 'Our laundry team will call your room to confirm, then collect your laundry. Pieces are counted at pickup. No payment or room charge is made now.',
+      ldNotePh: 'e.g. fold, hang, light starch', demoLaundry: 'Demo price list — sample prices, not the final NAS Laundry prices.',
+      ldNoList: 'Our laundry price list is coming soon. You can still ask us to collect your laundry.', ldOr: 'Prefer not to choose items?', perPiece: 'per piece',
+      confirmLd: 'Send this laundry order for confirmation?', ldPickNote: 'Pickup notes (optional)',
       rc: 'Reception', rcS: 'Assistance, luggage, wake-up call', cp: 'Complaint', cpS: 'Let us know your feedback', inf: 'Hotel Information', infS: 'Facilities, timings and more',
       my: 'My Requests', myS: 'View request status', call: 'Call Reception', callS: 'Speak to our team',
       noRoom: 'No need to enter your room number.', noRoomS: 'We detected your room from the QR code.',
@@ -69,6 +79,12 @@
       tip: 'امسح الرمز، اختر اللغة، واطلب الخدمة فوراً.', gs: 'خدمات الضيوف', gsSub: 'نحن هنا لنجعل إقامتك أكثر راحة.',
       room: 'غرفة {r}', lang: 'English',
       hk: 'التدبير المنزلي', hkS: 'تنظيف الغرفة، مستلزمات إضافية', mt: 'الصيانة', mtS: 'الإبلاغ عن مشكلة', cf: 'المقهى', cfS: 'مأكولات ومشروبات إلى غرفتك',
+      ld: 'المغسلة', ldS: 'غسيل، كي وتنظيف جاف',
+      ldTitle: 'المغسلة', ldSub: 'نستلمها من غرفتك', ldPickup: 'استلام الغسيل فقط', ldPickupS: 'نستلم الحقيبة ويقوم فريقنا بعدّ القطع',
+      ldNote: 'سيتصل فريق المغسلة بغرفتك للتأكيد ثم يستلم ملابسك. يتم عدّ القطع عند الاستلام. لا يتم أي دفع أو إضافة على الغرفة الآن.',
+      ldNotePh: 'مثال: طي، تعليق، نشا خفيف', demoLaundry: 'قائمة أسعار تجريبية — أسعار نموذجية، وليست الأسعار النهائية لمغسلة ناس.',
+      ldNoList: 'قائمة أسعار المغسلة قريباً. يمكنك طلب استلام الغسيل الآن.', ldOr: 'لا تريد اختيار القطع؟', perPiece: 'للقطعة',
+      confirmLd: 'إرسال طلب الغسيل للتأكيد؟', ldPickNote: 'ملاحظات الاستلام (اختياري)',
       rc: 'الاستقبال', rcS: 'مساعدة، أمتعة، مكالمة إيقاظ', cp: 'شكوى', cpS: 'شاركنا ملاحظاتك', inf: 'معلومات الفندق', infS: 'المرافق والمواعيد والمزيد',
       my: 'طلباتي', myS: 'متابعة حالة الطلب', call: 'الاتصال بالاستقبال', callS: 'تحدث مع فريقنا',
       noRoom: 'لا حاجة لإدخال رقم الغرفة.', noRoomS: 'تم التعرف على غرفتك من رمز QR.',
@@ -97,7 +113,7 @@
   };
 
   const token = (location.pathname.match(/\/g\/([A-Za-z0-9_-]{16,64})/) || [])[1] || new URLSearchParams(location.search).get('t') || (window.GUEST_DEMO_TOKEN || '');
-  const S = { lang: 'en', view: 'welcome', session: null, dept: null, pick: null, note: '', cfNote: '', time: '07:00', photo: null, cart: {}, cfCat: 'all', busy: false, error: null, dup: null, current: null, mine: [], sheet: null, rate: {} };
+  const S = { lang: 'en', view: 'welcome', session: null, dept: null, pick: null, note: '', cfNote: '', time: '07:00', photo: null, cart: {}, cfCat: 'all', shop: 'coffee', catSel: { coffee: 'all', laundry: 'all' }, shopNote: { coffee: '', laundry: '' }, busy: false, error: null, dup: null, current: null, mine: [], sheet: null, rate: {} };
   const store = {
     key: 'nasgqr:' + token,
     get(){ try{ return JSON.parse(localStorage.getItem(this.key) || '{}'); }catch(e){ return {}; } },
@@ -136,7 +152,7 @@
   }
 
   const TILES = [
-    ['Housekeeping', 'bed', 'hk', 'hkS'], ['Maintenance', 'tool', 'mt', 'mtS'], ['Coffee Shop', 'cup', 'cf', 'cfS'],
+    ['Housekeeping', 'bed', 'hk', 'hkS'], ['Maintenance', 'tool', 'mt', 'mtS'], ['Coffee Shop', 'cup', 'cf', 'cfS'], ['Laundry', 'shirt', 'ld', 'ldS'],
     ['Reception', 'bell', 'rc', 'rcS'], ['Complaint', 'doc', 'cp', 'cpS'], ['Info', 'info', 'inf', 'infS']
   ];
   function vDash(){
@@ -191,23 +207,30 @@
      photo shows a branded category placeholder; a photo that fails to load
      swaps to the same placeholder (no broken-image icons). Prices are
      VAT-inclusive; the server recomputes every total. */
-  const CAT_ICON = { coffee: 'cup', tea: 'tea', drinks: 'glass', juice: 'juice', bakery: 'bread', sandwiches: 'sandwich', snacks: 'snack' };
-  const menu = () => S.session.menu || { demo: false, vatRate: 0.15, categories: [] };
-  const cfItems = () => S.session.catalog.filter(c => c.dept === 'Coffee Shop');
-  const ph = i => `<span class="ph">${svg(CAT_ICON[i.cat] || 'cup')}<small>${esc(t('photoSoon'))}</small></span>`;
+  const CAT_ICON = { coffee: 'cup', tea: 'tea', drinks: 'glass', juice: 'juice', bakery: 'bread', sandwiches: 'sandwich', snacks: 'snack', wash_iron: 'shirt', iron: 'iron', dry_clean: 'drop' };
+  // Two price lists share one model: the Coffee Shop menu and the Laundry price list.
+  const SHOP = {
+    coffee: { dept: 'Coffee Shop', icon: 'cup', title: 'cfTitle', sub: 'cfSub', note: 'cfNote', notePh: 'cfNotePh', noteLbl: 'orderNote', demo: 'demoMenu', kind: 'coffee_order', confirm: 'confirmCf', info: () => S.session.menu },
+    laundry: { dept: 'Laundry', icon: 'shirt', title: 'ldTitle', sub: 'ldSub', note: 'ldNote', notePh: 'ldNotePh', noteLbl: 'orderNote', demo: 'demoLaundry', kind: 'laundry_order', confirm: 'confirmLd', info: () => S.session.laundry },
+  };
+  const shopOfItem = c => c.shop || (c.dept === 'Coffee Shop' ? 'coffee' : null);
+  const menu = (shop = S.shop) => SHOP[shop].info() || { demo: false, vatRate: 0.15, categories: [] };
+  const shopItems = (shop = S.shop) => S.session.catalog.filter(c => shopOfItem(c) === shop);
+  const cfItems = () => shopItems(S.shop);
+  const ph = i => `<span class="ph">${svg(CAT_ICON[i.cat] || SHOP[shopOfItem(i) || 'coffee'].icon)}<small>${esc(t('photoSoon'))}</small></span>`;
   // Server gives an absolute same-origin path ("/guest/menu/…" or "/api/guest/<token>/menu-photo/…");
   // the browser preview gives a relative one. Anything else is ignored.
   const photoSrc = u => typeof u !== 'string' ? null : /^\/(guest\/menu|api\/guest)\//.test(u) ? u : /^(\.\/)?guest\/menu\/[a-z0-9_]+\.jpg$/.test(u) ? u : /^data:image\/(jpeg|png|webp);base64,/.test(u) ? u : null;
   const menuPhoto = i => photoSrc(i.photoUrl)
-    ? `<img src="${esc(photoSrc(i.photoUrl))}" alt="" loading="lazy" decoding="async" width="400" height="260" data-fallback="${esc(CAT_ICON[i.cat] || 'cup')}">`
+    ? `<img src="${esc(photoSrc(i.photoUrl))}" alt="" loading="lazy" decoding="async" width="400" height="260" data-fallback="${esc(CAT_ICON[i.cat] || SHOP[shopOfItem(i) || 'coffee'].icon)}">`
     : ph(i);
   const money = n => (Math.round(n * 100) / 100).toFixed(2).replace(/\.00$/, '');
   const pct = () => Math.round(menu().vatRate * 100);
-  function cartTotals(){
-    const items = cfItems(), lines = [];
+  function cartTotals(shop = S.shop){
+    const items = shopItems(shop), lines = [];
     for(const [key, qty] of Object.entries(S.cart)){ const c = items.find(x => x.key === key); if(c && c.available !== false && qty > 0) lines.push({ c, qty, line: Math.round(c.price * qty * 100) / 100 }); }
     const total = Math.round(lines.reduce((s, l) => s + l.line, 0) * 100) / 100;
-    const r = menu().vatRate, vat = Math.round(total * r / (1 + r) * 100) / 100;
+    const r = menu(shop).vatRate, vat = Math.round(total * r / (1 + r) * 100) / 100;
     return { lines, total, vat, subtotal: Math.round((total - vat) * 100) / 100, count: lines.reduce((s, l) => s + l.qty, 0) };
   }
   function saveCart(){ const st = store.get(); st.cart = S.cart; store.set(st); }
@@ -216,21 +239,30 @@
     const q = S.cart[i.key] || 0, k = esc(i.key), off = i.available === false;
     return `<article class="pc${q ? ' sel' : ''}${off ? ' off' : ''}" id="card-${k}" data-cat="${esc(i.cat || '')}"><div class="pimg">${menuPhoto(i)}${off ? `<span class="na">${esc(t('unavailable'))}</span>` : ''}<span class="qbadge" id="qb-${k}"${q ? '' : ' hidden'}>${q}</span></div>
       <div class="pbody"><b class="pname">${esc(nm(i))}</b>${desc(i) ? `<small class="pdesc">${esc(desc(i))}</small>` : ''}
-      <div class="price">${money(i.price)} <small>${esc(t('sar'))}</small></div>
+      <div class="price">${money(i.price)} <small>${esc(t('sar'))}${shopOfItem(i) === 'laundry' ? ' · ' + esc(t('perPiece')) : ''}</small></div>
       <div class="pact" id="act-${k}">${off ? `<button class="addb" disabled id="add-${k}">${esc(t('unavailable'))}</button>` : q ? stepper(i, q) : `<button class="addb" data-add="${k}" id="add-${k}">${svg('plus')}${esc(t('add'))}</button>`}</div></div></article>`;
   }
+  const catName = (shop, key) => { const c = (menu(shop).categories || []).find(x => x.key === key); return c ? nm(c) : ''; };
   function cartBar(){
     const { total, count } = cartTotals();
     return `<div class="orderbar" id="cartBar"${count ? '' : ' hidden'}><div class="ob-sum"><small id="cartCount">${esc(t('nItems', { n: count }))}</small><b><span id="total">${money(total)} ${esc(t('sar'))}</span></b></div>
       <button class="cta" data-go="cart" id="viewCartBtn">${svg('cart')}${esc(t('viewCart'))}</button></div>`;
   }
-  function vCoffee(){
-    const m = menu(), items = cfItems(), cur = S.cfCat;
-    let h = header() + backBtn() + `<main class="page coffee"><div class="head"><div class="badge">${svg('cup')}</div><div><h2>${esc(t('cfTitle'))}</h2><p>${esc(t('cfSub'))}</p></div>
-      <button class="cartbtn" data-go="cart" id="cartIcon" aria-label="${esc(t('viewCart'))}">${svg('cart')}<span id="cartIconN"${cartTotals().count ? '' : ' hidden'}>${cartTotals().count}</span></button></div>`;
-    if(m.demo) h += `<div class="demo-tag" id="demoMenuTag">${svg('info')}<span>${esc(t('demoMenu'))}</span></div>`;
+  const pickupItem = () => S.session.catalog.find(c => c.key === 'hk_laundry');
+  function vShop(shop){
+    S.shop = shop;
+    const cfg = SHOP[shop], m = menu(shop), items = shopItems(shop), cur = S.catSel[shop] || 'all';
+    let h = header() + backBtn() + `<main class="page coffee ${shop}"><div class="head"><div class="badge">${svg(cfg.icon)}</div><div><h2>${esc(t(cfg.title))}</h2><p>${esc(t(cfg.sub))}</p></div>
+      ${items.length ? `<button class="cartbtn" data-go="cart" id="cartIcon" aria-label="${esc(t('viewCart'))}">${svg('cart')}<span id="cartIconN"${cartTotals(shop).count ? '' : ' hidden'}>${cartTotals(shop).count}</span></button>` : ''}</div>`;
+    if(shop === 'laundry'){
+      const p = pickupItem();
+      if(!items.length) h += `<div class="info-note" id="ldNoList">${svg('info')}<span>${esc(t('ldNoList'))}</span></div>`;
+      if(p) h += `<div class="pickup" id="ldPickup">${items.length ? `<small>${esc(t('ldOr'))}</small>` : ''}<button class="opt" data-pickup="${esc(p.key)}" id="pickupBtn"><span class="pk">${svg('bag')}</span><span><b>${esc(nm(p))}</b><small>${esc(desc(p))}</small></span>${svg('chev', 'go')}</button></div>`;
+      if(!items.length) return h + `</main>`;
+    }
+    if(m.demo) h += `<div class="demo-tag" id="demoMenuTag">${svg('info')}<span>${esc(t(cfg.demo))}</span></div>`;
     if(m.categories.length > 1) h += `<nav class="cats" id="catBar" aria-label="Menu">` + [{ key: 'all', en: T.en.all, ar: T.ar.all }].concat(m.categories)
-      .map(c => `<button class="cat${cur === c.key ? ' on' : ''}" data-cat="${esc(c.key)}" id="cat-${esc(c.key)}" aria-pressed="${cur === c.key}">${c.key !== 'all' ? svg(CAT_ICON[c.key] || 'cup') : ''}${esc(nm(c))}</button>`).join('') + `</nav>`;
+      .map(c => `<button class="cat${cur === c.key ? ' on' : ''}" data-cat="${esc(c.key)}" id="cat-${esc(c.key)}" aria-pressed="${cur === c.key}">${c.key !== 'all' ? svg(CAT_ICON[c.key] || cfg.icon) : ''}${esc(nm(c))}</button>`).join('') + `</nav>`;
     const shown = cur === 'all' ? m.categories.map(c => c.key) : [cur];
     for(const ck of (m.categories.length ? shown : [null])){
       const list = items.filter(i => !ck || i.cat === ck); if(!list.length) continue;
@@ -241,6 +273,7 @@
     h += `<p class="vatnote">${esc(t('inclVat', { p: pct() }))}</p></main>` + cartBar();
     return h;
   }
+  const vCoffee = () => vShop('coffee');
   // Quantity changes update the cards in place (no re-render: photos stay put, no flicker).
   function updCoffee(k){
     const i = cfItems().find(x => x.key === k); if(!i) return render();
@@ -255,19 +288,19 @@
     set('cartIconN', el => { el.textContent = count; el.hidden = !count; });
   }
   function vCart(){
-    const c = cartTotals();
-    let h = header() + backBtn('coffee').replace(esc(t('back')), esc(t('cfTitle'))) + `<main class="page"><div class="head"><div class="badge">${svg('cart')}</div><div><h2>${esc(t('cart'))}</h2><p>${esc(t('cfSub'))}</p></div></div>`;
-    if(!c.lines.length) return h + `<div class="empty" id="cartEmpty">${esc(t('cartEmpty'))}</div><button class="cta" data-go="coffee">${esc(t('browse'))}</button></main>`;
+    const shop = S.shop, cfg = SHOP[shop], c = cartTotals(shop);
+    let h = header() + backBtn(shop).replace(esc(t('back')), esc(t(cfg.title))) + `<main class="page"><div class="head"><div class="badge">${svg('cart')}</div><div><h2>${esc(t('cart'))}</h2><p>${esc(t(cfg.sub))}</p></div></div>`;
+    if(!c.lines.length) return h + `<div class="empty" id="cartEmpty">${esc(t('cartEmpty'))}</div><button class="cta" data-go="${shop}">${esc(t('browse'))}</button></main>`;
     h += `<div class="cartlist" id="cartList">` + c.lines.map(({ c: i, qty, line }) => `<div class="cl" id="line-${esc(i.key)}"><div class="climg">${menuPhoto(i)}</div>
-      <div class="clb"><b>${esc(nm(i))}</b><small>${money(i.price)} ${esc(t('sar'))} ${esc(t('each'))}</small>
+      <div class="clb"><b>${esc(nm(i))}</b><small>${shop === 'laundry' && i.cat ? esc(catName('laundry', i.cat)) + ' · ' : ''}${money(i.price)} ${esc(t('sar'))} ${esc(t('each'))}</small>
       <div class="clrow">${stepper(i, qty)}<span class="clt" id="lt-${esc(i.key)}">${money(line)} ${esc(t('sar'))}</span></div></div>
       <button class="rm" data-remove="${esc(i.key)}" id="rm-${esc(i.key)}" aria-label="${esc(t('remove'))} ${esc(nm(i))}">${svg('trash')}</button></div>`).join('') + `</div>`;
-    h += `<div class="field"><label for="cfNoteIn">${esc(t('orderNote'))}</label><textarea id="cfNoteIn" maxlength="500" placeholder="${esc(t('cfNotePh'))}">${esc(S.cfNote)}</textarea></div>
+    h += `<div class="field"><label for="cfNoteIn">${esc(t(cfg.noteLbl))}</label><textarea id="cfNoteIn" maxlength="500" placeholder="${esc(t(cfg.notePh))}">${esc(S.shopNote[shop])}</textarea></div>
       <div class="sum" id="cartSum"><span>${esc(t('subtotal'))}</span><b id="subOut">${money(c.subtotal)} ${esc(t('sar'))}</b>
       <span>${esc(t('vat', { p: pct() }))}</span><b id="vatOut">${money(c.vat)} ${esc(t('sar'))}</b>
       <span class="tot">${esc(t('total'))}</span><b class="tot" id="totOut">${money(c.total)} ${esc(t('sar'))}</b></div>
-      <div class="warn">${esc(t('cfNote'))}</div>`;
-    if(menu().demo) h += `<div class="demo-tag">${svg('info')}<span>${esc(t('demoMenu'))}</span></div>`;
+      <div class="warn">${esc(t(cfg.note))}</div>`;
+    if(menu(shop).demo) h += `<div class="demo-tag">${svg('info')}<span>${esc(t(cfg.demo))}</span></div>`;
     if(S.error) h += `<div class="err" id="err">${esc(S.error)}</div>`;
     h += `<button class="cta" id="orderBtn" ${c.count && !S.busy ? '' : 'disabled'}>${esc(S.busy ? t('sending') : t('order'))}</button></main>`;
     return h;
@@ -301,17 +334,17 @@
     if(!r) return header() + backBtn() + `<main class="page"><div class="empty">${esc(t('none'))}</div></main>`;
     const title = S.lang === 'ar' ? r.titleAr : r.titleEn;
     const cpx = /^cp_/.test(r.kind);
-    const deptName = { Housekeeping: t('hk'), Maintenance: t('mt'), 'Coffee Shop': t('cf'), Reception: cpx ? t('cp') : t('rc') }[r.dept] || r.dept;
-    const icon = { Housekeeping: 'bed', Maintenance: 'tool', 'Coffee Shop': 'cup', Reception: cpx ? 'doc' : 'bell' }[r.dept] || 'bell';
+    const deptName = { Housekeeping: t('hk'), Maintenance: t('mt'), 'Coffee Shop': t('cf'), Laundry: t('ld'), Reception: cpx ? t('cp') : t('rc') }[r.dept] || r.dept;
+    const icon = { Housekeeping: 'bed', Maintenance: 'tool', 'Coffee Shop': 'cup', Laundry: 'shirt', Reception: cpx ? 'doc' : 'bell' }[r.dept] || 'bell';
     let items = '';
-    if(r.items && Array.isArray(r.items)) items = `<div class="kv" style="margin-top:8px" id="orderLines">${r.items.map(l => `<span>${l.qty} ×</span><b>${esc(S.lang === 'ar' ? l.ar : l.en)} <small class="lt">${money(l.line != null ? l.line : l.price * l.qty)} ${esc(t('sar'))}</small></b>`).join('')}
+    if(r.items && Array.isArray(r.items)) items = `<div class="kv" style="margin-top:8px" id="orderLines">${r.items.map(l => `<span>${l.qty} ×</span><b>${esc(S.lang === 'ar' ? l.ar : l.en)}${l.cat && r.kind === 'laundry_order' ? ' <small>(' + esc(catName('laundry', l.cat)) + ')</small>' : ''} <small class="lt">${money(l.line != null ? l.line : l.price * l.qty)} ${esc(t('sar'))}</small></b>`).join('')}
       ${r.subtotal != null ? `<span>${esc(t('subtotal'))}</span><b>${money(r.subtotal)} ${esc(t('sar'))}</b><span>${esc(t('vat', { p: pct() }))}</span><b>${money(r.vat)} ${esc(t('sar'))}</b>` : ''}
       <span>${esc(t('total'))}</span><b id="orderTotal">${money(r.amount)} ${esc(t('sar'))}</b></div>`;
     return header() + backBtn() + `<main class="page"><div class="card">
       <div class="head"><div class="badge">${svg(icon)}</div><div><h2>${esc(deptName)}</h2><p style="font-size:17px;color:var(--navy)">${esc(title)}</p></div></div>
       <div class="kv" style="margin-top:12px"><span>${esc(t('reqId'))}</span><b id="refOut">${esc(r.ref)}</b><span>${esc(t('roomN'))}</span><b>${esc(t('room', { r: r.room }))}</b><span>${esc(t('requested'))}</span><b>${esc(fmtTime(r.createdAt))}</b></div>
       ${items}${timeline(r)}
-      ${r.status === 'COMPLETED' ? '' : `<div class="ok">${svg('check')}<span><b>${esc(t('okBox'))}</b><br>${esc(r.needsConfirm && r.status === 'AWAITING_CONFIRMATION' ? t('cfNote') : t('okBoxS'))}</span></div>`}</div>
+      ${r.status === 'COMPLETED' ? '' : `<div class="ok">${svg('check')}<span><b>${esc(t('okBox'))}</b><br>${esc(r.needsConfirm && r.status === 'AWAITING_CONFIRMATION' ? t(r.kind === 'laundry_order' ? 'ldNote' : 'cfNote') : t('okBoxS'))}</span></div>`}</div>
       ${rateCard(r)}
       <button class="cta" data-go="dash" id="newReqBtn">${svg('plus')}${esc(t('newReq'))}</button>
       <button class="cta ghost" data-go="dash">${svg('back')}${esc(t('back'))}</button></main>`;
@@ -338,14 +371,14 @@
   }
   function vSheet(){
     if(!S.sheet) return '';
-    return `<div class="sheet-bg" data-sheet="no"></div><div class="sheet" role="dialog" aria-modal="true"><h3>${esc(S.sheet.coffee ? t('confirmCf') : t('confirmT'))}</h3>
+    return `<div class="sheet-bg" data-sheet="no"></div><div class="sheet" role="dialog" aria-modal="true"><h3>${esc(S.sheet.coffee ? t(SHOP[S.sheet.shop || 'coffee'].confirm) : t('confirmT'))}</h3>
       <p style="margin:0;color:var(--muted)">${esc(S.sheet.summary)}</p>
       <button class="cta" id="yesBtn">${esc(t('yes'))}</button><button class="cta ghost" data-sheet="no">${esc(t('cancel'))}</button></div>`;
   }
 
   function render(){
     const v = S.view;
-    let h = v === 'welcome' ? vWelcome() : v === 'dash' ? vDash() : v === 'svc' ? vService() : v === 'coffee' ? vCoffee() : v === 'cart' ? vCart()
+    let h = v === 'welcome' ? vWelcome() : v === 'dash' ? vDash() : v === 'svc' ? vService() : v === 'coffee' ? vShop('coffee') : v === 'laundry' ? vShop('laundry') : v === 'cart' ? vCart()
       : v === 'track' ? vTrack() : v === 'mine' ? vMine() : v === 'info' ? vInfo() : v === 'call' ? vCall() : vError(S.fatal);
     $('#app').innerHTML = `<div class="wrap">${h}</div>` + vSheet();
     const ta = $('#noteIn'); if(ta && S._focusNote){ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
@@ -388,7 +421,9 @@
       const r = await API.create(token, body);
       if(r.trackKey) remember(r.request.ref, r.trackKey);
       S.pendingKey = null; S.note = ''; S.photo = null; S.pick = null;
-      if(body.kind === 'coffee_order'){ S.cart = {}; S.cfNote = ''; saveCart(); }
+      const doneShop = body.kind === 'coffee_order' ? 'coffee' : body.kind === 'laundry_order' ? 'laundry' : null;
+      if(doneShop){ for(const i of shopItems(doneShop)) delete S.cart[i.key]; S.shopNote[doneShop] = ''; saveCart(); }
+      if(body.kind === 'hk_laundry') S.shopNote.laundry = '';
       if(!S.mine.some(x => x.ref === r.request.ref)) S.mine.push(r.request);
       S.busy = false; go('track', { current: r.request.ref });
     }catch(e){
@@ -423,14 +458,15 @@
     if(b.dataset.dept){
       const d = b.dataset.dept;
       if(d === 'Coffee Shop') return go('coffee');
+      if(d === 'Laundry') return go('laundry');
       if(d === 'Info') return go('info');
       return go('svc', { dept: d, pick: null, note: '', photo: null });
     }
     if(b.dataset.pick){ S.pick = b.dataset.pick; S.error = null; S.dup = null; return render(); }
-    if(b.dataset.cat){ S.cfCat = b.dataset.cat; render(); const c = $('#cat-' + S.cfCat); if(c && c.scrollIntoView) c.scrollIntoView({ block: 'nearest', inline: 'center' }); return; }
-    if(b.dataset.add){ S.cart[b.dataset.add] = 1; saveCart(); return S.view === 'coffee' ? updCoffee(b.dataset.add) : render(); }
+    if(b.dataset.cat){ S.catSel[S.shop] = b.dataset.cat; S.cfCat = S.catSel.coffee; render(); const c = $('#cat-' + S.cfCat); if(c && c.scrollIntoView) c.scrollIntoView({ block: 'nearest', inline: 'center' }); return; }
+    if(b.dataset.add){ S.cart[b.dataset.add] = 1; saveCart(); return S.view === 'coffee' || S.view === 'laundry' ? updCoffee(b.dataset.add) : render(); }
     if(b.dataset.remove){ delete S.cart[b.dataset.remove]; saveCart(); return render(); }
-    if(b.dataset.qty){ const k = b.dataset.key; S.cart[k] = Math.max(0, Math.min(10, (S.cart[k] || 0) + Number(b.dataset.qty))); if(!S.cart[k]) delete S.cart[k]; saveCart(); return S.view === 'coffee' && $('#card-' + k) ? updCoffee(k) : render(); }
+    if(b.dataset.qty){ const k = b.dataset.key; S.cart[k] = Math.max(0, Math.min(10, (S.cart[k] || 0) + Number(b.dataset.qty))); if(!S.cart[k]) delete S.cart[k]; saveCart(); return (S.view === 'coffee' || S.view === 'laundry') && $('#card-' + k) ? updCoffee(k) : render(); }
     if(b.dataset.star){ const r = S.current; S.rate[r] = Object.assign(S.rate[r] || {}, { stars: Number(b.dataset.star) }); S.rateErr = null; render(); const f = $('#star-' + b.dataset.star); if(f) f.focus(); return; }
     if(b.id === 'rateBtn') return sendRating(S.current);
     if(b.id === 'photoBtn'){ $('#photoIn').click(); return; }
@@ -442,11 +478,12 @@
       return render();
     }
     if(b.id === 'orderBtn'){
-      const c = cartTotals();
-      S.sheet = { coffee: true, summary: c.lines.map(l => l.qty + ' × ' + nm(l.c)).join(', ') + ' · ' + t('total') + ' ' + money(c.total) + ' ' + t('sar'),
-        body: { kind: 'coffee_order', items: c.lines.map(l => ({ key: l.c.key, qty: l.qty })), note: S.cfNote } };
+      const shop = S.shop, c = cartTotals(shop);
+      S.sheet = { coffee: true, shop, summary: c.lines.map(l => l.qty + ' × ' + nm(l.c) + (shop === 'laundry' && l.c.cat ? ' (' + catName('laundry', l.c.cat) + ')' : '')).join(', ') + ' · ' + t('total') + ' ' + money(c.total) + ' ' + t('sar'),
+        body: { kind: SHOP[shop].kind, items: c.lines.map(l => ({ key: l.c.key, qty: l.qty })), note: S.shopNote[shop] } };
       return render();
     }
+    if(b.dataset.pickup){ const p = pickupItem(); if(p){ S.sheet = { summary: nm(p), body: { kind: p.key, note: '' } }; return render(); } }
     if(b.id === 'callMeBtn'){ S.sheet = { summary: t('callMe'), body: { kind: 'rc_call' } }; return render(); }
     if(b.id === 'yesBtn' && S.sheet){ const body = S.sheet.body; return submit(body); }
   });
@@ -456,7 +493,7 @@
       const btn = $('#sendBtn'); if(btn){ const it = deptItems(S.dept).find(i => i.key === S.pick); btn.disabled = !it || S.busy || (it.field === 'note-required' && S.note.trim().length < 3); }
     }
     if(e.target.id === 'timeIn') S.time = e.target.value;
-    if(e.target.id === 'cfNoteIn') S.cfNote = e.target.value;
+    if(e.target.id === 'cfNoteIn'){ S.shopNote[S.shop] = e.target.value; if(S.shop === 'coffee') S.cfNote = e.target.value; }
     if(e.target.id === 'rateNote'){ const r = S.current; S.rate[r] = Object.assign(S.rate[r] || { stars: 0 }, { comment: e.target.value }); }
   });
   // A menu photo that fails to load becomes the branded placeholder (never a broken image).
@@ -478,7 +515,7 @@
       S.session = await API.session(token);
       const st = store.get();
       if(st.lang){ setLang(st.lang); S.view = 'dash'; } else setLang('en');
-      if(st.cart && typeof st.cart === 'object') for(const [k, q] of Object.entries(st.cart)){ const c = S.session.catalog.find(x => x.key === k && x.dept === 'Coffee Shop' && x.available !== false); if(c && Number.isInteger(q) && q > 0 && q <= 10) S.cart[k] = q; }
+      if(st.cart && typeof st.cart === 'object') for(const [k, q] of Object.entries(st.cart)){ const c = S.session.catalog.find(x => x.key === k && shopOfItem(x) && x.available !== false); if(c && Number.isInteger(q) && q > 0 && q <= 10) S.cart[k] = q; }
       render(); refresh();
       setInterval(() => { if(document.visibilityState === 'visible' && !S.busy) refresh(); }, 10000);
     }catch(e){ S.view = 'error'; S.fatal = e.data && e.data.error; render(); }
