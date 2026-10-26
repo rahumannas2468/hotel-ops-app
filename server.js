@@ -2243,6 +2243,18 @@ const server = http.createServer(async (req, res) => {
       return res.end();
     }
 
+    // Guest domain (e.g. guest.hotelnas.com.sa, set with GUEST_HOST): ONLY the
+    // guest pages and guest APIs exist there — the staff app, staff login and
+    // every staff API answer 404 on that host, so guests never see staff screens.
+    const GUEST_HOST = String(process.env.GUEST_HOST || '').toLowerCase();
+    if(GUEST_HOST && String(req.headers.host || '').toLowerCase().split(':')[0] === GUEST_HOST){
+      const guestApi = /^\/api\/(guest|stay)\//.test(pathname);
+      const guestPage = pathname === '/' || /^\/(g|f)\/[A-Za-z0-9_-]{16,64}\/?$/.test(pathname) || /^\/guest\//.test(pathname) || /^\/(favicon\.ico|hotel-bg\.jpg|icons\/[a-z0-9-]+\.png)$/.test(pathname);
+      if(pathname.startsWith('/api/') && !guestApi) return sendJSON(res, 404, { error:'Not found.' });
+      if(!pathname.startsWith('/api/') && !guestPage){ res.writeHead(404, Object.assign({ 'Content-Type':'text/plain' }, securityHeaders())); return res.end('Not found'); }
+      if(pathname === '/') return serveStatic(req, res, '/guest/landing.html');
+    }
+
     if(pathname.startsWith('/api/')){
       const match = matchRoute(req.method, pathname);
       if(!match) return sendJSON(res, 404, { error:'Not found.' });
