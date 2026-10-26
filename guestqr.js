@@ -129,7 +129,7 @@ const SERVICES = [
   ['hk_tissue', 'Housekeeping', 'Bathroom tissue', 'مناديل الحمام', 'Toilet and facial tissue', 'ورق الحمام والمناديل', 'Housekeeping', 'Normal', 'note'],
   ['hk_toiletries', 'Housekeeping', 'Bathroom amenities', 'مستلزمات الحمام', 'Soap, shampoo, dental kit', 'صابون، شامبو، أدوات أسنان', 'Housekeeping', 'Normal', 'note'],
   ['hk_trash', 'Housekeeping', 'Trash collection', 'جمع النفايات', 'We empty the bins', 'إفراغ سلال النفايات', 'Housekeeping', 'Normal', 'note'],
-  ['hk_laundry', 'Housekeeping', 'Laundry pickup', 'استلام الغسيل', 'We collect from your room', 'نستلم الملابس من غرفتك', 'Housekeeping', 'Normal', 'note'],
+  ['hk_laundry', 'Laundry', 'Laundry pickup only', 'استلام الغسيل فقط', 'We collect your bag; staff count the items', 'نستلم الحقيبة ويقوم الموظف بعدّ القطع', 'Laundry Service', 'Normal', 'note'],
   ['hk_lost', 'Housekeeping', 'Report a lost item', 'الإبلاغ عن غرض مفقود', 'Tell us what you lost', 'أخبرنا بما فقدته', 'Lost & Found', 'Normal', 'note-required'],
   ['hk_other', 'Housekeeping', 'Other housekeeping request', 'طلب آخر للتدبير المنزلي', 'Describe what you need', 'اكتب ما تحتاجه', 'Housekeeping', 'Normal', 'note-required'],
   ['mt_ac', 'Maintenance', 'Air conditioner', 'المكيف', 'Not cooling, noisy or leaking', 'لا يبرد، صوت مرتفع أو تسريب', 'AC Problem', 'Urgent', 'note'],
@@ -159,7 +159,7 @@ const SERVICES = [
   ['cp_complaint', 'Reception', 'Other complaint', 'شكوى أخرى', 'Tell us what went wrong', 'أخبرنا بما حدث', 'Guest Complaint', 'Urgent', 'note-required', 'Other'],
 ];
 const isComplaint = (key) => /^cp_/.test(key);
-const DEPT_FALLBACK = { Housekeeping: 'Housekeeping', Maintenance: 'Maintenance', 'Coffee Shop': 'Room Service Delivery', Reception: 'Other' };
+const DEPT_FALLBACK = { Housekeeping: 'Housekeeping', Maintenance: 'Maintenance', 'Coffee Shop': 'Room Service Delivery', Laundry: 'Housekeeping', Reception: 'Other' };
 
 /* ---------------------------------------------------------------- Coffee Shop menu
    DEMO MENU — sample items, prices and availability for the prototype only.
@@ -209,6 +209,45 @@ const demoMenuOn = () => process.env.GUEST_QR_DEMO_MENU === '1';
 const WA_CAT = { cf_espresso: 'coffee', cf_latte: 'coffee', cf_cappuccino: 'coffee', cf_arabic: 'coffee', cf_tea: 'tea', cf_juice: 'juice', cf_croissant: 'bakery', cf_sandwich: 'sandwiches' };
 const PHOTO_KEYS = new Set(DEMO_MENU.filter(m => m[8]).map(m => m[0]));
 
+/* ---------------------------------------------------------------- Laundry price list
+   Same model as the Coffee Shop menu (guest_menu, shop='laundry'): Owner /
+   Admin edits items and prices and publishes; Manager and Laundry staff mark
+   items available / unavailable. DEMO prices only — guests see the price list
+   only once the Owner publishes it (or with GUEST_QR_DEMO_MENU=1 in tests /
+   preview). Until then the guest app offers "Laundry pickup only".
+   Prices are VAT-inclusive, per piece. Orders are confirmed by phone; staff
+   count the items at pickup. */
+const LAUNDRY_CATS = [
+  ['wash_iron', 'Wash & Iron', 'غسيل وكي'], ['iron', 'Iron only', 'كي فقط'], ['dry_clean', 'Dry Clean', 'تنظيف جاف'],
+];
+const LAUNDRY_GARMENTS = [
+  // key, en, ar, wash&iron, iron, dry clean (demo SAR, VAT incl.; null = not offered)
+  ['tshirt', 'T-shirt', 'تي شيرت', 8, 4, null],
+  ['shirt', 'Shirt', 'قميص', 10, 5, 14],
+  ['trousers', 'Trousers', 'بنطلون', 10, 5, 14],
+  ['jeans', 'Jeans', 'جينز', 12, 6, null],
+  ['thobe', 'Thobe', 'ثوب', 14, 7, 20],
+  ['shemagh', 'Shemagh / Ghutra', 'شماغ / غترة', 8, 5, 12],
+  ['abaya', 'Abaya', 'عباية', 16, 8, 22],
+  ['dress', 'Dress', 'فستان', 16, 8, 25],
+  ['jacket', 'Jacket / Blazer', 'جاكيت / بليزر', null, 10, 28],
+  ['suit', 'Suit (2 pieces)', 'بدلة (قطعتان)', null, 15, 40],
+  ['shorts', 'Shorts', 'شورت', 7, 4, null],
+  ['underwear', 'Underwear', 'ملابس داخلية', 4, null, null],
+  ['socks', 'Socks (pair)', 'جوارب (زوج)', 4, null, null],
+  ['pyjamas', 'Pyjamas (set)', 'بيجامة (طقم)', 12, 6, null],
+];
+const DEMO_LAUNDRY = [];
+LAUNDRY_GARMENTS.forEach(g => [['wash_iron', 3, 'wi'], ['iron', 4, 'ir'], ['dry_clean', 5, 'dc']].forEach(([cat, i, sfx]) => {
+  if(g[i] != null) DEMO_LAUNDRY.push(['ld_' + g[0] + '_' + sfx, cat, g[1], g[2], '', '', g[i], 1, 0]);
+}));
+const SHOPS = {
+  coffee: { dept: 'Coffee Shop', cats: MENU_CATS, demo: DEMO_MENU, pub: 'menu_published', availRoles: ['Owner / Admin', 'Manager', 'Coffee Shop'], prefix: 'cf_', taskType: 'Room Service Delivery', order: 'coffee_order' },
+  laundry: { dept: 'Laundry', cats: LAUNDRY_CATS, demo: DEMO_LAUNDRY, pub: 'laundry_published', availRoles: ['Owner / Admin', 'Manager', 'Laundry'], prefix: 'ld_', taskType: 'Laundry Service', order: 'laundry_order' },
+};
+const shopOf = (s) => SHOPS[s] ? s : 'coffee';
+const ORDER_SHOP = { coffee_order: 'coffee', laundry_order: 'laundry' };
+
 /* Coffee Shop menu manager (Ops → Coffee Shop Menu). The menu lives in
    guest_menu, seeded once from DEMO_MENU (every row flagged demo=1).
    What guests see:
@@ -239,35 +278,44 @@ CREATE TABLE IF NOT EXISTS guest_menu (
 );
 CREATE TABLE IF NOT EXISTS guest_qr_settings (key TEXT PRIMARY KEY, value TEXT);
 `);
+// guest_menu.shop: added via guarded ALTER (Laundry, 2026-10). Existing rows are the Coffee Shop menu.
+if(!db.prepare('PRAGMA table_info(guest_menu)').all().some(c => c.name === 'shop')){
+  db.exec("ALTER TABLE guest_menu ADD COLUMN shop TEXT NOT NULL DEFAULT 'coffee'");
+}
 (function seedMenu(){
-  if(db.prepare('SELECT COUNT(*) n FROM guest_menu').get().n) return;
-  const ins = db.prepare('INSERT INTO guest_menu (key,cat,title_en,title_ar,desc_en,desc_ar,price,available,active,sort_order,demo) VALUES (?,?,?,?,?,?,?,?,1,?,1)');
-  DEMO_MENU.forEach((m, i) => ins.run(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], i * 10));
+  const ins = db.prepare('INSERT OR IGNORE INTO guest_menu (key,cat,title_en,title_ar,desc_en,desc_ar,price,available,active,sort_order,demo,shop) VALUES (?,?,?,?,?,?,?,?,1,?,1,?)');
+  for(const [shop, cfg] of Object.entries(SHOPS)){
+    if(db.prepare('SELECT COUNT(*) n FROM guest_menu WHERE shop=?').get(shop).n) continue;
+    cfg.demo.forEach((m, i) => ins.run(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], i * 10, shop));
+  }
 })();
 const getSetting = (k) => { const r = db.prepare('SELECT value FROM guest_qr_settings WHERE key=?').get(k); return r ? r.value : null; };
 const setSetting = (k, v) => db.prepare('INSERT INTO guest_qr_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, v == null ? null : String(v));
-const menuPublished = () => getSetting('menu_published') === '1';
-const menuFromDb = () => menuPublished() || demoMenuOn();
+const menuPublished = (shop) => getSetting(SHOPS[shopOf(shop)].pub) === '1';
+const menuFromDb = (shop) => menuPublished(shop) || demoMenuOn();
 
 function waCoffee(){
   try{ return db.prepare("SELECT * FROM wa_catalog WHERE active=1 AND dept='Coffee Shop' ORDER BY sort_order").all(); }
   catch(e){ return []; }   // WhatsApp module not loaded (e.g. isolated test)
 }
 // photoUrl needs the room token (uploaded photos are served under /api/guest/<token>/…).
-function menuItems(token){
-  if(menuFromDb()){
-    const demo = !menuPublished();
-    return db.prepare('SELECT * FROM guest_menu WHERE active=1 ORDER BY sort_order, key').all().map(r => ({
-      key: r.key, dept: 'Coffee Shop', cat: r.cat, en: r.title_en, ar: r.title_ar, descEn: r.desc_en, descAr: r.desc_ar, price: r.price, available: !!r.available,
+function menuItems(token, shop = 'coffee'){
+  const dept = SHOPS[shop].dept;
+  if(menuFromDb(shop)){
+    const demo = !menuPublished(shop);
+    return db.prepare('SELECT * FROM guest_menu WHERE active=1 AND shop=? ORDER BY sort_order, key').all(shop).map(r => ({
+      key: r.key, dept, shop, cat: r.cat, en: r.title_en, ar: r.title_ar, descEn: r.desc_en, descAr: r.desc_ar, price: r.price, available: !!r.available,
       photoUrl: r.photo_data ? (token ? `/api/guest/${token}/menu-photo/${r.key}?v=${r.photo_ver}` : null) : (PHOTO_KEYS.has(r.key) ? `/guest/menu/${r.key}.jpg` : null), demo }));
   }
-  return waCoffee().map(r => ({ key: r.key, dept: 'Coffee Shop', cat: WA_CAT[r.key] || 'drinks', en: r.title_en, ar: r.title_ar,
+  if(shop !== 'coffee') return [];
+  return waCoffee().map(r => ({ key: r.key, dept: 'Coffee Shop', shop: 'coffee', cat: WA_CAT[r.key] || 'drinks', en: r.title_en, ar: r.title_ar,
     descEn: r.desc_en || '', descAr: r.desc_ar || '', price: r.price, available: true, photoUrl: PHOTO_KEYS.has(r.key) ? `/guest/menu/${r.key}.jpg` : null, demo: false }));
 }
 function catalog(token){
   const items = SERVICES.map(e => ({ key: e[0], dept: e[1], en: e[2], ar: e[3], descEn: e[4], descAr: e[5], taskType: e[6], priority: e[7],
     price: null, field: e[8], complaint: isComplaint(e[0]), complaintCategory: e[9] || null }));
-  for(const m of menuItems(token)) items.push(Object.assign({ taskType: 'Room Service Delivery', priority: 'Normal', field: 'note', complaint: false }, m));
+  for(const shop of Object.keys(SHOPS))
+    for(const m of menuItems(token, shop)) items.push(Object.assign({ taskType: SHOPS[shop].taskType, priority: 'Normal', field: 'note', complaint: false }, m));
   return items;
 }
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -355,13 +403,13 @@ function publicReq(r){
     acceptedAt: task ? (task.accepted_at || task.started_at || null) : null, completedAt: task ? task.completed_at : null,
     rating: rt ? { stars: rt.stars, at: rt.created_at } : null,
     canRate: !rt && s.code === 'COMPLETED' && clock.now() - r.created_at <= TRACK_DAYS * 86400000
-  }, r.amount != null && r.kind === 'coffee_order' ? vatSplit(r.amount) : {});
+  }, r.amount != null && ORDER_SHOP[r.kind] ? vatSplit(r.amount) : {});
 }
 
 /* ---------------------------------------------------------------- ratings */
 const TRACK_DAYS = 3;
 const LOW_STARS = 2;
-const GROUPS = ['Housekeeping', 'Maintenance', 'Coffee Shop', 'Reception', 'Complaints'];
+const GROUPS = ['Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry', 'Reception', 'Complaints'];
 const groupOf = (r) => isComplaint(r.kind) ? 'Complaints' : (GROUPS.includes(r.dept) ? r.dept : 'Reception');
 
 function rate(token, body, ip){
@@ -478,23 +526,28 @@ function createRequest(token, body, ip){
   let kind, dept, titleEn, titleAr, items = null, amount = null, taskTypeName, priority, needsConfirm = 0, complaintCategory = null;
   const note = cleanText(body.note, 500);
 
-  if(body.kind === 'coffee_order'){
+  const orderShop = ORDER_SHOP[body.kind];
+  if(orderShop){
+    const shopCfg = SHOPS[orderShop];
     if(!Array.isArray(body.items) || !body.items.length || body.items.length > 20) return fail(400, 'Choose at least one item.');
     const lines = [];
     for(const it of body.items){
-      const c = cat.find(x => x.key === (it && it.key) && x.dept === 'Coffee Shop');
+      const c = cat.find(x => x.key === (it && it.key) && x.shop === orderShop);
       const qty = Number(it && it.qty);
       if(!c || !Number.isInteger(qty) || qty < 1 || qty > 10) return fail(400, 'Invalid menu item or quantity.');
       if(!c.available) return fail(409, `${c.en} is not available right now.`, { unavailable: c.key });
       if(lines.some(l => l.key === c.key)) return fail(400, 'Invalid menu item or quantity.');
-      lines.push({ key: c.key, en: c.en, ar: c.ar, qty, price: c.price, line: round2((c.price || 0) * qty) });
+      lines.push({ key: c.key, en: c.en, ar: c.ar, qty, price: c.price, line: round2((c.price || 0) * qty), cat: orderShop === 'laundry' ? c.cat : undefined });
     }
     const total = lines.reduce((s, l) => s + l.line, 0);
-    if(lines.reduce((s, l) => s + l.qty, 0) > 20) return fail(400, 'That is a large order — please call the Coffee Shop.');
-    kind = 'coffee_order'; dept = 'Coffee Shop'; items = lines; amount = Math.round(total * 100) / 100;
-    titleEn = 'Coffee Shop order'; titleAr = 'طلب من المقهى'; taskTypeName = 'Room Service Delivery'; priority = 'Normal'; needsConfirm = 1;
+    const maxPieces = orderShop === 'laundry' ? 40 : 20;
+    if(lines.reduce((s, l) => s + l.qty, 0) > maxPieces) return fail(400, orderShop === 'laundry' ? 'That is a large laundry order — please call Reception.' : 'That is a large order — please call the Coffee Shop.');
+    kind = shopCfg.order; dept = shopCfg.dept; items = lines; amount = Math.round(total * 100) / 100;
+    if(orderShop === 'laundry'){ titleEn = 'Laundry order'; titleAr = 'طلب غسيل'; }
+    else { titleEn = 'Coffee Shop order'; titleAr = 'طلب من المقهى'; }
+    taskTypeName = shopCfg.taskType; priority = 'Normal'; needsConfirm = 1;
   } else {
-    const c = cat.find(x => x.key === body.kind && x.dept !== 'Coffee Shop');
+    const c = cat.find(x => x.key === body.kind && !x.shop);
     if(!c) return fail(400, 'Unknown service.');
     if(c.field === 'note-required' && note.length < 3) return fail(400, 'Please describe the request.');
     if(c.field === 'time' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.time || ''))) return fail(400, 'Please choose a wake-up time.');
@@ -515,7 +568,7 @@ function createRequest(token, body, ip){
   }
 
   // Duplicate: same room + same service still open in the last 15 minutes.
-  if(kind !== 'coffee_order'){
+  if(!orderShop){
     const d = db.prepare(`SELECT g.* FROM guest_qr_requests g LEFT JOIN tasks t ON t.id=g.task_id
       WHERE g.room=? AND g.kind=? AND g.created_at>? AND (t.status IS NULL OR t.status NOT IN ('COMPLETED','CANCELLED')) ORDER BY g.id DESC LIMIT 1`)
       .get(room, kind, now - LIMITS.dupWindowMs);
@@ -534,11 +587,13 @@ function createRequest(token, body, ip){
       photo ? 1 : 0, needsConfirm, sha(trackKey), clientKey, ipHash, now).lastInsertRowid);
     ref = `NAS-${room}-${String(id).padStart(4, '0')}`;
     const lines = [`[Guest QR ${ref}] ${titleEn}`];
-    if(kind === 'coffee_order'){
-      items.forEach(l => lines.push(`${l.qty} × ${l.en}${l.price != null ? ' @ ' + l.price + ' = ' + l.line + ' SAR' : ''}`));
+    if(orderShop){
+      const catName = (k) => { const c = SHOPS[orderShop].cats.find(x => x[0] === k); return c ? c[1] : ''; };
+      items.forEach(l => lines.push(`${l.qty} × ${l.en}${orderShop === 'laundry' && l.cat ? ' (' + catName(l.cat) + ')' : ''}${l.price != null ? ' @ ' + l.price + ' = ' + l.line + ' SAR' : ''}`));
       const v = vatSplit(amount);
-      lines.push(`Total ${v.total} SAR incl. VAT ${v.vat} SAR (subtotal ${v.subtotal} SAR)${menuPublished() ? '' : (menuFromDb() ? ' — DEMO MENU PRICES' : ' — menu prices not yet confirmed')}.`);
-      lines.push(`STAFF CONFIRMATION REQUIRED: call Room ${room} to confirm before preparing. No payment or room charge has been made.`);
+      lines.push(`Total ${v.total} SAR incl. VAT ${v.vat} SAR (subtotal ${v.subtotal} SAR)${menuPublished(orderShop) ? '' : (menuFromDb(orderShop) ? (orderShop === 'coffee' ? ' — DEMO MENU PRICES' : ' — DEMO PRICES') : (orderShop === 'coffee' ? ' — menu prices not yet confirmed' : ' — prices not yet confirmed'))}.`);
+      if(orderShop === 'laundry') lines.push(`STAFF: call Room ${room} to confirm, collect the laundry and count the pieces. No payment or room charge has been made.`);
+      else lines.push(`STAFF CONFIRMATION REQUIRED: call Room ${room} to confirm before preparing. No payment or room charge has been made.`);
     }
     if(items && items.time) lines.push(`Wake-up time: ${items.time}`);
     if(note) lines.push(`Guest note: ${note}`);
@@ -585,33 +640,39 @@ function session(token, ip){
   const cat = catalog(token).map(c => {
     const o = { key: c.key, dept: c.dept, en: c.en, ar: c.ar, descEn: c.descEn, descAr: c.descAr, price: c.price, field: c.field };
     if(c.complaint) o.complaint = true;
-    if(c.dept === 'Coffee Shop') Object.assign(o, { cat: c.cat, available: c.available, photoUrl: c.photoUrl });
+    if(c.shop) Object.assign(o, { shop: c.shop, cat: c.cat, available: c.available, photoUrl: c.photoUrl });
     return o;
   });
-  const menu = { demo: !menuPublished(), vatRate: VAT_RATE, pricesIncludeVat: true,
-    categories: MENU_CATS.filter(m => cat.some(c => c.cat === m[0])).map(m => ({ key: m[0], en: m[1], ar: m[2] })) };
-  return { room: r0.qr.room, catalog: cat, menu, info: hotelInfo(), hotel: { en: 'NAS Hotel', ar: 'فندق ناس', by: 'Defaf Hospitality' } };
+  const shopInfo = (shop) => ({ demo: !menuPublished(shop), vatRate: VAT_RATE, pricesIncludeVat: true,
+    categories: SHOPS[shop].cats.filter(m => cat.some(c => c.shop === shop && c.cat === m[0])).map(m => ({ key: m[0], en: m[1], ar: m[2] })) });
+  return { room: r0.qr.room, catalog: cat, menu: shopInfo('coffee'), laundry: shopInfo('laundry'), info: hotelInfo(), hotel: { en: 'NAS Hotel', ar: 'فندق ناس', by: 'Defaf Hospitality' } };
 }
 
-/* ---------------------------------------------------------------- Coffee Shop menu manager */
+/* ---------------------------------------------------------------- menu manager (Coffee Shop menu + Laundry price list)
+   One set of rules for both lists (guest_menu.shop): Owner / Admin edits,
+   adds, changes photos and publishes; Owner / Admin, Manager and the list's
+   own staff (Coffee Shop / Laundry) mark items available / unavailable. */
 const MENU_EDIT_ROLES = ['Owner / Admin'];
-const MENU_AVAIL_ROLES = ['Owner / Admin', 'Manager', 'Coffee Shop'];
+const SHOP_LABEL = { coffee: 'Coffee Shop menu', laundry: 'Laundry price list' };
 const canEditMenu = (u) => !!u && MENU_EDIT_ROLES.includes(u.role);
-const canToggleMenu = (u) => !!u && MENU_AVAIL_ROLES.includes(u.role);
+const canToggleMenu = (u, shop = 'coffee') => !!u && SHOPS[shopOf(shop)].availRoles.includes(u.role);
 const MENU_PHOTO_MAX = Math.round(1.5 * 1024 * 1024 * 4 / 3);   // ~1.5 MB file as a data URI (the screen shrinks photos first)
+const menuRowByKey = (key) => db.prepare('SELECT * FROM guest_menu WHERE key=?').get(key);
 function menuRow(r, withPhoto){
-  return { key: r.key, cat: r.cat, en: r.title_en, ar: r.title_ar, descEn: r.desc_en, descAr: r.desc_ar, price: r.price, available: !!r.available, active: !!r.active,
+  return { key: r.key, shop: r.shop || 'coffee', cat: r.cat, en: r.title_en, ar: r.title_ar, descEn: r.desc_en, descAr: r.desc_ar, price: r.price, available: !!r.available, active: !!r.active,
     sort: r.sort_order, demo: !!r.demo, hasPhoto: !!r.photo_data, builtInPhoto: !r.photo_data && PHOTO_KEYS.has(r.key),
     photo: withPhoto ? (r.photo_data || null) : undefined, updatedAt: r.updated_at, updatedBy: r.updated_by };
 }
-function menuAdminList(user){
-  if(!canToggleMenu(user)) return fail(403, 'Coffee Shop menu is for Owner / Admin, Manager and Coffee Shop staff.');
-  return { published: menuPublished(), publishedAt: Number(getSetting('menu_published_at')) || null, publishedBy: getSetting('menu_published_by'),
-    demoPreview: demoMenuOn(), vatRate: VAT_RATE, categories: MENU_CATS.map(m => ({ key: m[0], en: m[1], ar: m[2] })),
+function menuAdminList(user, shop = 'coffee'){
+  shop = shopOf(shop); const cfg = SHOPS[shop];
+  if(!canToggleMenu(user, shop)) return fail(403, shop === 'coffee' ? 'Coffee Shop menu is for Owner / Admin, Manager and Coffee Shop staff.' : 'The Laundry price list is for Owner / Admin, Manager and Laundry staff.');
+  const pk = cfg.pub;
+  return { shop, published: menuPublished(shop), publishedAt: Number(getSetting(pk + '_at')) || null, publishedBy: getSetting(pk + '_by'),
+    demoPreview: demoMenuOn(), vatRate: VAT_RATE, categories: cfg.cats.map(m => ({ key: m[0], en: m[1], ar: m[2] })),
     canEdit: canEditMenu(user), canToggle: true,
-    items: db.prepare('SELECT * FROM guest_menu ORDER BY sort_order, key').all().map(r => menuRow(r, true)) };
+    items: db.prepare('SELECT * FROM guest_menu WHERE shop=? ORDER BY sort_order, key').all(shop).map(r => menuRow(r, true)) };
 }
-function validItem(b, partial){
+function validItem(b, partial, shop){
   const out = {};
   const txt = (v, min, max, label) => { const t = cleanText(v, max); if(t.length < min) throw fail(400, `${label} is required.`); return t; };
   try{
@@ -620,45 +681,49 @@ function validItem(b, partial){
     if(!partial || b.descEn !== undefined) out.desc_en = cleanText(b.descEn, 120);
     if(!partial || b.descAr !== undefined) out.desc_ar = cleanText(b.descAr, 120);
     if(!partial || b.price !== undefined){ const p = Number(b.price); if(!(p >= 0.5 && p <= 1000) || Math.abs(Math.round(p * 100) - p * 100) > 1e-6) throw fail(400, 'Price must be between 0.50 and 1000 SAR.'); out.price = p; }
-    if(!partial || b.cat !== undefined){ if(!MENU_CATS.some(m => m[0] === b.cat)) throw fail(400, 'Unknown category.'); out.cat = b.cat; }
+    if(!partial || b.cat !== undefined){ if(!SHOPS[shop].cats.some(m => m[0] === b.cat)) throw fail(400, 'Unknown category.'); out.cat = b.cat; }
     if(b.active !== undefined) out.active = b.active ? 1 : 0;
     if(b.sort !== undefined){ const n = Number(b.sort); if(!Number.isInteger(n) || n < 0 || n > 100000) throw fail(400, 'Invalid order.'); out.sort_order = n; }
   }catch(e){ if(e && e.code) return e; throw e; }
   return { fields: out };
 }
 function menuSave(user, key, body){
-  if(!canEditMenu(user)) return fail(403, 'Only Owner / Admin can edit the Coffee Shop menu.');
-  const row = db.prepare('SELECT * FROM guest_menu WHERE key=?').get(key);
+  const row = menuRowByKey(key);
+  const shop = row ? shopOf(row.shop) : 'coffee';
+  if(!canEditMenu(user)) return fail(403, `Only Owner / Admin can edit the ${SHOP_LABEL[shop]}.`);
   if(!row) return fail(404, 'Menu item not found.');
-  const v = validItem(body || {}, true); if(v.error) return v;
+  const v = validItem(body || {}, true, shop); if(v.error) return v;
   const f = v.fields; if(!Object.keys(f).length) return fail(400, 'Nothing to change.');
   f.updated_at = clock.now(); f.updated_by = user.id;
   db.prepare(`UPDATE guest_menu SET ${Object.keys(f).map(k => k + '=?').join(',')} WHERE key=?`).run(...Object.values(f), key);
   const changes = Object.keys(v.fields).filter(k => !/^updated_/.test(k)).map(k => k === 'price' ? `price ${row.price}→${f.price}` : k).join(', ');
   try{ AUDIT.logAudit(user.id, 'guest_menu.edit', 'guest_menu', key, changes); }catch(e){}
-  return { item: menuRow(db.prepare('SELECT * FROM guest_menu WHERE key=?').get(key), true) };
+  return { item: menuRow(menuRowByKey(key), true) };
 }
 function menuAdd(user, body){
-  if(!canEditMenu(user)) return fail(403, 'Only Owner / Admin can edit the Coffee Shop menu.');
-  const v = validItem(body || {}, false); if(v.error) return v;
-  const base = 'cf_' + (v.fields.title_en.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'item');
-  let key = base, n = 2; while(db.prepare('SELECT 1 FROM guest_menu WHERE key=?').get(key)) key = base + '_' + n++;
-  const sort = (db.prepare('SELECT COALESCE(MAX(sort_order),0) m FROM guest_menu WHERE cat=?').get(v.fields.cat).m || 0) + 1;
-  db.prepare(`INSERT INTO guest_menu (key,cat,title_en,title_ar,desc_en,desc_ar,price,available,active,sort_order,demo,updated_at,updated_by) VALUES (?,?,?,?,?,?,?,1,1,?,0,?,?)`)
-    .run(key, v.fields.cat, v.fields.title_en, v.fields.title_ar, v.fields.desc_en, v.fields.desc_ar, v.fields.price, sort, clock.now(), user.id);
+  const shop = shopOf(body && body.shop);
+  if(!canEditMenu(user)) return fail(403, `Only Owner / Admin can edit the ${SHOP_LABEL[shop]}.`);
+  const v = validItem(body || {}, false, shop); if(v.error) return v;
+  const base = SHOPS[shop].prefix + (v.fields.title_en.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'item');
+  let key = base, n = 2; while(menuRowByKey(key)) key = base + '_' + n++;
+  const sort = (db.prepare('SELECT COALESCE(MAX(sort_order),0) m FROM guest_menu WHERE shop=? AND cat=?').get(shop, v.fields.cat).m || 0) + 1;
+  db.prepare(`INSERT INTO guest_menu (key,cat,title_en,title_ar,desc_en,desc_ar,price,available,active,sort_order,demo,updated_at,updated_by,shop) VALUES (?,?,?,?,?,?,?,1,1,?,0,?,?,?)`)
+    .run(key, v.fields.cat, v.fields.title_en, v.fields.title_ar, v.fields.desc_en, v.fields.desc_ar, v.fields.price, sort, clock.now(), user.id, shop);
   try{ AUDIT.logAudit(user.id, 'guest_menu.add', 'guest_menu', key, `${v.fields.title_en} ${v.fields.price} SAR`); }catch(e){}
-  return { item: menuRow(db.prepare('SELECT * FROM guest_menu WHERE key=?').get(key), true) };
+  return { item: menuRow(menuRowByKey(key), true) };
 }
 function menuAvailability(user, key, available){
-  if(!canToggleMenu(user)) return fail(403, 'Only Owner / Admin, Manager or Coffee Shop staff can change availability.');
-  const r = db.prepare('UPDATE guest_menu SET available=?, updated_at=?, updated_by=? WHERE key=?').run(available ? 1 : 0, clock.now(), user.id, key);
-  if(!r.changes) return fail(404, 'Menu item not found.');
+  const row = menuRowByKey(key);
+  const shop = row ? shopOf(row.shop) : 'coffee';
+  if(!canToggleMenu(user, shop)) return fail(403, shop === 'coffee' ? 'Only Owner / Admin, Manager or Coffee Shop staff can change availability.' : 'Only Owner / Admin, Manager or Laundry staff can change availability.');
+  if(!row) return fail(404, 'Menu item not found.');
+  db.prepare('UPDATE guest_menu SET available=?, updated_at=?, updated_by=? WHERE key=?').run(available ? 1 : 0, clock.now(), user.id, key);
   try{ AUDIT.logAudit(user.id, available ? 'guest_menu.available' : 'guest_menu.sold_out', 'guest_menu', key, null); }catch(e){}
   return { ok: true, available: !!available };
 }
 function menuPhoto(user, key, photo){
   if(!canEditMenu(user)) return fail(403, 'Only Owner / Admin can change menu photos.');
-  if(!db.prepare('SELECT 1 FROM guest_menu WHERE key=?').get(key)) return fail(404, 'Menu item not found.');
+  if(!menuRowByKey(key)) return fail(404, 'Menu item not found.');
   if(photo === null){
     db.prepare('UPDATE guest_menu SET photo_mime=NULL, photo_data=NULL, photo_ver=photo_ver+1, updated_at=?, updated_by=? WHERE key=?').run(clock.now(), user.id, key);
     try{ AUDIT.logAudit(user.id, 'guest_menu.photo_remove', 'guest_menu', key, null); }catch(e){}
@@ -671,29 +736,30 @@ function menuPhoto(user, key, photo){
   try{ AUDIT.logAudit(user.id, 'guest_menu.photo', 'guest_menu', key, null); }catch(e){}
   return { ok: true };
 }
-// Publishing makes the edited menu the real one for guests (no DEMO label).
+// Publishing makes the edited list the real one for guests (no DEMO label).
 // Owner / Admin only, with an explicit confirmation, and every visible item
 // must have English + Arabic names and a price.
-function menuPublish(user, on, confirm){
-  if(!canEditMenu(user)) return fail(403, 'Only Owner / Admin can publish the Coffee Shop menu.');
+function menuPublish(user, on, confirm, shop = 'coffee'){
+  shop = shopOf(shop); const pk = SHOPS[shop].pub;
+  if(!canEditMenu(user)) return fail(403, `Only Owner / Admin can publish the ${SHOP_LABEL[shop]}.`);
   if(on){
-    if(confirm !== 'PUBLISH') return fail(400, 'Type PUBLISH to confirm the menu and prices are final.');
-    const rows = db.prepare('SELECT * FROM guest_menu WHERE active=1').all();
-    if(!rows.length) return fail(409, 'The menu has no visible items.');
+    if(confirm !== 'PUBLISH') return fail(400, `Type PUBLISH to confirm the ${shop === 'coffee' ? 'menu' : 'price list'} and prices are final.`);
+    const rows = db.prepare('SELECT * FROM guest_menu WHERE active=1 AND shop=?').all(shop);
+    if(!rows.length) return fail(409, `The ${shop === 'coffee' ? 'menu' : 'price list'} has no visible items.`);
     if(rows.some(r => !(r.price > 0) || !r.title_en || !r.title_ar)) return fail(409, 'Every visible item needs English and Arabic names and a price.');
-    db.prepare('UPDATE guest_menu SET demo=0').run();
-    setSetting('menu_published', '1'); setSetting('menu_published_at', clock.now()); setSetting('menu_published_by', user.id);
+    db.prepare('UPDATE guest_menu SET demo=0 WHERE shop=?').run(shop);
+    setSetting(pk, '1'); setSetting(pk + '_at', clock.now()); setSetting(pk + '_by', user.id);
   } else {
-    setSetting('menu_published', '0');
+    setSetting(pk, '0');
   }
-  try{ AUDIT.logAudit(user.id, on ? 'guest_menu.publish' : 'guest_menu.unpublish', 'guest_menu', 'menu', null); }catch(e){}
-  return { ok: true, published: menuPublished() };
+  try{ AUDIT.logAudit(user.id, on ? 'guest_menu.publish' : 'guest_menu.unpublish', 'guest_menu', shop === 'coffee' ? 'menu' : shop, null); }catch(e){}
+  return { ok: true, published: menuPublished(shop) };
 }
 function menuPhotoFile(token, key){
   const r0 = resolve(token); if(r0.error) return r0;
-  if(!menuFromDb()) return fail(404, 'Not found.');
-  const r = db.prepare('SELECT photo_mime, photo_data FROM guest_menu WHERE key=? AND active=1').get(key);
-  if(!r || !r.photo_data) return fail(404, 'Not found.');
+  const r = db.prepare('SELECT photo_mime, photo_data, shop FROM guest_menu WHERE key=? AND active=1').get(key);
+  if(!r || !menuFromDb(r.shop)) return fail(404, 'Not found.');
+  if(!r.photo_data) return fail(404, 'Not found.');
   return { mime: r.photo_mime, buf: Buffer.from(r.photo_data.split(',')[1], 'base64') };
 }
 
@@ -725,7 +791,7 @@ function adminRegenerate(actor, room){
 function canSeeTaskPhoto(u, taskId){
   if(!u) return false;
   if(u.role === 'Owner / Admin' || u.role === 'Manager' || u.department === 'Reception') return true;
-  if(!['Housekeeping', 'Maintenance', 'Coffee Shop'].includes(u.department)) return false;
+  if(!['Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry'].includes(u.department)) return false;
   const t = db.prepare('SELECT assigned_id, dept FROM tasks WHERE id=?').get(taskId);
   if(!t) return false;
   if(t.assigned_id === u.id) return true;
@@ -792,12 +858,12 @@ function register({ route, authenticate, sendJSON, readBody, clientIp: serverCli
 
   // ---- Coffee Shop menu manager (Owner / Admin edit; + Manager / Coffee Shop availability)
   const staff = (req, res) => { const a = authenticate(req); if(!a){ sendJSON(res, 401, { error: 'Not authenticated.' }); return null; } return a.user; };
-  route('GET', /^\/api\/admin\/guest-menu$/, async (req, res) => { const u = staff(req, res); if(!u) return; noStore(res); send(res, menuAdminList(u)); });
+  route('GET', /^\/api\/admin\/guest-menu$/, async (req, res) => { const u = staff(req, res); if(!u) return; noStore(res); send(res, menuAdminList(u, new URL(req.url, 'http://x').searchParams.get('shop') || 'coffee')); });
   route('POST', /^\/api\/admin\/guest-menu\/items$/, async (req, res) => { const u = staff(req, res); if(!u) return; send(res, menuAdd(u, await readBody(req)), 201); });
   route('PUT', /^\/api\/admin\/guest-menu\/items\/([a-z0-9_]{2,40})$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; send(res, menuSave(u, p[0], await readBody(req))); });
   route('POST', /^\/api\/admin\/guest-menu\/items\/([a-z0-9_]{2,40})\/availability$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuAvailability(u, p[0], !!b.available)); });
   route('POST', /^\/api\/admin\/guest-menu\/items\/([a-z0-9_]{2,40})\/photo$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuPhoto(u, p[0], b.remove ? null : b.photo)); });
-  route('POST', /^\/api\/admin\/guest-menu\/publish$/, async (req, res) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuPublish(u, !!b.publish, b.confirm)); });
+  route('POST', /^\/api\/admin\/guest-menu\/publish$/, async (req, res) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuPublish(u, !!b.publish, b.confirm, b.shop || 'coffee')); });
 
   // ---- Guest feedback: Owner / Admin and Manager only (enforced again in feedback()).
   route('GET', /^\/api\/admin\/guest-feedback$/, async (req, res) => {
