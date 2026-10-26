@@ -319,14 +319,19 @@ function sweepHits(){
 }
 setInterval(sweepHits, 10 * 60000).unref();
 // Guest photos are stored in the database, so cap them: a leaked room QR must
-// never be able to fill the disk that Hotel Ops itself runs on.
-const PHOTO_CAPS = { perRoomPerDay: 5, bytesPerDay: Math.round((Number(process.env.GUEST_QR_PHOTO_BUDGET_MB) > 0 ? Number(process.env.GUEST_QR_PHOTO_BUDGET_MB) : 150) * 1024 * 1024) };
+// never be able to fill the disk that Hotel Ops itself runs on (the
+// production volume is 500 MB). Per room per day, per day for the hotel, and
+// a hard total for all guest photos ever stored.
+const mbEnv = (name, dflt) => Math.round((Number(process.env[name]) > 0 ? Number(process.env[name]) : dflt) * 1024 * 1024);
+const PHOTO_CAPS = { perRoomPerDay: 5, bytesPerDay: mbEnv('GUEST_QR_PHOTO_BUDGET_MB', 25), bytesTotal: mbEnv('GUEST_QR_PHOTO_TOTAL_MB', 100) };
 function photoBudgetOk(room, size, now){
   const since = now - 86400000;
   const roomN = db.prepare('SELECT COUNT(*) n FROM guest_qr_photos p JOIN guest_qr_requests g ON g.id=p.request_id WHERE g.room=? AND p.created_at>?').get(room, since).n;
   if(roomN >= PHOTO_CAPS.perRoomPerDay) return false;
-  const bytes = db.prepare('SELECT COALESCE(SUM(LENGTH(data_uri)),0) b FROM guest_qr_photos WHERE created_at>?').get(since).b;
-  return bytes + size <= PHOTO_CAPS.bytesPerDay;
+  const day = db.prepare('SELECT COALESCE(SUM(LENGTH(data_uri)),0) b FROM guest_qr_photos WHERE created_at>?').get(since).b;
+  if(day + size > PHOTO_CAPS.bytesPerDay) return false;
+  const total = db.prepare('SELECT COALESCE(SUM(LENGTH(data_uri)),0) b FROM guest_qr_photos').get().b;
+  return total + size <= PHOTO_CAPS.bytesTotal;
 }
 
 /* ---------------------------------------------------------------- status */
