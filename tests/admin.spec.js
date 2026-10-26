@@ -85,7 +85,8 @@ const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/logi
     await pageA.waitForTimeout(300);
     await pageA.locator('.um-role-edit .chip', { hasText: 'Maintenance' }).click();
     await pageA.locator('button:has-text("Save Role")').click();
-    await pageA.waitForTimeout(600);
+    // Wait (up to 10 s) for the re-render instead of a fixed 600 ms pause (CI flake).
+    await pageA.waitForFunction(() => /MAINTENANCE[\s\S]*?Juwel Mia[\s\S]*?Maintenance/i.test((document.querySelector('#mainArea') || {}).textContent || ''), null, { timeout: 10000 }).catch(() => {});
     const bodyTextA3 = await pageA.textContent('#mainArea');
     log('Changing Role to Maintenance moves Juwel into the Maintenance group with matching Department', /MAINTENANCE[\s\S]*?Juwel Mia[\s\S]*?Maintenance/i.test(bodyTextA3));
 
