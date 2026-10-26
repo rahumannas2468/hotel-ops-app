@@ -40,7 +40,7 @@ let MULTI_STAFF_DEPTS = [];
 async function loadConstants(){
   const c = await api('GET', '/api/constants');
   FLOORS = c.floors; DEPARTMENTS = c.departments; TASK_TYPES = c.taskTypes; DELIVERY_TYPES = c.deliveryTypes;
-  TASK_CATEGORIES = c.taskCategories || ['Reception','Housekeeping','Maintenance','Coffee Shop'];
+  TASK_CATEGORIES = c.taskCategories || ['Reception','Housekeeping','Maintenance','Coffee Shop','Laundry'];
   DAY_NAMES = c.dayNames; DAY_NAMES_FULL = c.dayNamesFull; ROLES = c.roles; SLA_MIN = c.slaMin;
   DASHBOARD_CARDS = c.dashboardCards || [];
   LEAVE_TYPES = c.leaveTypes || []; LEAVE_REQUESTER_ROLES = c.leaveRequesterRoles || [];
@@ -65,7 +65,7 @@ const State = {
 
 function isAdmin(){ return !!(State.me && State.me.role === 'Owner / Admin'); }
 function isReception(){ return !!(State.me && State.me.dept === 'Reception'); }
-function isOpsStaff(){ return !!(State.me && (State.me.dept === 'Housekeeping' || State.me.dept === 'Maintenance' || State.me.dept === 'Coffee Shop')); }
+function isOpsStaff(){ return !!(State.me && (State.me.dept === 'Housekeeping' || State.me.dept === 'Maintenance' || State.me.dept === 'Coffee Shop' || State.me.dept === 'Laundry')); }
 function isHousekeeping(){ return !!(State.me && State.me.dept === 'Housekeeping'); }
 // Housekeeping gets exactly one Admin capability — Task Type Management —
 // and nothing else in the Admin hub (see renderAdminScreen()). Owner/Admin
@@ -921,7 +921,7 @@ function renderRoomActivityBody(room){
 ========================================================= */
 function renderStaffScreen(){
   let html = '<div class="section-title" style="margin-top:4px;">Staff Directory</div>';
-  const order = ['Reception','Housekeeping','Maintenance','Coffee Shop','Accounts','Management'];
+  const order = ['Reception','Housekeeping','Maintenance','Coffee Shop','Laundry','Accounts','Management'];
   order.forEach(dept=>{
     const list = State.staff.filter(e=>e.dept===dept);
     if(!list.length) return;
@@ -993,14 +993,14 @@ function renderShiftsScreen(){
   if(typeof rosterTakesOver === 'function' && rosterTakesOver()) return renderRosterScreen();
   let html = '<div class="section-title" style="margin-top:4px;">Shifts</div>';
   html += '<div class="filter-scroll">';
-  ['ALL','Reception','Housekeeping','Maintenance','Coffee Shop'].forEach(d=>{
+  ['ALL','Reception','Housekeeping','Maintenance','Coffee Shop','Laundry'].forEach(d=>{
     html += '<button class="filter-chip'+(State.shiftDeptFilter===d?' active':'')+'" onclick="App.setShiftDeptFilter(\''+d+'\')">'+(d==='ALL'?'All':d)+'</button>';
   });
   html += '</div>';
 
   const now = new Date(State.now);
   html += '<div class="section-title">Today — '+DAY_NAMES_FULL[now.getDay()]+', '+fmtClock(now)+'</div>';
-  let depts = State.shiftDeptFilter==='ALL' ? ['Reception','Housekeeping','Maintenance','Coffee Shop'] : [State.shiftDeptFilter];
+  let depts = State.shiftDeptFilter==='ALL' ? ['Reception','Housekeeping','Maintenance','Coffee Shop','Laundry'] : [State.shiftDeptFilter];
   depts.forEach(dept=>{
     const list = State.staff.filter(e=>e.dept===dept);
     if(!list.length) return;
@@ -1218,7 +1218,7 @@ let EditShiftDraft = null;
 function renderEditShiftBody(empId){
   const e = staffById(empId);
   const d = EditShiftDraft;
-  const restricted = (e.dept==='Housekeeping' || e.dept==='Maintenance' || e.dept==='Coffee Shop');
+  const restricted = (e.dept==='Housekeeping' || e.dept==='Maintenance' || e.dept==='Coffee Shop' || e.dept==='Laundry');
   let html = '<div style="font-size:13px;color:var(--text-dim);margin-bottom:8px;">'+escapeHtml(e.name)+' — '+e.dept+'</div>';
   html += '<div id="shiftSaveError"></div>';
   DAY_NAMES_FULL.forEach((dn,i)=>{
@@ -1294,7 +1294,7 @@ function renderUMBody(){
   if(UM.view==='result') return renderUMResultBody();
 
   let html = '<button class="btn btn-primary" onclick="App.umStartAdd()">+ ADD EMPLOYEE LOGIN</button>';
-  const order = ['Management','Reception','Housekeeping','Maintenance','Coffee Shop','Accounts'];
+  const order = ['Management','Reception','Housekeeping','Maintenance','Coffee Shop','Laundry','Accounts'];
   order.forEach(dept=>{
     const list = UM.users.filter(u=>u.dept===dept);
     if(!list.length) return;
@@ -1525,7 +1525,7 @@ function renderAdminUsersSection(){
   }
   html += '<button class="admin-add-btn" onclick="App.adminStartAdd()">+ ADD EMPLOYEE LOGIN</button>';
 
-  const order = ['Management','Reception','Housekeeping','Maintenance','Coffee Shop','Accounts'];
+  const order = ['Management','Reception','Housekeeping','Maintenance','Coffee Shop','Laundry','Accounts'];
   order.forEach(dept=>{
     const list = AdminState.users.filter(u=>u.dept===dept);
     if(!list.length) return;
@@ -1734,7 +1734,7 @@ function renderHomeAdmin(){
   }
 
   html += '<div class="section-title">Staff Workload Today</div>';
-  ['Housekeeping','Maintenance','Coffee Shop','Reception'].forEach(dept=>{
+  ['Housekeeping','Maintenance','Coffee Shop','Laundry','Reception'].forEach(dept=>{
     html += '<div class="duty-dept-name" style="margin-top:10px;">'+dept.toUpperCase()+'</div>';
     State.staff.filter(e=>e.dept===dept).forEach(e=>{
       const st = computeEmpStats(e.id,'today');
@@ -3499,6 +3499,9 @@ function renderOpsHub(){
   }
   if(typeof gmCanOpen === 'function' && gmCanOpen()){
     html += adminHubCardHtml('☕','Coffee Shop Menu','Guest QR menu · prices, photos, sold out','App.gmOpen()');
+  }
+  if(typeof gmCanOpen === 'function' && gmCanOpen('laundry')){
+    html += adminHubCardHtml('👕','Laundry Price List','Guest QR laundry · items, prices, available',"App.gmOpen('laundry')");
   }
   if(typeof gfbCanView === 'function' && gfbCanView()){
     html += adminHubCardHtml('⭐','Guest Feedback','Guest star ratings &amp; reviews · private to management','App.gfbOpen()');
