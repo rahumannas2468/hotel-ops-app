@@ -307,7 +307,27 @@ function over(key, max, windowMs){
 }
 function record(key){ const arr = hits.get(key) || []; arr.push(clock.now()); hits.set(key, arr); }
 function limited(key, max, windowMs){ if(over(key, max, windowMs)) return true; record(key); return false; }
-const LIMITS = { perRoom: [6, 10 * 60000], perIp: [20, 10 * 60000], scansPerIp: [60, 10 * 60000], dupWindowMs: 15 * 60000 };
+// Hotel Wi-Fi puts every guest behind ONE public address, so the per-address
+// limits are generous; the per-room limit (one QR token) is the real guard.
+const LIMITS = { perRoom: [6, 10 * 60000], perIp: [60, 10 * 60000], scansPerIp: [300, 10 * 60000], dupWindowMs: 15 * 60000 };
+// Forget idle limiter keys so the map cannot grow without bound (every
+// address / room ever seen would otherwise stay in memory forever).
+const HITS_TTL_MS = 60 * 60000;
+function sweepHits(){
+  const now = clock.now();
+  for(const [k, arr] of hits){ if(!arr.length || now - arr[arr.length - 1] > HITS_TTL_MS) hits.delete(k); }
+}
+setInterval(sweepHits, 10 * 60000).unref();
+// Guest photos are stored in the database, so cap them: a leaked room QR must
+// never be able to fill the disk that Hotel Ops itself runs on.
+const PHOTO_CAPS = { perRoomPerDay: 5, bytesPerDay: Math.round((Number(process.env.GUEST_QR_PHOTO_BUDGET_MB) > 0 ? Number(process.env.GUEST_QR_PHOTO_BUDGET_MB) : 150) * 1024 * 1024) };
+function photoBudgetOk(room, size, now){
+  const since = now - 86400000;
+  const roomN = db.prepare('SELECT COUNT(*) n FROM guest_qr_photos p JOIN guest_qr_requests g ON g.id=p.request_id WHERE g.room=? AND p.created_at>?').get(room, since).n;
+  if(roomN >= PHOTO_CAPS.perRoomPerDay) return false;
+  const bytes = db.prepare('SELECT COALESCE(SUM(LENGTH(data_uri)),0) b FROM guest_qr_photos WHERE created_at>?').get(since).b;
+  return bytes + size <= PHOTO_CAPS.bytesPerDay;
+}
 
 /* ---------------------------------------------------------------- status */
 function statusOf(r, task){
@@ -485,6 +505,7 @@ function createRequest(token, body, ip){
     const m = /^data:(image\/(?:jpeg|png|webp));base64,[A-Za-z0-9+/=]+$/.exec(String(body.photo));
     if(!m || !PHOTO_MIME.includes(m[1])) return fail(400, 'The photo must be a JPG, PNG or WEBP image.');
     if(body.photo.length > PHOTO_MAX) return fail(413, 'The photo is too large (max 2.5 MB).');
+    if(!photoBudgetOk(room, body.photo.length, now)) return fail(429, 'Photo limit reached for today. Please send the request without a photo or call Reception.', { photoLimit: true });
     photo = { mime: m[1], data: body.photo };
   }
 
@@ -693,12 +714,40 @@ function adminRegenerate(actor, room){
   AUDIT.logAudit(actor, 'guest_qr.regenerate', 'room', String(room), null);
   return { ok: true };
 }
+// Same rule as the staff task list (GET /api/tasks): Owner / Admin, Manager
+// and Reception see every task; department staff only their own department's
+// unassigned tasks or tasks assigned to them; Accounts / others see none.
+function canSeeTaskPhoto(u, taskId){
+  if(!u) return false;
+  if(u.role === 'Owner / Admin' || u.role === 'Manager' || u.department === 'Reception') return true;
+  if(!['Housekeeping', 'Maintenance', 'Coffee Shop'].includes(u.department)) return false;
+  const t = db.prepare('SELECT assigned_id, dept FROM tasks WHERE id=?').get(taskId);
+  if(!t) return false;
+  if(t.assigned_id === u.id) return true;
+  let multi = false;
+  try{ multi = !!db.prepare('SELECT 1 FROM task_assignees WHERE task_id=? LIMIT 1').get(taskId);
+       if(db.prepare('SELECT 1 FROM task_assignees WHERE task_id=? AND user_id=?').get(taskId, u.id)) return true; }catch(e){}
+  return !t.assigned_id && !multi && t.dept === u.department;
+}
 function photoFor(taskId){
   return db.prepare('SELECT p.mime, p.data_uri FROM guest_qr_photos p JOIN guest_qr_requests g ON g.id=p.request_id WHERE g.task_id=?').get(taskId) || null;
 }
 
 /* ---------------------------------------------------------------- routes */
-function register({ route, authenticate, sendJSON, readBody, clientIp }){
+// Client address for the guest limits. With TRUST_PROXY=1 the server's own
+// clientIp() is used (unchanged). Without it — the production default — the
+// socket address is Railway's edge proxy, i.e. ONE address for every guest,
+// which would turn the per-address limits into hotel-wide limits. In that case
+// take the LAST X-Forwarded-For entry: it is the one appended by the proxy in
+// front of the app, so a guest cannot forge it by sending their own header.
+function guestIpFrom(req, clientIp){
+  if(process.env.TRUST_PROXY === '1') return clientIp(req);
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',').map(x => x.trim()).filter(Boolean);
+  return fwd.length ? fwd[fwd.length - 1] : (req.socket && req.socket.remoteAddress) || 'unknown';
+}
+
+function register({ route, authenticate, sendJSON, readBody, clientIp: serverClientIp }){
+  const clientIp = (req) => guestIpFrom(req, serverClientIp);
   const off = (res) => sendJSON(res, 404, { error: 'Not found.' });
   const send = (res, r, ok = 200) => r.error ? sendJSON(res, r.code || 400, r) : sendJSON(res, ok, r);
   const noStore = (res) => { try{ res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer'); }catch(e){} };
@@ -776,10 +825,11 @@ function register({ route, authenticate, sendJSON, readBody, clientIp }){
   });
   route('GET', /^\/api\/tasks\/(\d+)\/guest-photo$/, async (req, res, p) => {
     const a = authenticate(req); if(!a) return sendJSON(res, 401, { error: 'Not authenticated.' });
+    if(!canSeeTaskPhoto(a.user, Number(p[0]))) return sendJSON(res, 404, { error: 'No photo.' });
     const ph = photoFor(Number(p[0]));
     if(!ph) return sendJSON(res, 404, { error: 'No photo.' });
     sendJSON(res, 200, { photo: ph.data_uri });
   });
 }
 
-module.exports = { menuAdminList, menuSave, menuAdd, menuAvailability, menuPhoto, menuPublish, register, enabled, resolve, createRequest, track, session, catalog, rate, feedback, ackRating, vatSplit, VAT_RATE, adminList, adminRegenerate, adminSetEnabled, clock, LIMITS, hits };
+module.exports = { menuAdminList, menuSave, menuAdd, menuAvailability, menuPhoto, menuPublish, register, enabled, resolve, createRequest, track, session, catalog, rate, feedback, ackRating, vatSplit, VAT_RATE, adminList, adminRegenerate, adminSetEnabled, clock, LIMITS, hits, sweepHits, PHOTO_CAPS, canSeeTaskPhoto, guestIpFrom };
