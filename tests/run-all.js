@@ -31,7 +31,7 @@ const SPEC_ENV = {
   'guestqr-v2.spec.js': { GUEST_QR_ENABLED: '1', GUEST_QR_DEMO_MENU: '1', TRUST_PROXY: '1' },
   'guestqr-menu.spec.js': { GUEST_QR_ENABLED: '1' },
   'guest-host.spec.js': { GUEST_QR_ENABLED: '1', GUEST_HOST: 'guest.test.local' },
-  'guestqr-hardening.spec.js': { GUEST_QR_ENABLED: '1', GUEST_QR_PHOTO_BUDGET_MB: '1' },
+  'guestqr-hardening.spec.js': { GUEST_QR_ENABLED: '1', GUEST_QR_PHOTO_BUDGET_MB: '1', GUEST_QR_PHOTO_TOTAL_MB: '2' },
   'whatsapp.spec.js': { WHATSAPP_ENABLED: '1', WA_SEND_MODE: 'mock', WA_SIM_ENABLED: '1', WA_APP_SECRET: 'ci-test-app-secret', WA_VERIFY_TOKEN: 'ci-test-verify-token' },
 };
 const PORT = process.env.PORT || 8080;
