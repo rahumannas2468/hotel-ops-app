@@ -115,14 +115,25 @@ const ROLE_DEPARTMENT = {
   'Accounts': 'Accounts',
   'Manager': 'Management',
 };
+// Custom roles (2026-11, permissions.js) live in the database, not here —
+// permissions.js registers a resolver at boot so departmentForRole() and
+// isValidRole() also answer for active custom roles (department comes from
+// the roles table). Built-in roles always answer from the fixed map above.
+let customRoles = null;
+function registerCustomRoles(resolver){ customRoles = resolver; }
 function departmentForRole(role){
-  return ROLE_DEPARTMENT[role] || 'Reception';
+  if(ROLE_DEPARTMENT[role]) return ROLE_DEPARTMENT[role];
+  const d = customRoles && customRoles.department(role);
+  return d || 'Reception';
+}
+function isValidRole(role){
+  return ROLES.includes(role) || !!(customRoles && customRoles.isValid(role));
 }
 
 module.exports = {
   FLOORS, ALL_ROOMS, DEPARTMENTS, TASK_TYPES, DELIVERY_TYPES, TASK_CATEGORIES,
   DAY_NAMES, DAY_NAMES_FULL, ROLES, SLA_MIN, getFloor, taskTypeDept,
-  ROLE_DEPARTMENT, departmentForRole,
+  ROLE_DEPARTMENT, departmentForRole, isValidRole, registerCustomRoles,
   LEAVE_REQUESTER_ROLES, LEAVE_TYPES_DEFAULT, LEAVE_APPROVAL_STAGES, LEAVE_STAGE_ROLE,
   MULTI_STAFF_DEPTS,
 };
