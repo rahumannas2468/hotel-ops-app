@@ -6,7 +6,7 @@ const GfbState = { data: null, error: null, loading: false, range: '30', from: '
 const GFB_DEPTS = ['Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry', 'Reception', 'Complaints'];
 const GFB_ICON = { Housekeeping: '🛏️', Maintenance: '🔧', 'Coffee Shop': '☕', Laundry: '👕', Reception: '🛎️', Complaints: '📝' };
 
-function gfbCanView(){ return !!(State.me && (State.me.role === 'Owner / Admin' || State.me.role === 'Manager')); }
+function gfbCanView(){ return can('guest_feedback.view'); } // permission matrix; the server enforces the same key
 function gfbStars(n, size){
   const s = size || 15; let h = '<span class="gfb-stars" aria-label="' + n + ' of 5 stars">';
   for(let i = 1; i <= 5; i++) h += '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" class="' + (i <= Math.round(n) ? 'on' : '') + '"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>';
