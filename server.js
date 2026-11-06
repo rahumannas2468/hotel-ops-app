@@ -42,6 +42,10 @@ const LEAVE = require('./leave'); // Leave Request / Leave Management (2026-09)
 // header comment for what it adds and why.
 const ATTACHMENTS = require('./attachments');
 const AUDIT = require('./audit');
+// Role x Permission matrix (2026-11): every former hard-coded role check is a
+// can(user, '<perm>') against the Admin-controlled matrix — see permissions.js.
+const PERMS = require('./permissions');
+const can = PERMS.can;
 const ANNOUNCEMENTS = require('./announcements');
 const HANDOVER = require('./handover');
 const ATTENDANCE = require('./attendance');
@@ -153,6 +157,9 @@ function meObj(r){
     onCallEligible: !!r.on_call_eligible, onCall: !!r.on_call,
     mustChangePassword: !!r.must_change_password,
     email: r.email || null,
+    // Permission keys this user's role has (permissions.js) — the client
+    // mirrors the server's can() checks with these to show / hide things.
+    permissions: PERMS.permissionsFor(r),
   };
 }
 function taskObj(r){
@@ -236,7 +243,7 @@ function authenticate(req){
 }
 
 function canActOnTask(user, taskRow){
-  if(user.role === 'Owner / Admin') return true;
+  if(can(user, 'tasks.supervise')) return true;
   return user.department === taskRow.dept;
 }
 
@@ -389,9 +396,9 @@ route('GET', /^\/api\/constants$/, async (req,res) => {
     floors: CONFIG.listFloorsPublic(), departments: SHARED.DEPARTMENTS, taskTypes: CONFIG.listTaskTypesPublic(),
     deliveryTypes: SHARED.DELIVERY_TYPES, taskCategories: SHARED.TASK_CATEGORIES,
     dayNames: SHARED.DAY_NAMES, dayNamesFull: SHARED.DAY_NAMES_FULL,
-    roles: SHARED.ROLES, slaMin: SHARED.SLA_MIN,
+    roles: PERMS.allRoles(), roleDepartments: PERMS.roleDepartments(), slaMin: SHARED.SLA_MIN,
     dashboardCards: CONFIG.listDashboardCardsPublic(),
-    leaveTypes: LEAVE.listLeaveTypesPublic(), leaveRequesterRoles: SHARED.LEAVE_REQUESTER_ROLES,
+    leaveTypes: LEAVE.listLeaveTypesPublic(), leaveRequesterRoles: PERMS.rolesWith('leave.request'),
     multiStaffDepts: SHARED.MULTI_STAFF_DEPTS,
     complaintCategories: COMPLAINTS.COMPLAINT_CATEGORIES,
   });
@@ -571,7 +578,7 @@ route('GET', /^\/api\/tasks$/, async (req,res) => {
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
   const u = auth.user;
   let rows;
-  if(u.role === 'Owner / Admin' || u.department === 'Reception'){
+  if(can(u, 'tasks.supervise') || u.department === 'Reception'){
     rows = db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all();
   } else if(u.department === 'Housekeeping' || u.department === 'Maintenance' || u.department === 'Coffee Shop' || u.department === 'Laundry'){
     // Multi-Staff (2026-09): a task with rows in task_assignees is NOT
@@ -594,11 +601,11 @@ route('GET', /^\/api\/tasks$/, async (req,res) => {
 route('POST', /^\/api\/tasks$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  // Every active staff account can create a task now (Reception,
-  // Housekeeping, Maintenance, Coffee Shop, Accounts, Owner/Admin) — only
-  // authentication is required. `authenticate()` already rejects a
-  // disabled account, so no extra role check belongs here.
+  // Every active staff account can create a task by default (Reception,
+  // Housekeeping, Maintenance, Coffee Shop, Accounts, Owner/Admin) — the
+  // tasks.create permission is ON for every role unless an Admin turns it off.
   const u = auth.user;
+  if(!can(u, 'tasks.create')) return sendJSON(res, 403, { error:'Your role cannot create tasks.' });
   const body = await readBody(req);
   const room = Number(body.room);
   const type = String(body.type || '');
@@ -703,7 +710,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/accept$/, async (req,res,params) => {
   const u = auth.user;
   if(!canActOnTask(u, row)) return sendJSON(res, 403, { error:'You are not permitted to act on this task.' });
   if(row.status !== 'NEW') return sendJSON(res, 409, { error:'Task is not in NEW status.' });
-  if(row.assigned_id && row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
+  if(row.assigned_id && row.assigned_id !== u.id && !can(u, 'tasks.supervise')){
     return sendJSON(res, 403, { error:'Task is already assigned to someone else.' });
   }
   const now = Date.now();
@@ -756,13 +763,13 @@ route('POST', /^\/api\/tasks\/(\d+)\/reassign$/, async (req,res,params) => {
   sendJSON(res, 200, { task: taskObj(db.prepare('SELECT * FROM tasks WHERE id=?').get(row.id)) });
 });
 
-// Admin-only explicit override: resets a task's working timer to start
+// Supervisor override (tasks.supervise; Owner/Admin always): resets a task's working timer to start
 // fresh from right now (re-snapshotting the Task Type's CURRENT SLA). This
 // is the one deliberate way to make a reassignment's timer restart —
 // ordinary reassignment above always preserves the original timing.
 route('POST', /^\/api\/tasks\/(\d+)\/reset-timer$/, async (req,res,params) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requirePerm(auth, res, 'tasks.supervise')) return;
   const row = getTaskOr404(res, Number(params[0])); if(!row) return;
   if(!row.assigned_id && assigneeCount(row.id) === 0) return sendJSON(res, 409, { error:'Task has no assigned employee to reset a timer for.' });
   if(row.status === 'COMPLETED') return sendJSON(res, 409, { error:'Cannot reset the timer on a completed task.' });
@@ -793,7 +800,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/complete$/, async (req,res,params) => {
   // separate START WORK step) can still be completed — every task created
   // going forward reaches IN_PROGRESS directly and never stops at ACCEPTED.
   if(row.status !== 'IN_PROGRESS' && row.status !== 'ACCEPTED') return sendJSON(res, 409, { error:'Task is not IN PROGRESS.' });
-  if(row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
+  if(row.assigned_id !== u.id && !can(u, 'tasks.supervise')){
     return sendJSON(res, 403, { error:'Only the assigned employee can complete this task.' });
   }
   const body = await readBody(req);
@@ -830,7 +837,7 @@ function recomputeMultiTaskCompletion(taskId, actorId){
 // or complete it — this is the explicit enforcement for "an employee cannot
 // update a colleague's participation status."
 function requireSelfOrAdmin(auth, res, targetUserId){
-  if(auth.user.id !== targetUserId && auth.user.role !== 'Owner / Admin'){
+  if(auth.user.id !== targetUserId && !can(auth.user, 'tasks.supervise')){
     sendJSON(res, 403, { error:'You can only update your own assignment on this task.' });
     return false;
   }
@@ -875,7 +882,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/assignees\/([^/]+)\/complete$/, async (req,
 // rule: neither of these ever writes assigned_at/due_at/sla_min_snapshot.
 route('POST', /^\/api\/tasks\/(\d+)\/assignees$/, async (req,res,params) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requirePerm(auth, res, 'tasks.supervise')) return;
   const row = getTaskOr404(res, Number(params[0])); if(!row) return;
   if(row.status === 'COMPLETED') return sendJSON(res, 409, { error:'Cannot change staff on a completed task.' });
   if(assigneeCount(row.id) === 0) return sendJSON(res, 409, { error:'This is not a multi-staff task. Use reassign instead.' });
@@ -892,7 +899,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/assignees$/, async (req,res,params) => {
 });
 route('POST', /^\/api\/tasks\/(\d+)\/assignees\/([^/]+)\/remove$/, async (req,res,params) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requirePerm(auth, res, 'tasks.supervise')) return;
   const row = getTaskOr404(res, Number(params[0])); if(!row) return;
   const userId = params[1];
   const arow = getAssigneeRow(row.id, userId);
@@ -920,7 +927,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/checklist$/, async (req,res,params) => {
     return sendJSON(res, 409, { error:'This is a multi-staff task — the checkout checklist is not yet supported for multi-staff tasks.' });
   }
   if(row.status !== 'IN_PROGRESS' && row.status !== 'ACCEPTED') return sendJSON(res, 409, { error:'Task is not IN PROGRESS.' });
-  if(row.assigned_id !== u.id && u.role !== 'Owner / Admin'){
+  if(row.assigned_id !== u.id && !can(u, 'tasks.supervise')){
     return sendJSON(res, 403, { error:'Only the assigned employee can complete this task.' });
   }
   const body = await readBody(req);
@@ -945,16 +952,19 @@ function requireAdmin(auth, res){
   return true;
 }
 
-// Task Type Management is the one Admin capability also granted to the
-// Housekeeping role (2026-09 permission change) — every other /api/admin/*
-// route stays gated by requireAdmin() above, unchanged.
-function requireTaskTypeAccess(auth, res){
+// Permission-matrix guard (permissions.js): 401 without a session, 403 when
+// the user's role does not have `perm` (Owner / Admin always passes).
+function requirePerm(auth, res, perm, message){
   if(!auth) { sendJSON(res, 401, { error:'Not authenticated.' }); return false; }
-  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Housekeeping'){
-    sendJSON(res, 403, { error:'Task Type Management access required.' });
-    return false;
-  }
+  if(!can(auth.user, perm)){ sendJSON(res, 403, { error: message || 'Not permitted.' }); return false; }
   return true;
+}
+
+// Task Type Management is the one Admin-tab capability also granted to the
+// Housekeeping role by default (2026-09) — now the task_types.manage
+// permission. Every other /api/admin/* route stays gated by requireAdmin().
+function requireTaskTypeAccess(auth, res){
+  return requirePerm(auth, res, 'task_types.manage', 'Task Type Management access required.');
 }
 
 route('GET', /^\/api\/users$/, async (req,res) => {
@@ -977,7 +987,7 @@ route('POST', /^\/api\/users$/, async (req,res) => {
   const department = SHARED.departmentForRole(role);
   if(!name || !username) return sendJSON(res, 400, { error:'Name and username are required.' });
   if(!/^[a-z0-9._-]{2,30}$/.test(username)) return sendJSON(res, 400, { error:'Username must be 2-30 chars: letters, numbers, dot, dash, underscore.' });
-  if(!SHARED.ROLES.includes(role)) return sendJSON(res, 400, { error:'Invalid role.' });
+  if(!SHARED.isValidRole(role)) return sendJSON(res, 400, { error:'Invalid role.' });
   if(getUserByUsername(username)) return sendJSON(res, 409, { error:'That username is already taken.' });
 
   const id = username;
@@ -1030,7 +1040,7 @@ route('PATCH', /^\/api\/users\/([a-z0-9._-]+)\/role$/, async (req,res,params) =>
   if(!row) return sendJSON(res, 404, { error:'User not found.' });
   const body = await readBody(req);
   const role = String(body.role || '');
-  if(!SHARED.ROLES.includes(role)) return sendJSON(res, 400, { error:'Invalid role.' });
+  if(!SHARED.isValidRole(role)) return sendJSON(res, 400, { error:'Invalid role.' });
   // Department always follows the role on the server, ignoring whatever
   // department string a client might send — this is what stops a
   // mismatched role/department pair (e.g. Housekeeping role filed under
@@ -1046,7 +1056,7 @@ route('POST', /^\/api\/users\/([a-z0-9._-]+)\/oncall$/, async (req,res,params) =
   const row = getUserById(params[0]);
   if(!row) return sendJSON(res, 404, { error:'User not found.' });
   const isSelf = auth.user.id === row.id;
-  if(auth.user.role !== 'Owner / Admin' && !isSelf) return sendJSON(res, 403, { error:'Not permitted.' });
+  if(!can(auth.user, 'staff.oncall_manage') && !isSelf) return sendJSON(res, 403, { error:'Not permitted.' });
   if(!row.on_call_eligible) return sendJSON(res, 400, { error:'This employee is not on-call eligible.' });
   const body = await readBody(req);
   db.prepare('UPDATE users SET on_call=? WHERE id=?').run(body.onCall ? 1 : 0, row.id);
@@ -1083,7 +1093,40 @@ route('PUT', /^\/api\/shifts\/([a-z0-9._-]+)$/, async (req,res,params) => {
   sendJSON(res, 200, { schedule: getSchedule(row.id) });
 });
 
-// ---- Reports (Admin only) ----
+// ---- Admin: Permissions (role x permission matrix) + custom roles ----
+// Owner / Admin only, and deliberately NOT a toggle in the matrix itself —
+// whoever could edit permissions could grant themselves anything. Every
+// change is written to the audit log by permissions.js (who, role, perm,
+// old -> new).
+route('GET', /^\/api\/admin\/permissions$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  sendJSON(res, 200, PERMS.adminView());
+});
+route('PUT', /^\/api\/admin\/permissions$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const body = await readBody(req);
+  const result = PERMS.setPermission(auth.user, body.role, body.perm, body.allowed);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, result);
+});
+route('POST', /^\/api\/admin\/roles$/, async (req,res) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = PERMS.createRole(auth.user, await readBody(req));
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 201, result);
+});
+route('DELETE', /^\/api\/admin\/roles\/(.+)$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const result = PERMS.deleteRole(auth.user, params[0]);
+  if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
+  sendJSON(res, 200, result);
+});
+
+// ---- Reports (reports.view; Owner/Admin always) ----
 // Daily / Weekly / Monthly / Yearly / Custom-range Operations Report.
 // Scoped by task creation date, never "today" implicitly — so a past
 // period always reproduces the same report, and nothing here reads/writes
@@ -1095,7 +1138,7 @@ route('PUT', /^\/api\/shifts\/([a-z0-9._-]+)$/, async (req,res,params) => {
 // in-app Reports screen (view + client-side print/PDF download).
 route('GET', /^\/api\/reports\/summary$/, async (req,res) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requirePerm(auth, res, 'reports.view', 'Reports access required.')) return;
   const u = new URL(req.url, `http://${req.headers.host}`);
   const period = u.searchParams.get('period') || 'daily';
   const params = {
@@ -1269,7 +1312,7 @@ route('PUT', /^\/api\/admin\/dashboard-image$/, async (req,res) => {
 --------------------------------------------------------- */
 function requireLeaveRequester(auth, res){
   if(!auth){ sendJSON(res, 401, { error:'Not authenticated.' }); return false; }
-  if(!SHARED.LEAVE_REQUESTER_ROLES.includes(auth.user.role)){
+  if(!can(auth.user, 'leave.request')){
     sendJSON(res, 403, { error:'Your role cannot submit a Leave Request.' });
     return false;
   }
@@ -1480,7 +1523,7 @@ route('DELETE', /^\/api\/attachments\/(\d+)$/, async (req,res,params) => {
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
   const row = ATTACHMENTS.getById(Number(params[0]));
   if(!row) return sendJSON(res, 404, { error:'Attachment not found.' });
-  if(row.uploaded_by !== auth.user.id && auth.user.role !== 'Owner / Admin'){
+  if(row.uploaded_by !== auth.user.id && !can(auth.user, 'attachments.delete_any')){
     return sendJSON(res, 403, { error:'Only the uploader or an Admin can delete this attachment.' });
   }
   const result = ATTACHMENTS.removeAttachment(Number(params[0]));
@@ -1497,7 +1540,7 @@ route('GET', /^\/api\/audit-log$/, async (req,res) => {
   // actors (approximated here via entityType filters callers can pass —
   // full department-scoped filtering can be added once more modules log
   // department on each entry).
-  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager'){
+  if(!can(auth.user, 'audit_log.view')){
     return sendJSON(res, 403, { error:'Audit Log access required.' });
   }
   const u = new URL(req.url, `http://${req.headers.host}`);
@@ -1511,7 +1554,7 @@ route('GET', /^\/api\/audit-log$/, async (req,res) => {
 });
 
 /* ---- Announcements / Notice Board (#15) ---- */
-function canPublishAnnouncements(role){ return role === 'Owner / Admin' || role === 'Manager'; }
+function canPublishAnnouncements(user){ return can(user, 'announcements.publish') || can(user, 'announcements.org_wide'); }
 route('GET', /^\/api\/announcements$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
@@ -1525,12 +1568,12 @@ route('GET', /^\/api\/admin\/announcements$/, async (req,res) => {
 route('POST', /^\/api\/announcements$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canPublishAnnouncements(auth.user.role)) return sendJSON(res, 403, { error:'Only Owner/Admin or Manager can publish announcements.' });
+  if(!canPublishAnnouncements(auth.user)) return sendJSON(res, 403, { error:'Only Owner/Admin or Manager can publish announcements.' });
   const body = await readBody(req);
-  // A Manager can only ever publish scoped to their own department — never
-  // org-wide and never another department, enforced here regardless of
-  // whatever deptScope the client sends.
-  const deptScope = auth.user.role === 'Manager' ? auth.user.department : (body.deptScope || null);
+  // A publisher without announcements.org_wide (e.g. the Manager) can only
+  // ever publish scoped to their own department — never org-wide and never
+  // another department, enforced here regardless of the deptScope sent.
+  const deptScope = !can(auth.user, 'announcements.org_wide') ? auth.user.department : (body.deptScope || null);
   const result = ANNOUNCEMENTS.createAnnouncement({
     title: body.title, body: body.body, deptScope, createdBy: auth.user.id,
     pinned: body.pinned, expiresAt: body.expiresAt ? Number(body.expiresAt) : null,
@@ -1545,8 +1588,8 @@ route('DELETE', /^\/api\/announcements\/(\d+)$/, async (req,res,params) => {
   const all = ANNOUNCEMENTS.listAllAdmin();
   const row = all.find(a => a.id === Number(params[0]));
   if(!row) return sendJSON(res, 404, { error:'Announcement not found.' });
-  const isOwnerOfIt = auth.user.role === 'Manager' && row.createdBy === auth.user.id;
-  if(auth.user.role !== 'Owner / Admin' && !isOwnerOfIt) return sendJSON(res, 403, { error:'Not permitted to delete this announcement.' });
+  const isOwnerOfIt = can(auth.user, 'announcements.publish') && row.createdBy === auth.user.id;
+  if(!can(auth.user, 'announcements.org_wide') && !isOwnerOfIt) return sendJSON(res, 403, { error:'Not permitted to delete this announcement.' });
   ANNOUNCEMENTS.deleteAnnouncement(Number(params[0]));
   AUDIT.logAudit(auth.user.id, 'announcement.delete', 'announcement', params[0], row.title);
   sendJSON(res, 200, { ok:true });
@@ -1573,7 +1616,7 @@ route('GET', /^\/api\/shift-handovers$/, async (req,res) => {
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
   const u = new URL(req.url, `http://${req.headers.host}`);
   const limit = u.searchParams.get('limit');
-  const handovers = auth.user.role === 'Owner / Admin' ? HANDOVER.listAllAdmin(limit) : HANDOVER.listForDept(auth.user.department, limit);
+  const handovers = can(auth.user, 'handover.view_all') ? HANDOVER.listAllAdmin(limit) : HANDOVER.listForDept(auth.user.department, limit);
   sendJSON(res, 200, { handovers, unacknowledgedCount: HANDOVER.unacknowledgedCountForDept(auth.user.department) });
 });
 route('POST', /^\/api\/shift-handovers\/(\d+)\/acknowledge$/, async (req,res,params) => {
@@ -1606,11 +1649,11 @@ route('GET', /^\/api\/attendance\/me$/, async (req,res) => {
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
   sendJSON(res, 200, { status: ATTENDANCE.currentStatus(auth.user.id), history: ATTENDANCE.listForUser(auth.user.id) });
 });
-function canViewAllAttendance(role){ return role === 'Owner / Admin' || role === 'Manager'; }
+function canViewAllAttendance(user){ return can(user, 'attendance.view_all'); }
 route('GET', /^\/api\/attendance$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canViewAllAttendance(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view all attendance.' });
+  if(!canViewAllAttendance(auth.user)) return sendJSON(res, 403, { error:'Not permitted to view all attendance.' });
   const u = new URL(req.url, `http://${req.headers.host}`);
   sendJSON(res, 200, { attendance: ATTENDANCE.listAll({
     from: u.searchParams.get('from') || undefined, to: u.searchParams.get('to') || undefined, userId: u.searchParams.get('userId') || undefined,
@@ -1618,7 +1661,7 @@ route('GET', /^\/api\/attendance$/, async (req,res) => {
 });
 route('PATCH', /^\/api\/attendance\/(\d+)$/, async (req,res,params) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requirePerm(auth, res, 'attendance.correct', 'Not permitted to correct attendance.')) return;
   const body = await readBody(req);
   const result = ATTENDANCE.correct(Number(params[0]), { checkInAt: body.checkInAt, checkOutAt: body.checkOutAt });
   if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
@@ -1627,23 +1670,23 @@ route('PATCH', /^\/api\/attendance\/(\d+)$/, async (req,res,params) => {
 });
 
 /* ---- Document Expiry Reminder (#12) ---- */
-function canViewDocuments(role){ return role === 'Owner / Admin' || role === 'Accounts' || role === 'Manager'; }
+function canViewDocuments(user){ return can(user, 'documents.view') || can(user, 'documents.manage'); }
 route('GET', /^\/api\/documents$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canViewDocuments(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view tracked documents.' });
+  if(!canViewDocuments(auth.user)) return sendJSON(res, 403, { error:'Not permitted to view tracked documents.' });
   sendJSON(res, 200, { documents: DOCUMENTS.listAll() });
 });
 route('GET', /^\/api\/documents\/due-soon$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canViewDocuments(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view tracked documents.' });
+  if(!canViewDocuments(auth.user)) return sendJSON(res, 403, { error:'Not permitted to view tracked documents.' });
   const todayStr = new Date().toISOString().slice(0,10);
   sendJSON(res, 200, { documents: DOCUMENTS.listDueSoon(todayStr) });
 });
 route('POST', /^\/api\/documents$/, async (req,res) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requirePerm(auth, res, 'documents.manage', 'Not permitted to manage tracked documents.')) return;
   const body = await readBody(req);
   const result = DOCUMENTS.create({
     subjectType: body.subjectType, subjectId: body.subjectId, docName: body.docName,
@@ -1655,7 +1698,7 @@ route('POST', /^\/api\/documents$/, async (req,res) => {
 });
 route('PATCH', /^\/api\/documents\/(\d+)$/, async (req,res,params) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requirePerm(auth, res, 'documents.manage', 'Not permitted to manage tracked documents.')) return;
   const body = await readBody(req);
   const result = DOCUMENTS.update(Number(params[0]), { docName: body.docName, expiryDate: body.expiryDate, reminderDaysBefore: body.reminderDaysBefore, notes: body.notes });
   if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
@@ -1664,7 +1707,7 @@ route('PATCH', /^\/api\/documents\/(\d+)$/, async (req,res,params) => {
 });
 route('DELETE', /^\/api\/documents\/(\d+)$/, async (req,res,params) => {
   const auth = authenticate(req);
-  if(!requireAdmin(auth, res)) return;
+  if(!requirePerm(auth, res, 'documents.manage', 'Not permitted to manage tracked documents.')) return;
   const result = DOCUMENTS.remove(Number(params[0]));
   if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
   AUDIT.logAudit(auth.user.id, 'document.delete', 'tracked_document', params[0], null);
@@ -1679,7 +1722,7 @@ route('GET', /^\/api\/leave\/availability$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
   const todayStr = new Date().toISOString().slice(0,10);
-  const orgWide = auth.user.role === 'Owner / Admin' || auth.user.role === 'Manager';
+  const orgWide = can(auth.user, 'availability.view_all');
   let onLeave = LEAVE.listCurrentlyOnLeave(todayStr);
   let upcoming = LEAVE.listUpcomingLeave(todayStr);
   if(!orgWide){
@@ -1693,11 +1736,11 @@ route('GET', /^\/api\/leave\/availability$/, async (req,res) => {
    Complaint creation/assignment/completion already goes through the normal
    /api/tasks routes above (unchanged) — this is only the category-grouped
    reporting view called out in the plan. */
-function canViewComplaintsReport(role){ return role === 'Owner / Admin' || role === 'Manager' || role === 'Reception'; }
+function canViewComplaintsReport(user){ return can(user, 'complaints.view'); }
 route('GET', /^\/api\/complaints$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canViewComplaintsReport(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view the complaint log.' });
+  if(!canViewComplaintsReport(auth.user)) return sendJSON(res, 403, { error:'Not permitted to view the complaint log.' });
   const u = new URL(req.url, `http://${req.headers.host}`);
   const filters = { from: u.searchParams.get('from') || undefined, to: u.searchParams.get('to') || undefined };
   sendJSON(res, 200, { complaints: COMPLAINTS.listComplaints(filters), byCategory: COMPLAINTS.categoryBreakdown(filters), categories: COMPLAINTS.COMPLAINT_CATEGORIES });
@@ -1748,18 +1791,18 @@ route('POST', /^\/api\/notifications\/read$/, async (req,res) => {
 });
 
 /* ---- Housekeeping Room Status (#7) ---- */
-function canViewRoomStatus(role){ return role === 'Housekeeping' || role === 'Reception' || role === 'Owner / Admin' || role === 'Manager'; }
-function canEditRoomStatus(role){ return role === 'Housekeeping' || role === 'Owner / Admin'; }
+function canViewRoomStatus(user){ return can(user, 'room_status.view') || can(user, 'room_status.edit'); }
+function canEditRoomStatus(user){ return can(user, 'room_status.edit'); }
 route('GET', /^\/api\/rooms\/status$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canViewRoomStatus(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view room status.' });
+  if(!canViewRoomStatus(auth.user)) return sendJSON(res, 403, { error:'Not permitted to view room status.' });
   sendJSON(res, 200, { rooms: ROOM_STATUS.listGrid() });
 });
 route('PATCH', /^\/api\/rooms\/(\d+)\/status$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canEditRoomStatus(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to change room status.' });
+  if(!canEditRoomStatus(auth.user)) return sendJSON(res, 403, { error:'Not permitted to change room status.' });
   const body = await readBody(req);
   const result = ROOM_STATUS.setStatus(Number(params[0]), body.status, auth.user.id);
   if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
@@ -1780,7 +1823,7 @@ route('GET', /^\/api\/checklist-templates\/active$/, async (req,res) => {
 route('GET', /^\/api\/admin\/checklist-templates$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager') return sendJSON(res, 403, { error:'Not permitted to view checklist templates.' });
+  if(!can(auth.user, 'checklist.templates_view')) return sendJSON(res, 403, { error:'Not permitted to view checklist templates.' });
   sendJSON(res, 200, { templates: CHECKLIST_TEMPLATES.listAdmin() });
 });
 route('POST', /^\/api\/admin\/checklist-templates$/, async (req,res) => {
@@ -1825,19 +1868,19 @@ route('DELETE', /^\/api\/admin\/checklist-templates\/items\/(\d+)$/, async (req,
 });
 
 /* ---- Lost & Found (#5) ---- */
-function canLogLostFound(role){ return role === 'Housekeeping' || role === 'Reception' || role === 'Owner / Admin'; }
-function canClaimLostFound(role){ return role === 'Reception' || role === 'Owner / Admin'; }
+function canLogLostFound(user){ return can(user, 'lost_found.log'); }
+function canClaimLostFound(user){ return can(user, 'lost_found.claim'); }
 route('GET', /^\/api\/lost-found$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canLogLostFound(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view the Lost & Found register.' });
+  if(!canLogLostFound(auth.user)) return sendJSON(res, 403, { error:'Not permitted to view the Lost & Found register.' });
   const u = new URL(req.url, `http://${req.headers.host}`);
   sendJSON(res, 200, { items: LOST_FOUND.listAll({ status: u.searchParams.get('status') || undefined }), unclaimedAging: LOST_FOUND.unclaimedAging() });
 });
 route('POST', /^\/api\/lost-found$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canLogLostFound(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to log a Lost & Found item.' });
+  if(!canLogLostFound(auth.user)) return sendJSON(res, 403, { error:'Not permitted to log a Lost & Found item.' });
   const body = await readBody(req);
   const result = LOST_FOUND.create({ description: body.description, foundLocation: body.foundLocation, foundBy: auth.user.id });
   if(result.error) return sendJSON(res, 400, { error: result.error });
@@ -1847,7 +1890,7 @@ route('POST', /^\/api\/lost-found$/, async (req,res) => {
 route('POST', /^\/api\/lost-found\/(\d+)\/claim$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canClaimLostFound(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to process a claim.' });
+  if(!canClaimLostFound(auth.user)) return sendJSON(res, 403, { error:'Not permitted to process a claim.' });
   const body = await readBody(req);
   const result = LOST_FOUND.claim(Number(params[0]), body.claimedByGuest);
   if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
@@ -1871,7 +1914,7 @@ route('POST', /^\/api\/incidents$/, async (req,res) => {
 route('GET', /^\/api\/incidents$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  const orgWide = auth.user.role === 'Owner / Admin' || auth.user.role === 'Manager';
+  const orgWide = can(auth.user, 'incidents.view_all');
   const u = new URL(req.url, `http://${req.headers.host}`);
   const filters = {
     status: u.searchParams.get('status') || undefined, from: u.searchParams.get('from') || undefined, to: u.searchParams.get('to') || undefined,
@@ -1885,7 +1928,7 @@ route('POST', /^\/api\/incidents\/(\d+)\/resolve$/, async (req,res,params) => {
   const all = INCIDENTS.listAll({});
   const row = all.find(i => i.id === Number(params[0]));
   if(!row) return sendJSON(res, 404, { error:'Incident not found.' });
-  const orgWide = auth.user.role === 'Owner / Admin' || auth.user.role === 'Manager';
+  const orgWide = can(auth.user, 'incidents.view_all');
   if(!orgWide && auth.user.department !== row.dept) return sendJSON(res, 403, { error:'Not permitted to resolve an incident outside your department.' });
   const body = await readBody(req);
   const result = INCIDENTS.resolve(Number(params[0]), auth.user.id, body.note);
@@ -1895,7 +1938,7 @@ route('POST', /^\/api\/incidents\/(\d+)\/resolve$/, async (req,res,params) => {
 });
 
 /* ---- Emergency Alert (#17) ---- */
-function canResolveEmergency(role){ return role === 'Owner / Admin' || role === 'Manager' || role === 'Reception'; }
+function canResolveEmergency(user){ return can(user, 'emergency.resolve'); }
 route('POST', /^\/api\/emergency-alerts$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
@@ -1915,14 +1958,14 @@ route('GET', /^\/api\/emergency-alerts\/active$/, async (req,res) => {
 route('GET', /^\/api\/emergency-alerts\/log$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager') return sendJSON(res, 403, { error:'Not permitted to view the alert log.' });
+  if(!can(auth.user, 'emergency.log')) return sendJSON(res, 403, { error:'Not permitted to view the alert log.' });
   const u = new URL(req.url, `http://${req.headers.host}`);
   sendJSON(res, 200, { alerts: EMERGENCY.listLog(u.searchParams.get('limit')) });
 });
 route('POST', /^\/api\/emergency-alerts\/(\d+)\/resolve$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canResolveEmergency(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to resolve an emergency alert.' });
+  if(!canResolveEmergency(auth.user)) return sendJSON(res, 403, { error:'Not permitted to resolve an emergency alert.' });
   const result = EMERGENCY.resolve(Number(params[0]), auth.user.id);
   if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
   AUDIT.logAudit(auth.user.id, 'emergency_alert.resolve', 'emergency_alert', params[0], null);
@@ -1959,7 +2002,7 @@ route('POST', /^\/api\/admin\/guest-request-categories\/(\d+)\/(enable|disable)$
 route('GET', /^\/api\/guest-request-categories\/report$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager' && auth.user.role !== 'Reception'){
+  if(!can(auth.user, 'guest_requests.report')){
     return sendJSON(res, 403, { error:'Not permitted to view this report.' });
   }
   const u = new URL(req.url, `http://${req.headers.host}`);
@@ -1967,12 +2010,12 @@ route('GET', /^\/api\/guest-request-categories\/report$/, async (req,res) => {
 });
 
 /* ---- Airport Pickup / Drop Tracker (#29) ---- */
-function canEditTransport(role){ return role === 'Reception' || role === 'Owner / Admin'; }
-function canViewTransport(role){ return role === 'Reception' || role === 'Owner / Admin' || role === 'Manager'; }
+function canEditTransport(user){ return can(user, 'transport.edit'); }
+function canViewTransport(user){ return can(user, 'transport.view') || can(user, 'transport.edit'); }
 route('GET', /^\/api\/transport-bookings$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canViewTransport(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to view transport bookings.' });
+  if(!canViewTransport(auth.user)) return sendJSON(res, 403, { error:'Not permitted to view transport bookings.' });
   const u = new URL(req.url, `http://${req.headers.host}`);
   sendJSON(res, 200, {
     bookings: TRANSPORT.listAll({ status: u.searchParams.get('status') || undefined, from: u.searchParams.get('from') || undefined, to: u.searchParams.get('to') || undefined }),
@@ -1982,7 +2025,7 @@ route('GET', /^\/api\/transport-bookings$/, async (req,res) => {
 route('POST', /^\/api\/transport-bookings$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canEditTransport(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to create a transport booking.' });
+  if(!canEditTransport(auth.user)) return sendJSON(res, 403, { error:'Not permitted to create a transport booking.' });
   const body = await readBody(req);
   const result = TRANSPORT.create({ guestName: body.guestName, flightNo: body.flightNo, type: body.type, scheduledAt: body.scheduledAt, vehicleNotes: body.vehicleNotes, createdBy: auth.user.id });
   if(result.error) return sendJSON(res, 400, { error: result.error });
@@ -1992,7 +2035,7 @@ route('POST', /^\/api\/transport-bookings$/, async (req,res) => {
 route('PATCH', /^\/api\/transport-bookings\/(\d+)$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(!canEditTransport(auth.user.role)) return sendJSON(res, 403, { error:'Not permitted to edit transport bookings.' });
+  if(!canEditTransport(auth.user)) return sendJSON(res, 403, { error:'Not permitted to edit transport bookings.' });
   const body = await readBody(req);
   const result = TRANSPORT.update(Number(params[0]), { status: body.status, vehicleNotes: body.vehicleNotes, scheduledAt: body.scheduledAt });
   if(result.error) return sendJSON(res, result.code || 400, { error: result.error });
@@ -2067,7 +2110,7 @@ route('DELETE', /^\/api\/admin\/escalation-rules\/(\d+)$/, async (req,res,params
 route('GET', /^\/api\/admin\/escalation-log$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager') return sendJSON(res, 403, { error:'Not permitted to view the escalation log.' });
+  if(!can(auth.user, 'escalation.log')) return sendJSON(res, 403, { error:'Not permitted to view the escalation log.' });
   const u = new URL(req.url, `http://${req.headers.host}`);
   sendJSON(res, 200, { entries: ESCALATION.escalationLog(u.searchParams.get('limit')) });
 });
@@ -2081,11 +2124,11 @@ route('GET', /^\/api\/admin\/escalation-log$/, async (req,res) => {
    Owner/Admin act; Manager can view). Admin: menu items, hotel info,
    settings, message log. Simulator: only with WA_SIM_ENABLED=1 in mock mode.
 --------------------------------------------------------- */
-function waCanView(role){ return role === 'Owner / Admin' || role === 'Reception' || role === 'Manager'; }
-function waCanAct(role){ return role === 'Owner / Admin' || role === 'Reception'; }
+function waCanView(user){ return can(user, 'whatsapp.view') || can(user, 'whatsapp.act'); }
+function waCanAct(user){ return can(user, 'whatsapp.act'); }
 function waGuard(auth, res, { act = false } = {}){
   if(!auth){ sendJSON(res, 401, { error:'Not authenticated.' }); return false; }
-  if(!(act ? waCanAct(auth.user.role) : waCanView(auth.user.role))){ sendJSON(res, 403, { error:'Not permitted for WhatsApp Guest Services.' }); return false; }
+  if(!(act ? waCanAct(auth.user) : waCanView(auth.user))){ sendJSON(res, 403, { error:'Not permitted for WhatsApp Guest Services.' }); return false; }
   return true;
 }
 function waSend(res, result, okStatus = 200){
@@ -2204,7 +2247,7 @@ route('PUT', /^\/api\/whatsapp\/admin\/settings$/, async (req,res) => {
 route('GET', /^\/api\/whatsapp\/admin\/log$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
-  if(auth.user.role !== 'Owner / Admin' && auth.user.role !== 'Manager') return sendJSON(res, 403, { error:'Not permitted.' });
+  if(!can(auth.user, 'whatsapp.log')) return sendJSON(res, 403, { error:'Not permitted.' });
   sendJSON(res, 200, { entries: WHATSAPP.messageLog() });
 });
 route('POST', /^\/api\/whatsapp\/sim\/send$/, async (req,res) => {
