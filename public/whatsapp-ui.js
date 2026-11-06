@@ -15,8 +15,9 @@ const WaState = {
   chats: null, chatSearch: '', chat: null, chatPhone: null, chatReply: '', pollTimer: null,
 };
 
-function waCanView(){ return !!(State.me && (isAdmin() || State.me.role === 'Reception' || State.me.role === 'Manager')); }
-function waCanAct(){ return !!(State.me && (isAdmin() || State.me.role === 'Reception')); }
+// Permission matrix (permissions.js): whatsapp.view / whatsapp.act — mirrors server.js waGuard().
+function waCanView(){ return can('whatsapp.view') || can('whatsapp.act'); }
+function waCanAct(){ return can('whatsapp.act'); }
 function waTomorrow(){ return new Date(Date.now() + 86400000).toLocaleDateString('en-CA', { timeZone:'Asia/Riyadh' }); }
 function waFmt(ms){ return ms ? new Date(ms).toLocaleString() : '—'; }
 function waBack(){ return '<div class="admin-back-row" onclick="App.waOpen(\'waHub\')">‹ WhatsApp</div>'; }

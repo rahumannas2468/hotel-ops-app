@@ -29,6 +29,7 @@ const { db } = require('./db');
 const CONFIG = require('./config');
 const NOTIFY = require('./notify');
 const AUDIT = require('./audit');
+const PERMS = require('./permissions'); // role x permission matrix (2026-11)
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS guest_qr (
@@ -242,8 +243,8 @@ LAUNDRY_GARMENTS.forEach(g => [['wash_iron', 3, 'wi'], ['iron', 4, 'ir'], ['dry_
   if(g[i] != null) DEMO_LAUNDRY.push(['ld_' + g[0] + '_' + sfx, cat, g[1], g[2], '', '', g[i], 1, 0]);
 }));
 const SHOPS = {
-  coffee: { dept: 'Coffee Shop', cats: MENU_CATS, demo: DEMO_MENU, pub: 'menu_published', availRoles: ['Owner / Admin', 'Manager', 'Coffee Shop'], prefix: 'cf_', taskType: 'Room Service Delivery', order: 'coffee_order' },
-  laundry: { dept: 'Laundry', cats: LAUNDRY_CATS, demo: DEMO_LAUNDRY, pub: 'laundry_published', availRoles: ['Owner / Admin', 'Manager', 'Laundry'], prefix: 'ld_', taskType: 'Laundry Service', order: 'laundry_order' },
+  coffee: { dept: 'Coffee Shop', cats: MENU_CATS, demo: DEMO_MENU, pub: 'menu_published', perm: 'menu.coffee', prefix: 'cf_', taskType: 'Room Service Delivery', order: 'coffee_order' },
+  laundry: { dept: 'Laundry', cats: LAUNDRY_CATS, demo: DEMO_LAUNDRY, pub: 'laundry_published', perm: 'menu.laundry', prefix: 'ld_', taskType: 'Laundry Service', order: 'laundry_order' },
 };
 const shopOf = (s) => SHOPS[s] ? s : 'coffee';
 const ORDER_SHOP = { coffee_order: 'coffee', laundry_order: 'laundry' };
@@ -437,17 +438,17 @@ function rate(token, body, ip){
   if(stars <= LOW_STARS){
     // Management only; the message names the request, never the guest's text.
     const msg = `Low guest rating ${stars}★ · ${r.ref} · Room ${r.room} · ${groupOf(r)}`;
-    for(const role of MGMT_ROLES) NOTIFY.notifyRole(role, 'guest_low_rating', msg, { refType: 'guest_feedback', refId: id, severity: 'high' });
+    for(const role of PERMS.rolesWith('guest_feedback.view')) NOTIFY.notifyRole(role, 'guest_low_rating', msg, { refType: 'guest_feedback', refId: id, severity: 'high' });
   }
   return { ok: true, request: publicReq(r) };
 }
 
 /* ---------------------------------------------------------------- management feedback
    Every read of guest_qr_ratings goes through feedback()/ackRating(), which
-   refuse any user who is not Owner / Admin or Manager — the rule lives in the
-   data layer, not only in the screen or the route. */
-const MGMT_ROLES = ['Owner / Admin', 'Manager'];
-const isMgmt = (u) => !!u && MGMT_ROLES.includes(u.role) && (u.status === undefined || u.status === 'ACTIVE');
+   refuse any user whose role lacks guest_feedback.view (Owner / Admin and
+   Manager by default) — the rule lives in the data layer, not only in the
+   screen or the route. Low-rating alerts go to the same roles. */
+const isMgmt = (u) => PERMS.can(u, 'guest_feedback.view');
 function feedback(user, q = {}){
   if(!isMgmt(user)) return fail(403, 'Guest feedback is visible to Owner / Admin and Manager only.');
   const now = clock.now();
@@ -649,13 +650,16 @@ function session(token, ip){
 }
 
 /* ---------------------------------------------------------------- menu manager (Coffee Shop menu + Laundry price list)
-   One set of rules for both lists (guest_menu.shop): Owner / Admin edits,
-   adds, changes photos and publishes; Owner / Admin, Manager and the list's
-   own staff (Coffee Shop / Laundry) mark items available / unavailable. */
-const MENU_EDIT_ROLES = ['Owner / Admin'];
+   One set of rules for both lists (guest_menu.shop), now permissions
+   (permissions.js) per list: menu.<shop>.edit (add, edit, photos),
+   menu.<shop>.publish, menu.<shop>.availability. Defaults: Owner / Admin
+   everything; Manager and the list's own staff (Coffee Shop / Laundry)
+   availability only. */
 const SHOP_LABEL = { coffee: 'Coffee Shop menu', laundry: 'Laundry price list' };
-const canEditMenu = (u) => !!u && MENU_EDIT_ROLES.includes(u.role);
-const canToggleMenu = (u, shop = 'coffee') => !!u && SHOPS[shopOf(shop)].availRoles.includes(u.role);
+const canEditMenu = (u, shop = 'coffee') => PERMS.can(u, SHOPS[shopOf(shop)].perm + '.edit');
+const canPublishMenu = (u, shop = 'coffee') => PERMS.can(u, SHOPS[shopOf(shop)].perm + '.publish');
+const canToggleMenu = (u, shop = 'coffee') => PERMS.can(u, SHOPS[shopOf(shop)].perm + '.availability');
+const canOpenMenu = (u, shop = 'coffee') => canToggleMenu(u, shop) || canEditMenu(u, shop) || canPublishMenu(u, shop);
 const MENU_PHOTO_MAX = Math.round(1.5 * 1024 * 1024 * 4 / 3);   // ~1.5 MB file as a data URI (the screen shrinks photos first)
 const menuRowByKey = (key) => db.prepare('SELECT * FROM guest_menu WHERE key=?').get(key);
 function menuRow(r, withPhoto){
@@ -665,11 +669,11 @@ function menuRow(r, withPhoto){
 }
 function menuAdminList(user, shop = 'coffee'){
   shop = shopOf(shop); const cfg = SHOPS[shop];
-  if(!canToggleMenu(user, shop)) return fail(403, shop === 'coffee' ? 'Coffee Shop menu is for Owner / Admin, Manager and Coffee Shop staff.' : 'The Laundry price list is for Owner / Admin, Manager and Laundry staff.');
+  if(!canOpenMenu(user, shop)) return fail(403, shop === 'coffee' ? 'Coffee Shop menu is for Owner / Admin, Manager and Coffee Shop staff.' : 'The Laundry price list is for Owner / Admin, Manager and Laundry staff.');
   const pk = cfg.pub;
   return { shop, published: menuPublished(shop), publishedAt: Number(getSetting(pk + '_at')) || null, publishedBy: getSetting(pk + '_by'),
     demoPreview: demoMenuOn(), vatRate: VAT_RATE, categories: cfg.cats.map(m => ({ key: m[0], en: m[1], ar: m[2] })),
-    canEdit: canEditMenu(user), canToggle: true,
+    canEdit: canEditMenu(user, shop), canPublish: canPublishMenu(user, shop), canToggle: canToggleMenu(user, shop),
     items: db.prepare('SELECT * FROM guest_menu WHERE shop=? ORDER BY sort_order, key').all(shop).map(r => menuRow(r, true)) };
 }
 function validItem(b, partial, shop){
@@ -690,7 +694,7 @@ function validItem(b, partial, shop){
 function menuSave(user, key, body){
   const row = menuRowByKey(key);
   const shop = row ? shopOf(row.shop) : 'coffee';
-  if(!canEditMenu(user)) return fail(403, `Only Owner / Admin can edit the ${SHOP_LABEL[shop]}.`);
+  if(!canEditMenu(user, shop)) return fail(403, `Only Owner / Admin can edit the ${SHOP_LABEL[shop]}.`);
   if(!row) return fail(404, 'Menu item not found.');
   const v = validItem(body || {}, true, shop); if(v.error) return v;
   const f = v.fields; if(!Object.keys(f).length) return fail(400, 'Nothing to change.');
@@ -702,7 +706,7 @@ function menuSave(user, key, body){
 }
 function menuAdd(user, body){
   const shop = shopOf(body && body.shop);
-  if(!canEditMenu(user)) return fail(403, `Only Owner / Admin can edit the ${SHOP_LABEL[shop]}.`);
+  if(!canEditMenu(user, shop)) return fail(403, `Only Owner / Admin can edit the ${SHOP_LABEL[shop]}.`);
   const v = validItem(body || {}, false, shop); if(v.error) return v;
   const base = SHOPS[shop].prefix + (v.fields.title_en.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'item');
   let key = base, n = 2; while(menuRowByKey(key)) key = base + '_' + n++;
@@ -722,8 +726,9 @@ function menuAvailability(user, key, available){
   return { ok: true, available: !!available };
 }
 function menuPhoto(user, key, photo){
-  if(!canEditMenu(user)) return fail(403, 'Only Owner / Admin can change menu photos.');
-  if(!menuRowByKey(key)) return fail(404, 'Menu item not found.');
+  const prow = menuRowByKey(key);
+  if(!canEditMenu(user, prow ? prow.shop || 'coffee' : 'coffee')) return fail(403, 'Only Owner / Admin can change menu photos.');
+  if(!prow) return fail(404, 'Menu item not found.');
   if(photo === null){
     db.prepare('UPDATE guest_menu SET photo_mime=NULL, photo_data=NULL, photo_ver=photo_ver+1, updated_at=?, updated_by=? WHERE key=?').run(clock.now(), user.id, key);
     try{ AUDIT.logAudit(user.id, 'guest_menu.photo_remove', 'guest_menu', key, null); }catch(e){}
@@ -741,7 +746,7 @@ function menuPhoto(user, key, photo){
 // must have English + Arabic names and a price.
 function menuPublish(user, on, confirm, shop = 'coffee'){
   shop = shopOf(shop); const pk = SHOPS[shop].pub;
-  if(!canEditMenu(user)) return fail(403, `Only Owner / Admin can publish the ${SHOP_LABEL[shop]}.`);
+  if(!canPublishMenu(user, shop)) return fail(403, `Only Owner / Admin can publish the ${SHOP_LABEL[shop]}.`);
   if(on){
     if(confirm !== 'PUBLISH') return fail(400, `Type PUBLISH to confirm the ${shop === 'coffee' ? 'menu' : 'price list'} and prices are final.`);
     const rows = db.prepare('SELECT * FROM guest_menu WHERE active=1 AND shop=?').all(shop);
@@ -790,7 +795,7 @@ function adminRegenerate(actor, room){
 // unassigned tasks or tasks assigned to them; Accounts / others see none.
 function canSeeTaskPhoto(u, taskId){
   if(!u) return false;
-  if(u.role === 'Owner / Admin' || u.role === 'Manager' || u.department === 'Reception') return true;
+  if(PERMS.can(u, 'tasks.supervise') || PERMS.can(u, 'guest_qr.task_photos_all') || u.department === 'Reception') return true;
   if(!['Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry'].includes(u.department)) return false;
   const t = db.prepare('SELECT assigned_id, dept FROM tasks WHERE id=?').get(taskId);
   if(!t) return false;

@@ -17,7 +17,7 @@ const path = require('path');
 const http = require('http');
 
 const REPO_ROOT = path.join(__dirname, '..');
-const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js', 'task-timer.spec.js', 'dashboard-image.spec.js', 'leave.spec.js', 'multi-staff.spec.js', 'phase1-ops.spec.js', 'phase2-ops.spec.js', 'whatsapp.spec.js', 'roster.spec.js', 'leave2.spec.js', 'guestqr.spec.js', 'guestqr-v2.spec.js', 'guestqr-menu.spec.js', 'guest-host.spec.js', 'guestqr-hardening.spec.js', 'guestlaundry.spec.js'];
+const SPECS = ['category.spec.js', 'admin.spec.js', 'regression.spec.js', 'admin-config.spec.js', 'task-timer.spec.js', 'dashboard-image.spec.js', 'leave.spec.js', 'multi-staff.spec.js', 'phase1-ops.spec.js', 'phase2-ops.spec.js', 'whatsapp.spec.js', 'roster.spec.js', 'leave2.spec.js', 'guestqr.spec.js', 'guestqr-v2.spec.js', 'guestqr-menu.spec.js', 'guest-host.spec.js', 'guestqr-hardening.spec.js', 'guestlaundry.spec.js', 'permissions.spec.js'];
 // WhatsApp Guest Services (2026-10): only whatsapp.spec.js's server gets the
 // WhatsApp feature switched on — in MOCK mode (nothing is ever sent to Meta)
 // with test-only secrets. Every other spec runs with WhatsApp OFF, proving the
