@@ -8,6 +8,7 @@
 //
 // Additive only (CREATE TABLE IF NOT EXISTS).
 const { db } = require('./db');
+const PERMS = require('./permissions'); // announcements.org_wide (Owner / Admin by default)
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS announcements (
@@ -42,7 +43,7 @@ function listVisible(user){
   const now = Date.now();
   let sql = 'SELECT * FROM announcements WHERE (expires_at IS NULL OR expires_at > ?)';
   const args = [now];
-  if(user.role !== 'Owner / Admin'){
+  if(!PERMS.can(user, 'announcements.org_wide')){
     sql += ' AND (dept_scope IS NULL OR dept_scope = ?)';
     args.push(user.department);
   }
@@ -77,7 +78,7 @@ function unreadCount(user){
   const since = row ? row.last_read_at : 0;
   let sql = 'SELECT COUNT(*) c FROM announcements WHERE created_at > ? AND (expires_at IS NULL OR expires_at > ?)';
   const args = [since, Date.now()];
-  if(user.role !== 'Owner / Admin'){
+  if(!PERMS.can(user, 'announcements.org_wide')){
     sql += ' AND (dept_scope IS NULL OR dept_scope = ?)';
     args.push(user.department);
   }
