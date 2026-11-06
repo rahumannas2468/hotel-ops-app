@@ -334,7 +334,8 @@ function ymd(d){ return d.toISOString().slice(0,10); }
     await pageOwner.evaluate(() => App.opsGoHub());
     await pageOwner.waitForTimeout(300);
     await pageOwner.click('.admin-hub-card:has-text("Room QR Codes")');
-    await pageOwner.waitForTimeout(500);
+    // Wait for the rooms list to load (a fixed 500 ms was flaky on slow CI runners).
+    await pageOwner.waitForFunction(() => { const m = document.getElementById('mainArea'); return !!m && m.textContent.includes('Copy Link'); }, null, { timeout: 10000 }).catch(() => {});
     const roomQrUiText = await pageOwner.textContent('#mainArea');
     log('Room QR Codes screen renders scan links with Copy Link and Regenerate actions', roomQrUiText.includes('Copy Link') && roomQrUiText.includes('Regenerate'));
 
