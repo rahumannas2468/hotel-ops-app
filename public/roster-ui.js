@@ -68,7 +68,31 @@ td.rs-ed .rs-chip{outline:2.5px solid #002E6D;outline-offset:1px;box-shadow:0 0 
 .rs-cal .h{aspect-ratio:auto;color:#8a92a6;font-size:9px}
 .c-ok{background:#DDF2E7;color:#1E7F52}.c-tight{background:#FCEBD0;color:#8a5200}.c-short{background:#FBE0DE;color:#B8322B;font-weight:700}
 .c-warn{background:#fff;color:#8a5200;box-shadow:inset 0 0 0 1.5px #E3A64A}.c-none{background:#eef1f7;color:#5b6478}.c-unknown{background:transparent;color:#c3c9d6}
-.c-pend{text-decoration:underline dotted}`;
+.c-pend{text-decoration:underline dotted}
+.rs-legend{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0 8px}
+.rs-lg{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:4px 9px;font-size:11.5px;font-weight:600;line-height:1.2;max-width:100%}
+.rs-lg.rs-OFF,.rs-lg.rs-LEAVE{font-weight:600}
+.rs-chip.rs-cust{background:#F4F5F8;color:#3b4252;box-shadow:inset 0 0 0 1px #c9cfdb}
+table.rs-month .rs-mc{flex-direction:column;gap:1px;min-width:36px;height:30px;padding:0 2px;font:600 9.5px/1.05 system-ui,-apple-system,sans-serif;letter-spacing:-.01em}
+table.rs-month .rs-mc.rs-OFF,table.rs-month .rs-mc.rs-LEAVE{font-size:9.5px}
+table.rs-month th.rs-dh{cursor:pointer;padding:3px 1px;min-width:38px;border-radius:6px 6px 0 0;user-select:none}
+table.rs-month th.rs-dh .wd{display:block;font-size:9.5px;font-weight:600}
+table.rs-month th.rs-dh .dn{display:block;font-size:13px;font-weight:700;color:#14213d}
+table.rs-month th.we{background:#FBF1F2}
+table.rs-month th.we .wd,table.rs-month th.we .dn{color:#B4636E}
+table.rs-month td.we{background:#FDF8F9}
+table.rs-month th.today{background:#002E6D;text-decoration:none}
+table.rs-month th.today .wd,table.rs-month th.today .dn{color:#fff}
+table.rs-month td.today{background:#E6EEFB;box-shadow:inset 2px 0 0 #002E6D,inset -2px 0 0 #002E6D}
+table.rs-month th.sel{outline:2px solid #E3A64A;outline-offset:-2px}
+table.rs-month .nm{white-space:normal;min-width:96px;max-width:118px;vertical-align:middle;z-index:2}
+table.rs-month thead .nm{z-index:3}
+.rs-nmn{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rs-usual{font-size:9.5px;color:#6b7385;line-height:1.2;margin-top:1px}
+.rs-day{border-color:#9DB4DA;background:#F7FAFF}
+.rs-day .rs-grp{display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid #e6ebf3;font-size:13px}
+.rs-day .rs-grp .rs-lg{flex-shrink:0}
+.rs-day .rs-who{padding-top:3px;line-height:1.35;overflow-wrap:anywhere}`;
   const el = document.createElement('style'); el.textContent = css; document.head.appendChild(el);
 })();
 
@@ -93,6 +117,117 @@ function rChip(c, { times = false, pend = null } = {}){
   if(!times) return '<span class="' + cls + '"' + title + '>' + lab + '</span>';
   return '<span class="' + cls + '"' + title + '><span>' + lab + '</span><span style="font-weight:400">' + c.start + '→' + c.end + (c.overnight ? ' +1' : '') + '</span></span>';
 }
+/* ---------- Month view: readable shift names, 12-hour times and colours (display only) ---------- */
+const R_NAMES = { M: 'Morning', D: 'Day', E: 'Evening', N: 'Night' };
+const R_COLORS = { M: ['#DCE9FF', '#1B4C8F'], D: ['#DCF1E5', '#1D6744'], E: ['#E7E1FA', '#4A3A9C'], N: ['#26304D', '#E6EBFA'] };
+// Extra shades for shift types that are not one of the four built-in presets (one per type).
+const R_EXTRA = {
+  M: [['#CDEFF5', '#0E5A6B'], ['#E1E6F2', '#2D3B5C']],
+  D: [['#E9F3CF', '#4C5E12'], ['#D2F0EA', '#14614F'], ['#FFE1D6', '#8A3B12'], ['#EFE6D8', '#5E4520']],
+  E: [['#F6DDF0', '#7A2763'], ['#FDE0E6', '#8C2141'], ['#E4DDF0', '#4B3466']],
+  N: [['#3B2F5C', '#EDE7FF'], ['#1F4048', '#DDF3F7'], ['#4A2C3B', '#FBE6EF']],
+};
+function rMins(t){ return Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)); }
+function r12(t){ let h = Number(t.slice(0, 2)); const m = t.slice(3, 5); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12; return h + (m !== '00' ? ':' + m : '') + ap; }
+function rOrder(start){ return (rMins(start) - 240 + 1440) % 1440; } // the hotel day runs 04:00 → 03:59
+function rFamily(start, end){
+  const p = Object.keys(R_PRESETS).find(k => R_PRESETS[k][0] === start && R_PRESETS[k][1] === end); if(p) return p;
+  const h = Number(start.slice(0, 2));
+  if(h >= 4 && h < 12) return (rMins(end) > 15 * 60 || rMins(end) <= rMins(start)) ? 'D' : 'M';
+  return h >= 12 && h < 20 ? 'E' : 'N';
+}
+// Every known shift definition (built-in presets + the server's shift types), keyed "start-end".
+function rDefs(){
+  const src = RosterState.shiftTypes || null;
+  if(RosterState._defs && RosterState._defsSrc === src) return RosterState._defs;
+  const map = {};
+  const add = (start, end, dept) => {
+    const key = start + '-' + end;
+    if(!map[key]){
+      const fam = rFamily(start, end), over = rMins(end) <= rMins(start);
+      const short = R_NAMES[fam] + ' ' + r12(start) + '–' + r12(end);
+      map[key] = { key, start, end, fam, preset: !!Object.keys(R_PRESETS).find(k => R_PRESETS[k][0] === start && R_PRESETS[k][1] === end), name: R_NAMES[fam], short, label: short + (over ? ' (next day)' : ''), depts: {} };
+    }
+    if(dept) map[key].depts[dept] = true;
+  };
+  Object.keys(R_PRESETS).forEach(k => add(R_PRESETS[k][0], R_PRESETS[k][1], null));
+  (src || []).forEach(t => { if(t && t.start && t.end) add(t.start, t.end, t.dept); });
+  const dur = (x) => (rMins(x.end) - rMins(x.start) + 1440) % 1440;
+  const list = Object.values(map).sort((a, b) => rOrder(a.start) - rOrder(b.start) || dur(a) - dur(b));
+  const used = { M: 0, D: 0, E: 0, N: 0 };
+  list.forEach(x => {
+    const c = x.preset ? R_COLORS[x.fam] : R_EXTRA[x.fam][used[x.fam]++ % R_EXTRA[x.fam].length];
+    x.bg = c[0]; x.fg = c[1];
+  });
+  RosterState._defs = { map, list }; RosterState._defsSrc = src;
+  return RosterState._defs;
+}
+function rDefOf(c){ return c && c.kind === 'SHIFT' ? rDefs().map[c.start + '-' + c.end] || null : null; }
+function rShiftShort(c){ const df = rDefOf(c); return df ? df.short : r12(c.start) + '–' + r12(c.end); }
+function rLegendChip(df){ return '<span class="rs-lg" data-shift="' + escapeHtml(df.name) + '" style="background:' + df.bg + ';color:' + df.fg + '">' + escapeHtml(df.label) + '</span>'; }
+function rMonthCell(c, pend){
+  const k = rCode(c);
+  const pc = pend ? ' rs-pend' : '';
+  const ptip = pend ? 'Pending ' + pend.ref + ': → ' + (pend.kind === 'SHIFT' ? r12(pend.start) + '–' + r12(pend.end) : pend.kind) : '';
+  const tip = (t) => (t || ptip) ? ' title="' + escapeHtml([t, ptip].filter(Boolean).join(' · ')) + '"' : '';
+  if(!c) return '<span class="rs-chip rs-mc rs-none' + pc + '" data-code="none"' + tip('Outside the 3-month window') + '>·</span>';
+  if(c.kind === 'LEAVE') return '<span class="rs-chip rs-mc rs-LEAVE' + pc + '" data-code="LEAVE"' + tip(c.label || 'Leave') + '>Leave</span>';
+  if(c.kind === 'OFF') return '<span class="rs-chip rs-mc rs-OFF' + pc + '" data-code="OFF"' + tip('Day off') + '>OFF</span>';
+  const df = rDefOf(c);
+  return '<span class="rs-chip rs-mc rs-' + k + (df ? '' : ' rs-cust') + pc + '" data-code="' + k + '" data-shift="' + (df ? escapeHtml(df.name) : 'Other') + '"'
+    + (df ? ' style="background:' + df.bg + ';color:' + df.fg + '"' : '') + tip(df ? df.label : 'Other time ' + r12(c.start) + '–' + r12(c.end))
+    + '><span>' + r12(c.start) + '</span><span>' + r12(c.end) + '</span></span>';
+}
+// Legend: the shift types of the departments on screen (or the built-in presets), plus any other shift seen.
+function rMonthLegendHtml(days){
+  const d = RosterState.data; if(!d) return '';
+  const defs = rDefs(); const depts = {}; d.staff.forEach(s => { depts[s.department] = true; });
+  const show = {}; let custom = false, leave = false;
+  const st = RosterState.shiftTypes || [];
+  if(st.length) st.forEach(t => { if(depts[t.dept] && defs.map[t.start + '-' + t.end]) show[t.start + '-' + t.end] = true; });
+  else Object.keys(R_PRESETS).forEach(k => { show[R_PRESETS[k][0] + '-' + R_PRESETS[k][1]] = true; });
+  d.staff.forEach(s => days.forEach(day => {
+    const c = (d.cells[s.id] || {})[day]; if(!c) return;
+    if(c.kind === 'LEAVE') leave = true;
+    else if(c.kind === 'SHIFT'){ const df = rDefOf(c); if(df) show[df.key] = true; else custom = true; }
+  }));
+  let h = '<div class="rs-legend" id="rsLegend">';
+  defs.list.filter(x => show[x.key]).forEach(x => { h += rLegendChip(x); });
+  if(custom) h += '<span class="rs-lg rs-cust" data-shift="Other" style="background:#F4F5F8;color:#3b4252;box-shadow:inset 0 0 0 1px #c9cfdb">Other times (shown in the box)</span>';
+  h += '<span class="rs-lg rs-OFF" data-shift="OFF">OFF · day off</span>';
+  if(leave) h += '<span class="rs-lg rs-LEAVE" data-shift="Leave">Leave</span>';
+  return h + '</div>';
+}
+// Most common shift for one person in the visible days.
+function rUsualHtml(userId, days){
+  const d = RosterState.data; const cnt = {}; let best = null;
+  days.forEach(day => { const c = (d.cells[userId] || {})[day]; if(!c || c.kind !== 'SHIFT') return;
+    const k = c.start + '-' + c.end; cnt[k] = (cnt[k] || 0) + 1; if(!best || cnt[k] > cnt[best.k]) best = { k, c }; });
+  return '<div class="rs-usual">' + (best ? 'Usually ' + escapeHtml(rShiftShort(best.c)).replace(/ (\S+–\S+)$/, ' <span style="white-space:nowrap">$1</span>') : 'No shifts in this view') + '</div>';
+}
+// "Who works on <day>" card, grouped by shift in time order.
+function rDayPanelHtml(){
+  const day = RosterState.dayPanel, d = RosterState.data; if(!day || !d) return '';
+  const groups = {};
+  d.staff.forEach(s => {
+    const c = (d.cells[s.id] || {})[day];
+    let g;
+    if(!c) g = { key: 'zz-none', order: 3e4, label: 'Not scheduled', cls: 'rs-none', style: 'background:#f2f4f8;color:#6b7385' };
+    else if(c.kind === 'OFF') g = { key: 'zx-off', order: 1e4, label: 'OFF', cls: 'rs-OFF' };
+    else if(c.kind === 'LEAVE') g = { key: 'zy-leave', order: 2e4, label: 'Leave', cls: 'rs-LEAVE' };
+    else { const df = rDefOf(c); g = df ? { key: df.key, order: rOrder(df.start) + ((rMins(df.end) - rMins(df.start) + 1440) % 1440) / 1e4, label: df.label, df }
+      : { key: c.start + '-' + c.end, order: rOrder(c.start) + ((rMins(c.end) - rMins(c.start) + 1440) % 1440) / 1e4, label: 'Other ' + r12(c.start) + '–' + r12(c.end) + (rMins(c.end) <= rMins(c.start) ? ' (next day)' : ''), cls: 'rs-cust', style: 'background:#F4F5F8;color:#3b4252;box-shadow:inset 0 0 0 1px #c9cfdb' }; }
+    (groups[g.key] = groups[g.key] || Object.assign({ names: [] }, g)).names.push(s.name);
+  });
+  const list = Object.values(groups).sort((a, b) => a.order - b.order);
+  let h = '<div class="rs-card rs-day" id="rsDayPanel" data-day="' + day + '"><div class="rs-row" style="justify-content:space-between;flex-wrap:nowrap"><b style="font-size:14px">Who works on ' + rLabel(day) + (day === d.today ? ' · today' : '') + '</b><button class="rs-btn" aria-label="Close" onclick="App.rDayPanel(null)">✕</button></div>';
+  if(!list.length) h += '<div class="rs-note">Nobody in this department.</div>';
+  list.forEach(g => {
+    const chip = g.df ? rLegendChip(g.df) : '<span class="rs-lg ' + (g.cls || '') + '" data-shift="' + escapeHtml(g.label) + '"' + (g.style ? ' style="' + g.style + '"' : '') + '>' + escapeHtml(g.label) + '</span>';
+    h += '<div class="rs-grp" data-group="' + escapeHtml(g.df ? g.df.name : g.label) + '">' + chip + '<span class="rs-who">' + g.names.map(escapeHtml).join(', ') + '</span></div>';
+  });
+  return h + '</div>';
+}
 function rStatusPill(s){
   const m = { DRAFT: '', PENDING_ACCOUNTS: 'w', PENDING_OWNER: 'w', APPROVED: 'g', REJECTED: 'r', STALE: 'r', WITHDRAWN: '' };
   return '<span class="rs-pill ' + (m[s] || '') + '">' + escapeHtml(s.replace('_', ' ')) + '</span>';
@@ -113,6 +248,8 @@ async function rLoad(force){
   if(!RosterState.monthStart){ const t = st.today; RosterState.monthStart = t.slice(0, 8) + '01'; RosterState.weekStart = rAdd(t, -rDow(t)); }
   try{
     if((v === 'month' || v === 'week') && st.perms.propose && !RosterState.shiftTypes) RosterState.shiftTypes = (await api('GET', '/api/roster/shift-types')).shiftTypes;
+    // Month view names its colours from the shift types; anyone may read them. Falls back to the built-in presets.
+    if(v === 'month' && !RosterState.shiftTypes){ try{ RosterState.shiftTypes = (await api('GET', '/api/roster/shift-types')).shiftTypes; }catch(e){ RosterState.shiftTypes = null; } }
     if(v === 'month' || v === 'week'){
       let from, to;
       if(v === 'month'){ from = RosterState.monthStart < st.today ? st.today : RosterState.monthStart; const d = new Date(from + 'T00:00:00Z'); to = rIso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0))); }
@@ -198,21 +335,25 @@ function rDeptChips(){
   ['ALL'].concat(RosterState.status.depts).forEach(d => { h += '<button class="filter-chip' + (RosterState.dept === d ? ' active' : '') + '" onclick="App.rDept(\'' + escapeHtml(d) + '\')">' + (d === 'ALL' ? 'All' : escapeHtml(d)) + '</button>'; });
   return h + '</div>';
 }
-function rGrid(days, { times = false } = {}){
+function rGrid(days, { times = false, month = false } = {}){
   const d = RosterState.data; if(!d) return '<div class="rs-note">Loading…</div>';
   const pend = d.pending || {};
-  let h = '<div class="rs-scroll"><table class="rs-grid' + (times ? ' rs-week' : '') + '"><thead><tr><th class="nm"></th>';
-  days.forEach(s => { const w = rDow(s); h += '<th class="' + (w === 5 || w === 6 ? 'we' : '') + (s === d.today ? ' today' : '') + '">' + R_DAYS[w].slice(0, times ? 3 : 1) + '<br>' + Number(s.slice(8)) + '</th>'; });
+  const chip = (c, pp) => month ? rMonthCell(c, pp) : rChip(c, { times, pend: pp });
+  let h = '<div class="rs-scroll"><table class="rs-grid' + (times ? ' rs-week' : '') + (month ? ' rs-month' : '') + '"><thead><tr><th class="nm"></th>';
+  days.forEach(s => { const w = rDow(s); const cls = (w === 5 || w === 6 ? 'we' : '') + (s === d.today ? ' today' : '');
+    if(month) h += '<th class="rs-dh ' + cls + (RosterState.dayPanel === s ? ' sel' : '') + '" data-day="' + s + '" title="Who works on ' + rLabel(s) + '" onclick="App.rDayPanel(\'' + s + '\')"><span class="wd">' + R_DAYS[w] + '</span><span class="dn">' + Number(s.slice(8)) + '</span></th>';
+    else h += '<th class="' + cls + '">' + R_DAYS[w].slice(0, times ? 3 : 1) + '<br>' + Number(s.slice(8)) + '</th>'; });
   h += '</tr></thead><tbody>';
   let dep = null;
   d.staff.forEach(s => {
     if(s.department !== dep){ dep = s.department; h += '<tr class="dep"><td colspan="' + (days.length + 1) + '">' + escapeHtml(dep) + '</td></tr>'; }
-    h += '<tr><td class="nm">' + escapeHtml(s.name) + '</td>';
+    h += month ? '<tr><td class="nm"><div class="rs-nmn">' + escapeHtml(s.name) + '</div>' + rUsualHtml(s.id, days) + '</td>' : '<tr><td class="nm">' + escapeHtml(s.name) + '</td>';
     days.forEach(day => {
       const c = (d.cells[s.id] || {})[day]; const pp = (pend[s.id] || {})[day];
       const ed = RosterState.edits[s.id + '|' + day];
-      if(rCanEdit(day)) h += '<td class="rs-tap' + (ed ? ' rs-ed' : '') + '" onclick="App.rEditCell(\'' + escapeHtml(s.id) + '\',\'' + day + '\')">' + rChip(ed || c, { times, pend: ed ? null : pp }) + '</td>';
-      else h += '<td>' + rChip(c, { times, pend: pp }) + '</td>';
+      const w = rDow(day); const mc = month ? ((w === 5 || w === 6) ? ' we' : '') + (day === d.today ? ' today' : '') : '';
+      if(rCanEdit(day)) h += '<td class="rs-tap' + (ed ? ' rs-ed' : '') + mc + '" onclick="App.rEditCell(\'' + escapeHtml(s.id) + '\',\'' + day + '\')">' + chip(ed || c, ed ? null : pp) + '</td>';
+      else h += '<td' + (mc ? ' class="' + mc.trim() + '"' : '') + '>' + chip(c, pp) + '</td>';
     });
     h += '</tr>';
   });
@@ -283,8 +424,9 @@ function rMonthHtml(){
   const days = []; for(let i = 0; i < n; i++){ const x = rAdd(ms, i); if(x >= today) days.push(x); }
   let h = '<div class="rs-row" style="justify-content:space-between;margin:6px 0"><button class="rs-btn" ' + (ms <= today ? 'disabled' : '') + ' onclick="App.rMonth(-1)">‹</button><b>' + R_MON[d.getUTCMonth()] + ' ' + d.getUTCFullYear() + (ms < today ? ' · from today' : '') + '</b><button class="rs-btn" ' + (rAdd(ms, n) > RosterState.status.horizonEnd ? 'disabled' : '') + ' onclick="App.rMonth(1)">›</button></div>';
   if(!days.length) return h + '<div class="rs-note">This month is in the past.</div>';
-  h += rDeptChips() + rEditBarHtml() + rGrid(days);
-  h += '<div class="rs-note">M 07–15 · E 15–23 · N☾ 23–07 (+1) · D 07–16 · OFF weekly off · "·" outside the 3-month window' + (RosterState.status.perms.privileged ? ' · dashed = change pending (current value shown)' : '') + '</div>';
+  if(RosterState.dayPanel && !days.includes(RosterState.dayPanel)) RosterState.dayPanel = null;
+  h += rDeptChips() + rMonthLegendHtml(days) + rEditBarHtml() + rDayPanelHtml() + rGrid(days, { month: true });
+  h += '<div class="rs-note">Tap a date to see who works that day. "·" = outside the 3-month window' + (RosterState.status.perms.privileged ? ' · dashed outline = change waiting for approval (current shift shown)' : '') + '</div>';
   return h;
 }
 function rWeekHtml(){
@@ -438,6 +580,10 @@ Object.assign(App, {
   rOpenApprovals(){ RosterState.filter = 'MINE'; App.rView('proposals'); },
   rView(v){ RosterState.view = v; if(v === 'proposals') RosterState.changes = null; if(v === 'me') RosterState.me = null; if(v === 'dashboard') RosterState.cov = null; if(v === 'staffing') RosterState.rules = null; renderRosterScreen(true); },
   rDept(d){ RosterState.dept = d; renderRosterScreen(true); },
+  rDayPanel(day){
+    RosterState.dayPanel = (day && RosterState.dayPanel !== day) ? day : null; renderRosterScreen(true);
+    const el = document.getElementById('rsDayPanel'); if(el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  },
   rMonth(n){ const d = new Date(RosterState.monthStart + 'T00:00:00Z'); RosterState.monthStart = rIso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1))); renderRosterScreen(true); },
   rWeek(n){ RosterState.weekStart = rAdd(RosterState.weekStart, 7 * n); renderRosterScreen(true); },
   rFilter(f){ RosterState.filter = f; renderRosterScreen(true); },
