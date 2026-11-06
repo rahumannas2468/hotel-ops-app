@@ -41,7 +41,7 @@ function ruleObj(r){
 function create({ taskType, minutesOverdue, escalateToRole }){
   const minutes = Number(minutesOverdue);
   if(!Number.isFinite(minutes) || minutes <= 0) return { error:'Minutes overdue must be a positive number.' };
-  if(!SHARED.ROLES.includes(escalateToRole)) return { error:'Invalid role.' };
+  if(!SHARED.isValidRole(escalateToRole)) return { error:'Invalid role.' };
   const now = Date.now();
   const info = db.prepare(`INSERT INTO escalation_rules (task_type,minutes_overdue,escalate_to_role,active,created_at)
     VALUES (?,?,?,1,?)`).run(taskType ? String(taskType) : null, minutes, escalateToRole, now);
