@@ -13,7 +13,8 @@ const GM_SHOPS = {
     note: 'Prices are per piece. Laundry orders are confirmed by phone and the pieces are counted at pickup — no payment is taken in the app.', demo: '🧪 <b>Demo price list — not published.</b> Guests see only "Laundry pickup only" until the Owner sets the real prices and publishes.', live: 'guests see this price list' },
 };
 const gmCfg = () => GM_SHOPS[GmState.shop] || GM_SHOPS.coffee;
-function gmCanOpen(shop){ const cfg = GM_SHOPS[shop || 'coffee']; return !!(State.me && ['Owner / Admin', 'Manager', cfg.staff].includes(State.me.role)); }
+// Permission matrix (permissions.js): menu.<shop>.availability / .edit / .publish — the server enforces the same keys.
+function gmCanOpen(shop){ const p = 'menu.' + (shop === 'laundry' ? 'laundry' : 'coffee'); return can(p + '.availability') || can(p + '.edit') || can(p + '.publish'); }
 function gmThumb(i){
   const src = i.photo || (i.builtInPhoto ? '/guest/menu/' + i.key + '.jpg' : null);
   return src ? '<img src="' + escapeHtml(src) + '" alt="">' : '<span class="gm-ph">' + gmCfg().icon + '</span>';
@@ -32,10 +33,12 @@ function renderGmScreen(){
     ? '<div class="gm-status live" id="gmStatus">✅ <b>Published</b> — ' + cfg.live + (d.publishedAt ? ' · since ' + new Date(d.publishedAt).toLocaleDateString('en-GB') : '') + '</div>'
     : '<div class="gm-status" id="gmStatus">' + cfg.demo + '</div>';
   h += '<div class="gm-note">Prices include ' + Math.round(d.vatRate * 100) + '% VAT. ' + cfg.note + '</div>';
-  if(d.canEdit){
+  const canPub = d.canPublish === undefined ? d.canEdit : d.canPublish;
+  if(d.canEdit || canPub){
     h += '<div class="gm-bar">';
-    h += '<button class="btn btn-primary gm-btn" id="gmAddBtn" onclick="App.gmAdd()">+ Add item</button>';
-    if(!d.published) h += '<div class="gm-pub"><input id="gmConfirm" placeholder="Type PUBLISH" value="' + escapeHtml(s.confirm) + '" oninput="GmState.confirm=this.value"><button class="btn gm-btn gm-dark" id="gmPublishBtn" onclick="App.gmPublish(true)">Publish ' + cfg.list + '</button></div>';
+    if(d.canEdit) h += '<button class="btn btn-primary gm-btn" id="gmAddBtn" onclick="App.gmAdd()">+ Add item</button>';
+    if(!canPub){ /* edit only: no publish controls */ }
+    else if(!d.published) h += '<div class="gm-pub"><input id="gmConfirm" placeholder="Type PUBLISH" value="' + escapeHtml(s.confirm) + '" oninput="GmState.confirm=this.value"><button class="btn gm-btn gm-dark" id="gmPublishBtn" onclick="App.gmPublish(true)">Publish ' + cfg.list + '</button></div>';
     else h += '<button class="btn gm-btn gm-ghost" id="gmUnpublishBtn" onclick="App.gmPublish(false)">Back to demo (unpublish)</button>';
     h += '</div>';
   }
@@ -55,7 +58,7 @@ function gmRow(i, d){
     + '<div class="gm-th">' + gmThumb(i) + '</div>'
     + '<div class="gm-tx"><b>' + escapeHtml(i.en) + '</b><span dir="rtl">' + escapeHtml(i.ar) + '</span><small>' + escapeHtml(cat ? cat.en : i.cat) + ' · ' + gmMoney(i.price) + ' SAR'
     + (i.active ? '' : ' · <em>hidden from guests</em>') + (i.demo ? ' · demo' : '') + '</small></div>'
-    + '<div class="gm-ac"><label class="gm-sw" title="Available"><input type="checkbox" id="gmAv-' + i.key + '" ' + (i.available ? 'checked' : '') + ' onchange="App.gmAvail(\'' + i.key + '\',this.checked)"><span></span><em>' + (i.available ? 'Available' : (GmState.shop === 'laundry' ? 'Unavailable' : 'Sold out')) + '</em></label>'
+    + '<div class="gm-ac"><label class="gm-sw" title="Available"><input type="checkbox" id="gmAv-' + i.key + '" ' + (i.available ? 'checked' : '') + (d.canToggle === false ? ' disabled' : '') + ' onchange="App.gmAvail(\'' + i.key + '\',this.checked)"><span></span><em>' + (i.available ? 'Available' : (GmState.shop === 'laundry' ? 'Unavailable' : 'Sold out')) + '</em></label>'
     + (d.canEdit ? '<button class="gm-edit" id="gmEdit-' + i.key + '" onclick="App.gmSet(\'edit\',\'' + i.key + '\')">Edit</button>' : '') + '</div></div>';
 }
 function gmForm(i, d, isNew){
