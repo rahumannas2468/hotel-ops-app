@@ -36,6 +36,7 @@ let DAY_NAMES = [], DAY_NAMES_FULL = [], ROLES = [], SLA_MIN = { Urgent:15, Norm
 let DASHBOARD_CARDS = [];
 let LEAVE_TYPES = [], LEAVE_REQUESTER_ROLES = [];
 let MULTI_STAFF_DEPTS = [];
+let ROLE_DEPARTMENTS = {}; // role -> department, incl. Admin-created custom roles (permissions.js)
 
 async function loadConstants(){
   const c = await api('GET', '/api/constants');
@@ -45,6 +46,7 @@ async function loadConstants(){
   DASHBOARD_CARDS = c.dashboardCards || [];
   LEAVE_TYPES = c.leaveTypes || []; LEAVE_REQUESTER_ROLES = c.leaveRequesterRoles || [];
   MULTI_STAFF_DEPTS = c.multiStaffDepts || [];
+  ROLE_DEPARTMENTS = c.roleDepartments || {};
 }
 
 /* =========================================================
@@ -64,20 +66,26 @@ const State = {
 };
 
 function isAdmin(){ return !!(State.me && State.me.role === 'Owner / Admin'); }
+// Role x Permission matrix (permissions.js): the server sends the keys this
+// user's role has with /api/me and /api/login (State.me.permissions); every
+// UI gate below mirrors the server's own can(user, key) check with it. The
+// server stays authoritative — hiding something here is never the only guard.
+function can(key){ return !!(State.me && Array.isArray(State.me.permissions) && State.me.permissions.includes(key)); }
+function canSuperviseTasks(){ return can('tasks.supervise'); }
 function isReception(){ return !!(State.me && State.me.dept === 'Reception'); }
 function isOpsStaff(){ return !!(State.me && (State.me.dept === 'Housekeeping' || State.me.dept === 'Maintenance' || State.me.dept === 'Coffee Shop' || State.me.dept === 'Laundry')); }
 function isHousekeeping(){ return !!(State.me && State.me.dept === 'Housekeeping'); }
-// Housekeeping gets exactly one Admin capability — Task Type Management —
-// and nothing else in the Admin hub (see renderAdminScreen()). Owner/Admin
-// keeps every existing admin permission unchanged.
-function canManageTaskTypes(){ return isAdmin() || isHousekeeping(); }
-function canCreateTasks(){ return !!State.me; } // all active staff — disabled accounts are rejected by backend auth before State.me is ever set
+// A role with task_types.manage (Housekeeping by default) gets exactly one
+// Admin-tab capability — Task Type Management — and nothing else in the
+// Admin hub (see renderAdminScreen()). Owner/Admin keeps everything.
+function canManageTaskTypes(){ return isAdmin() || can('task_types.manage'); }
+function canCreateTasks(){ return can('tasks.create'); } // ON for every role by default
 
 // ---- Leave Management (2026-09) ----
 // Who can submit a Leave Request — the 5 operational roles the feature
 // spec lists (server.js independently enforces the same list; this is
 // purely for what the UI shows).
-function isLeaveRequester(){ return !!(State.me && LEAVE_REQUESTER_ROLES.includes(State.me.role)); }
+function isLeaveRequester(){ return can('leave.request'); }
 // Who can act on at least one of the 3 approval stages.
 function isLeaveApprover(){ return !!(State.me && (State.me.role==='Accounts' || State.me.role==='Manager' || State.me.role==='Owner / Admin')); }
 // Which single stage THIS user's role approves, or null.
@@ -642,14 +650,14 @@ function renderAssigneeRows(t){
     if(a.status==='COMPLETED' && a.completionNote){
       html += '<div class="note-box" style="margin-top:6px;"><div class="k">'+displayName(a.userId)+'\'s note</div>'+escapeHtml(a.completionNote)+'</div>';
     }
-    if((mine || isAdmin()) && t.status!=='COMPLETED'){
+    if((mine || canSuperviseTasks()) && t.status!=='COMPLETED'){
       if(a.status==='ASSIGNED'){
         html += '<button class="btn btn-accept btn-sm" style="margin-top:8px;" onclick="App.acceptAssignee('+t.id+',\''+a.userId+'\')">ACCEPT</button>';
       } else if(a.status==='ACCEPTED'){
         html += '<button class="btn btn-complete btn-sm" style="margin-top:8px;" onclick="App.openAssigneeCompleteForm('+t.id+',\''+a.userId+'\')">COMPLETE MY PART</button>';
       }
     }
-    if(isAdmin() && a.status!=='COMPLETED' && t.assignees.length>1){
+    if(canSuperviseTasks() && a.status!=='COMPLETED' && t.assignees.length>1){
       html += '<button class="btn-outline btn btn-sm" style="margin-top:8px;" onclick="App.removeAssignee('+t.id+',\''+a.userId+'\')">Remove from task</button>';
     }
     html += '</div>';
@@ -701,7 +709,7 @@ function renderTaskDetailBody(id){
   if(isMulti){
     html += '<div class="field-label">Assigned Staff ('+t.assignees.length+')</div>';
     html += renderAssigneeRows(t);
-    if(isAdmin() && t.status!=='COMPLETED'){
+    if(canSuperviseTasks() && t.status!=='COMPLETED'){
       const addable = State.staff.filter(e=>e.dept===t.dept && e.status==='ACTIVE' && !myAssigneeRow(t,e.id));
       if(addable.length){
         html += '<div class="field-label">Add Staff</div>';
@@ -754,10 +762,10 @@ function renderTaskDetailBody(id){
   // Multi-staff tasks are never NEW (the team's timer already started at
   // staffing time) and are completed/accepted per-employee via the buttons
   // inside renderAssigneeRows() above, not here.
-  const canAct = isAdmin() || (State.me && State.me.dept === t.dept);
+  const canAct = canSuperviseTasks() || (State.me && State.me.dept === t.dept);
   if(!isMulti && canAct && t.status==='NEW'){
     html += '<button class="btn btn-accept" onclick="App.acceptTask('+t.id+')">'+labels.accept+'</button>';
-  } else if(!isMulti && canAct && (t.status==='IN_PROGRESS' || t.status==='ACCEPTED') && (t.assignedId===State.me.id || isAdmin())){
+  } else if(!isMulti && canAct && (t.status==='IN_PROGRESS' || t.status==='ACCEPTED') && (t.assignedId===State.me.id || canSuperviseTasks())){
     if(t.type==='Checkout Check'){
       html += '<button class="btn btn-complete" onclick="App.openChecklist('+t.id+')">RUN CHECKOUT CHECKLIST</button>';
     } else {
@@ -947,7 +955,7 @@ function renderTasksScreen(){
   });
   html += '</div>';
 
-  if(isAdmin() || isReception()){
+  if(canSuperviseTasks() || isReception()){
     html += '<div class="filter-scroll">';
     html += '<button class="filter-chip'+(State.taskDeptFilter==='ALL'?' active':'')+'" onclick="App.setTaskDeptFilter(\'ALL\')">All Depts</button>';
     DEPARTMENTS.forEach(d=>{
@@ -1008,7 +1016,7 @@ function renderShiftsScreen(){
     list.forEach(e=>{
       const todayShift = e.schedule[now.getDay()];
       const canEditThis = isAdmin();
-      const canToggleOnCall = isAdmin() || (State.me && State.me.id===e.id);
+      const canToggleOnCall = can('staff.oncall_manage') || (State.me && State.me.id===e.id);
       html += '<div class="duty-row">'
         +'<div><div class="name">'+escapeHtml(e.name)+'</div><div class="time">'+shiftLabel(todayShift)+(todayShift?' &middot; '+shiftDurationHours(todayShift.start,todayShift.end)+'h':'')+'</div></div>'
         +'<div class="duty-row-right">'+availabilityBadge(employeeAvailability(e))
@@ -1077,7 +1085,7 @@ function reportPeriodParamsFor(state){
 }
 
 function renderReportsScreen(){
-  if(!isAdmin()){
+  if(!can('reports.view')){
     document.getElementById('mainArea').innerHTML = '<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Reports access is limited to Owner/Admin.</div>';
     return;
   }
@@ -1327,6 +1335,7 @@ function renderUMBody(){
 }
 
 function roleToDept(role){
+  if(ROLE_DEPARTMENTS[role]) return ROLE_DEPARTMENTS[role]; // incl. custom roles (server decides anyway)
   if(role==='Owner / Admin') return 'Management';
   return role; // Reception/Housekeeping/Maintenance/Accounts map 1:1
 }
@@ -1450,6 +1459,7 @@ function renderAdminScreen(){
   if(AdminState.section==='floors') return renderAdminFloorsSection();
   if(AdminState.section==='dashboardImage') return renderAdminDashboardImageSection();
   if(AdminState.section==='scheduleLeave' && typeof renderAdminScheduleLeaveSection==='function') return renderAdminScheduleLeaveSection();
+  if(AdminState.section==='permissions' && typeof renderPermissionsScreen==='function') return renderPermissionsScreen();
 
   // ---- Hub ----
   if(AdminState.users===null && !AdminState.loading){ App.loadAdminUsers(); }
@@ -1465,6 +1475,7 @@ function renderAdminScreen(){
   html += adminHubCardHtml('🏢','Floor & Room Management','Add, edit, enable/disable floors & rooms','App.adminGoSection(\'floors\')');
   html += adminHubCardHtml('🖼️','Dashboard Image','Change the Home screen hotel photo','App.adminGoSection(\'dashboardImage\')');
   if(typeof renderAdminScheduleLeaveSection==='function') html += adminHubCardHtml('📅','Schedule & Leave','Switch the 3-month Schedule and Leave system on or off','App.adminGoSection(\'scheduleLeave\')');
+  if(typeof renderPermissionsScreen==='function') html += adminHubCardHtml('🛡️','Permissions','What each role can see and do · add custom roles','App.adminGoSection(\'permissions\')');
   html += '</div>';
 
   document.getElementById('mainArea').innerHTML = html;
@@ -1925,7 +1936,7 @@ function renderMain(){
   const heroEl = document.getElementById('homeHero');
   if(heroEl) heroEl.style.display = (State.activeTab==='home') ? '' : 'none';
   document.getElementById('fabNewTask').style.display = canCreateTasks() ? 'flex' : 'none';
-  document.getElementById('navReports').style.display = isAdmin() ? 'flex' : 'none';
+  document.getElementById('navReports').style.display = can('reports.view') ? 'flex' : 'none';
   // Housekeeping also gets the ADMIN tab — but only to reach Task Type
   // Management (see canManageTaskTypes() / renderAdminScreen()). Reports
   // stays Owner/Admin only.
@@ -2064,7 +2075,10 @@ let tasksSeeded = false;
 async function refreshData(){
   if(!AUTH_TOKEN) return;
   try{
-    const [tasksRes, staffRes] = await Promise.all([api('GET','/api/tasks'), api('GET','/api/staff')]);
+    const [tasksRes, staffRes, meRes] = await Promise.all([api('GET','/api/tasks'), api('GET','/api/staff'), api('GET','/api/me').catch(()=>null)]);
+    // Permission matrix: pick up role-permission changes an Admin made since
+    // login on the next poll (the server re-checks every request anyway).
+    if(meRes && meRes.user && State.me && meRes.user.id === State.me.id) State.me.permissions = meRes.user.permissions;
     const fetchedTasks = tasksRes.tasks;
     if(!tasksSeeded){
       fetchedTasks.forEach(t => seenTaskIds.add(t.id));
@@ -2102,7 +2116,9 @@ async function refreshData(){
   // Same class of bug, same fix, for the Leave Request / Reject-reason
   // forms added 2026-09 — see the comment above.
   const typingInLeaveForm = activeId === 'leaveReasonInput' || activeId === 'leaveNotesInput' || activeId === 'leaveRejectReasonInput' || activeId === 'leaveTypeNameInput';
-  if(!document.getElementById('appShell').classList.contains('hidden') && !typingInTaskTypeForm && !typingInLeaveForm) renderMain();
+  // Admin > Permissions: search box / new-role name (permissions-ui.js).
+  const typingInPermForm = activeId === 'permSearch' || activeId === 'permRoleName';
+  if(!document.getElementById('appShell').classList.contains('hidden') && !typingInTaskTypeForm && !typingInLeaveForm && !typingInPermForm) renderMain();
   // Emergency Alert (Phase 2 #17): piggybacks on the same 8s poll so a
   // newly raised alert reaches every screen, not just the Ops tab.
   App.emergencyPoll();
@@ -3424,20 +3440,21 @@ const EmergencyState = { activeAlerts: [], seenAlertIds: new Set(), seeded:false
 // ---- Client-side role gates (mirrors of the server.js checks in each
 // new route — see e.g. canPublishAnnouncements()/canViewDocuments() etc.
 // in server.js for the authoritative version). ----
-function opsCanPublishAnnouncements(){ return !!(State.me && (isAdmin() || State.me.role==='Manager')); }
-function opsCanViewAllAttendance(){ return !!(State.me && (isAdmin() || State.me.role==='Manager')); }
-function opsCanViewDocuments(){ return !!(State.me && (isAdmin() || State.me.role==='Accounts' || State.me.role==='Manager')); }
-function opsCanViewComplaints(){ return !!(State.me && (isAdmin() || State.me.role==='Manager' || isReception())); }
-function opsCanViewAuditLog(){ return !!(State.me && (isAdmin() || State.me.role==='Manager')); }
+function opsCanPublishAnnouncements(){ return can('announcements.publish') || can('announcements.org_wide'); }
+function opsCanViewAllAttendance(){ return can('attendance.view_all'); }
+function opsCanViewDocuments(){ return can('documents.view') || can('documents.manage'); }
+function opsCanManageDocuments(){ return can('documents.manage'); }
+function opsCanViewComplaints(){ return can('complaints.view'); }
+function opsCanViewAuditLog(){ return can('audit_log.view'); }
 
 /* ---- Phase 2 role gates (mirrors of server.js's own checks) ---- */
-function opsCanViewRoomStatus(){ return !!(State.me && (isAdmin() || State.me.role==='Manager' || State.me.role==='Housekeeping' || State.me.role==='Reception')); }
-function opsCanEditRoomStatus(){ return !!(State.me && (isAdmin() || State.me.role==='Housekeeping')); }
-function opsCanLogLostFound(){ return !!(State.me && (isAdmin() || State.me.role==='Housekeeping' || State.me.role==='Reception')); }
-function opsCanClaimLostFound(){ return !!(State.me && (isAdmin() || State.me.role==='Reception')); }
-function opsCanViewTransport(){ return !!(State.me && (isAdmin() || State.me.role==='Manager' || State.me.role==='Reception')); }
-function opsCanEditTransport(){ return !!(State.me && (isAdmin() || State.me.role==='Reception')); }
-function opsCanResolveEmergency(){ return !!(State.me && (isAdmin() || State.me.role==='Manager' || State.me.role==='Reception')); }
+function opsCanViewRoomStatus(){ return can('room_status.view') || can('room_status.edit'); }
+function opsCanEditRoomStatus(){ return can('room_status.edit'); }
+function opsCanLogLostFound(){ return can('lost_found.log'); }
+function opsCanClaimLostFound(){ return can('lost_found.claim'); }
+function opsCanViewTransport(){ return can('transport.view') || can('transport.edit'); }
+function opsCanEditTransport(){ return can('transport.edit'); }
+function opsCanResolveEmergency(){ return can('emergency.resolve'); }
 
 function opsBackBtn(){ return '<div class="admin-back-row" onclick="App.opsGoHub()">‹ Ops</div>'; }
 
@@ -3511,7 +3528,7 @@ function renderOpsHub(){
   if(opsCanViewRoomStatus()){
     html += adminHubCardHtml('🛏️','Room Status','Live housekeeping grid: Dirty / Clean / Inspected','App.opsOpenRoomStatus()');
   }
-  if(isAdmin() || State.me.role==='Manager'){
+  if(can('checklist.templates_view')){
     html += adminHubCardHtml('☑️','Checklist Templates','Configure the checkout inspection checklist','App.opsOpenChecklistTemplates()');
   }
   if(opsCanLogLostFound()){
@@ -3521,13 +3538,13 @@ function renderOpsHub(){
   if(opsCanViewTransport()){
     html += adminHubCardHtml('🚐','Airport Transport','Pickup / drop bookings timeline','App.opsOpenTransport()');
   }
-  if(isAdmin() || State.me.role==='Manager' || isReception()){
+  if(can('guest_requests.report')){
     html += adminHubCardHtml('🏷️','Guest Request Categories','Tag &amp; report on Reception guest requests','App.opsOpenGuestRequestCategories()');
   }
   if(isAdmin()){
     html += adminHubCardHtml('🔁','Recurring Tasks','Auto-generate tasks on a daily/weekly schedule','App.opsOpenRecurringTasks()');
   }
-  if(isAdmin() || State.me.role==='Manager'){
+  if(isAdmin() || can('escalation.log')){
     html += adminHubCardHtml('⏱️','SLA Escalation Rules','Auto-notify a role when a task runs overdue','App.opsOpenEscalationRules()');
   }
   // WhatsApp Guest Services (2026-10) — see whatsapp-ui.js
@@ -3596,7 +3613,7 @@ function renderOpsAnnouncements(){
       + (an.deptScope ? ' <span class="role-tag">'+escapeHtml(an.deptScope).toUpperCase()+'</span>' : ' <span class="role-tag">ALL</span>')+'</div>'
     +'<div class="um-meta" style="white-space:pre-wrap;">'+escapeHtml(an.body)+'</div>'
     +'<div class="um-meta">'+displayName(an.createdBy)+' &middot; '+new Date(an.createdAt).toLocaleString()+'</div>'
-    + ((isAdmin() || an.createdBy===State.me.id) ? '<div class="um-actions"><button class="um-actionbtn danger" onclick="App.opsDeleteAnnouncement('+an.id+')">Delete</button></div>' : '')
+    + ((can('announcements.org_wide') || (an.createdBy===State.me.id && can('announcements.publish'))) ? '<div class="um-actions"><button class="um-actionbtn danger" onclick="App.opsDeleteAnnouncement('+an.id+')">Delete</button></div>' : '')
     +'</div>'
   )).join('');
   document.getElementById('mainArea').innerHTML = html;
@@ -3615,7 +3632,7 @@ function renderOpsAnnounceCompose(){
   html += '<div class="field-label">Message</div>';
   html += '<textarea id="opsAnnounceBodyInput" oninput="App.opsSetAnnounceForm(\'body\',this.value)" placeholder="Details staff need to know">'+escapeHtml(f.body)+'</textarea>';
   html += '<label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;color:var(--text-dim);"><input type="checkbox" '+(f.pinned?'checked':'')+' onchange="App.opsSetAnnounceForm(\'pinned\',this.checked)"> Pin to top</label>';
-  if(State.me.role==='Manager') html += '<div class="empty-state" style="text-align:left;padding:10px 0;font-size:12px;">As a Manager, this will only be shown to '+escapeHtml(State.me.dept)+'.</div>';
+  if(!can('announcements.org_wide')) html += '<div class="empty-state" style="text-align:left;padding:10px 0;font-size:12px;">As a '+escapeHtml(State.me.role)+', this will only be shown to '+escapeHtml(State.me.dept)+'.</div>';
   const ready = f.title.trim() && f.body.trim();
   html += '<button class="btn btn-primary" id="opsAnnouncePublishBtn" '+(ready && !f.submitting?'':'disabled')+' onclick="App.opsSubmitAnnouncement()">'+(f.submitting?'PUBLISHING…':'PUBLISH')+'</button>';
   document.getElementById('mainArea').innerHTML = html;
@@ -3709,12 +3726,12 @@ function opsDocCardHtml(d){
   return '<div class="um-card'+(urgent?' flagged':'')+'"><div class="um-name">'+escapeHtml(d.docName)+' <span class="role-tag">'+escapeHtml(d.subjectType).toUpperCase()+'</span></div>'
     +'<div class="um-meta">Expires '+d.expiryDate+' &middot; '+(days<0?('expired '+Math.abs(days)+'d ago'):days===0?'expires today':('in '+days+'d'))+'</div>'
     + (d.notes ? '<div class="um-meta">'+escapeHtml(d.notes)+'</div>' : '')
-    + (isAdmin() ? '<div class="um-actions"><button class="um-actionbtn" onclick="App.opsEditDocument('+d.id+')">Edit</button><button class="um-actionbtn danger" onclick="App.opsDeleteDocument('+d.id+')">Delete</button></div>' : '')
+    + (opsCanManageDocuments() ? '<div class="um-actions"><button class="um-actionbtn" onclick="App.opsEditDocument('+d.id+')">Edit</button><button class="um-actionbtn danger" onclick="App.opsDeleteDocument('+d.id+')">Delete</button></div>' : '')
     +'</div>';
 }
 function renderOpsDocuments(){
   let html = opsBackBtn();
-  html += '<div class="section-title" style="margin-top:4px;">Document Expiry Reminder'+(isAdmin()?'<button class="um-actionbtn" onclick="App.opsOpenDocumentForm()">+ New</button>':'')+'</div>';
+  html += '<div class="section-title" style="margin-top:4px;">Document Expiry Reminder'+(opsCanManageDocuments()?'<button class="um-actionbtn" onclick="App.opsOpenDocumentForm()">+ New</button>':'')+'</div>';
   const s = OpsState.documents;
   if(s.error) html += '<div class="banner-error">'+escapeHtml(s.error)+'</div>';
   if(s.loading || !s.list){
@@ -3728,7 +3745,7 @@ function renderOpsDocuments(){
   document.getElementById('mainArea').innerHTML = html;
 }
 function renderOpsDocumentForm(){
-  if(!isAdmin()){
+  if(!opsCanManageDocuments()){
     document.getElementById('mainArea').innerHTML = opsBackBtn()+'<div class="empty-state" style="padding:40px 16px;"><div class="big">🔒</div>Only Owner/Admin can add or edit tracked documents.</div>';
     return;
   }
@@ -4527,7 +4544,7 @@ Object.assign(App, {
     try{
       const rulesRes = await api('GET','/api/admin/escalation-rules');
       OpsState.escalationRules.rules = rulesRes.rules;
-      if(State.me.role==='Manager' || isAdmin()){
+      if(can('escalation.log')){
         const logRes = await api('GET','/api/admin/escalation-log').catch(()=>({entries:[]}));
         OpsState.escalationRules.log = logRes.entries;
       }
