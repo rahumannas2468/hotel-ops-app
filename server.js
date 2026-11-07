@@ -1069,6 +1069,27 @@ route('PATCH', /^\/api\/users\/([a-z0-9._-]+)\/name$/, async (req,res,params) =>
   sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)) });
 });
 
+// Owner / Admin places a Manager in a department (2026-11) so the Manager shows
+// on that department's schedule. Only Manager accounts may sit outside their
+// role's home department; every other role keeps the department its role sets.
+// Changing the role later resets the department as before.
+const MANAGER_DEPTS = ['Management', 'Reception', 'Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry'];
+route('PATCH', /^\/api\/users\/([a-z0-9._-]+)\/department$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = getUserById(params[0]);
+  if(!row) return sendJSON(res, 404, { error:'User not found.' });
+  if(row.role !== 'Manager') return sendJSON(res, 400, { error:'Only a Manager can be placed in a department. Other roles follow their role.' });
+  const body = await readBody(req);
+  const department = String(body.department || '');
+  if(!MANAGER_DEPTS.includes(department)) return sendJSON(res, 400, { error:'Invalid department.' });
+  if(department !== row.department){
+    db.prepare('UPDATE users SET department=? WHERE id=?').run(department, row.id);
+    AUDIT.logAudit(auth.user.id, 'user.department', 'user', row.id, `${row.department} → ${department}`);
+  }
+  sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)) });
+});
+
 route('POST', /^\/api\/users\/([a-z0-9._-]+)\/oncall$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
