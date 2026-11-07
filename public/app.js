@@ -1390,6 +1390,7 @@ function adminRoleEditHtml(u){
     +'<button class="btn btn-outline btn-sm" style="margin-top:8px;" onclick="App.adminCancelRoleChange()">Cancel</button>'
   +'</div>';
 }
+const MANAGER_DEPTS = ['Management', 'Reception', 'Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry'];
 function adminCardHtml(u){
   let html = '<div class="um-card'+(u.resetRequested?' flagged':'')+'">';
   html += '<div class="um-top">'
@@ -1405,8 +1406,17 @@ function adminCardHtml(u){
         : '<button class="um-actionbtn safe" onclick="App.adminEnable(\''+u.id+'\')">Enable</button>')
     +'<button class="um-actionbtn" onclick="App.adminStartRoleChange(\''+u.id+'\')">Change Role</button>'
     +'<button class="um-actionbtn" id="adminEditName-'+u.id+'" onclick="App.adminStartNameEdit(\''+u.id+'\')">Edit Name</button>'
+    +(u.role==='Manager' ? '<button class="um-actionbtn" id="adminEditDept-'+u.id+'" onclick="App.adminStartDeptEdit(\''+u.id+'\')">Department</button>' : '')
   +'</div>';
+  if(u.role==='Manager') html += '<div class="um-meta" id="adminDept-'+u.id+'">Department: <b>'+escapeHtml(u.dept||'Management')+'</b></div>';
   if(AdminState.roleEditId===u.id) html += adminRoleEditHtml(u);
+  if(AdminState.deptEditId===u.id){
+    html += '<div class="um-card" style="margin-top:8px;"><div class="field-label">Manager\'s department</div>'
+      +'<div class="chip-row">'+MANAGER_DEPTS.map(d=>'<button class="chip'+(AdminState.deptDraft===d?' selected':'')+'" data-dept="'+d+'" onclick="App.adminPickDept(\''+d+'\')">'+d+'</button>').join('')+'</div>'
+      +'<div class="empty-state" style="text-align:left;padding:6px 0;font-size:12px;">The Manager then shows on that department\'s schedule. Manager permissions stay the same.</div>'
+      +'<button class="btn btn-primary" id="adminDeptSave" onclick="App.adminSaveDept(\''+u.id+'\')">SAVE DEPARTMENT</button>'
+      +'<button class="btn btn-outline" onclick="App.adminCancelDeptEdit()">Cancel</button></div>';
+  }
   if(AdminState.nameEditId===u.id){
     html += '<div class="um-card" style="margin-top:8px;"><div class="field-label">Correct name</div>'
       +'<input class="text-input" id="adminNameInput" maxlength="60" value="'+escapeHtml(AdminState.nameDraft||'')+'" oninput="AdminState.nameDraft=this.value">'
@@ -2630,6 +2640,13 @@ const App = {
     catch(e){ showToast(e.message); }
   },
   adminStartNameEdit(id){ const u=AdminState.users.find(x=>x.id===id); AdminState.nameEditId=id; AdminState.nameDraft=u?u.name:''; renderAdminScreen(); const el=document.getElementById('adminNameInput'); if(el){ el.focus(); el.select(); } },
+  adminStartDeptEdit(id){ const u=AdminState.users.find(x=>x.id===id); AdminState.deptEditId=id; AdminState.deptDraft=u?(u.dept||'Management'):'Management'; renderAdminScreen(); },
+  adminPickDept(d){ AdminState.deptDraft=d; renderAdminScreen(); },
+  adminCancelDeptEdit(){ AdminState.deptEditId=null; AdminState.deptDraft=null; renderAdminScreen(); },
+  async adminSaveDept(id){
+    try{ await api('PATCH','/api/users/'+id+'/department',{ department: AdminState.deptDraft }); AdminState.deptEditId=null; AdminState.deptDraft=null; showToast('Department updated'); await App.loadAdminUsers(); renderAdminScreen(); await refreshData(); }
+    catch(e){ showToast(e.message); }
+  },
   adminCancelNameEdit(){ AdminState.nameEditId=null; AdminState.nameDraft=''; renderAdminScreen(); },
   async adminSaveName(id){
     const el=document.getElementById('adminNameInput'); const name=(el?el.value:AdminState.nameDraft||'').trim();
