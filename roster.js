@@ -156,6 +156,33 @@ CREATE INDEX IF NOT EXISTS idx_roster_shift_types_dept ON roster_shift_types(dep
 for(const [col, def] of [['leave_app_id', 'INTEGER'], ['leave_category', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(roster_assignments)').all().some(c => c.name === col)) db.exec(`ALTER TABLE roster_assignments ADD COLUMN ${col} ${def}`);
 }
+// 2026-11: leave / absence set directly on the schedule carries its type (additive columns).
+for(const t of ['roster_change_items', 'roster_history'])
+  for(const col of ['old_category', 'new_category'])
+    if(!db.prepare(`PRAGMA table_info(${t})`).all().some(c => c.name === col)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${col} TEXT`);
+
+/* Leave / absence types that can be set on the schedule (2026-11). The first six
+   match the employee leave categories (leave2.js) by name. Marking a day here
+   only records it on the schedule: it never touches leave balances. */
+const LEAVE_TYPES = [
+  { code: 'ANNUAL', name: 'Annual Vacation', short: 'Vacation', icon: '✈️' },
+  { code: 'SICK', name: 'Sick Leave', short: 'Sick', icon: '🤒' },
+  { code: 'MEDICAL', name: 'Medical Leave', short: 'Medical', icon: '⚕️' },
+  { code: 'EMERGENCY', name: 'Emergency Leave', short: 'Emergency', icon: '⚠️' },
+  { code: 'EMERGENCY_VAC', name: 'Emergency Vacation', short: 'Emerg. Vac', icon: '🚨' },
+  { code: 'UNPAID', name: 'Unpaid Leave', short: 'Unpaid', icon: '⭕' },
+  { code: 'HAJJ', name: 'Hajj Leave', short: 'Hajj', icon: '🕋' },
+  { code: 'MATERNITY', name: 'Maternity Leave', short: 'Maternity', icon: '🤰' },
+  { code: 'PATERNITY', name: 'Paternity Leave (new baby)', short: 'Paternity', icon: '👶' },
+  { code: 'MARRIAGE', name: 'Marriage Leave', short: 'Marriage', icon: '💍' },
+  { code: 'BEREAVEMENT', name: 'Bereavement Leave', short: 'Bereavement', icon: '🕊️' },
+  { code: 'EXAM', name: 'Exam Leave', short: 'Exam', icon: '📚' },
+  { code: 'HOLIDAY', name: 'Public Holiday (Eid / National Day)', short: 'Holiday', icon: '🎉' },
+  { code: 'TRIP', name: 'Business Trip / Training', short: 'Trip', icon: '💼' },
+  { code: 'ABSENT', name: 'Absent', short: 'Absent', icon: '❌' },
+  { code: 'OTHER', name: 'Other Leave', short: 'Other', icon: '•' },
+];
+function leaveTypeOf(v){ const x = String(v || ''); return LEAVE_TYPES.find(t => t.code === x || t.name === x) || null; }
 
 const ROSTER_DEPTS = ['Reception', 'Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry'];
 const RESTRICTED_9H = ['Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry'];
@@ -239,7 +266,10 @@ function permsFor(u){
 function cell(userId, date){ return db.prepare('SELECT * FROM roster_assignments WHERE user_id=? AND work_date=?').get(userId, date); }
 function cellObj(r){
   if(!r) return null;
-  return { kind: r.kind, start: r.start, end: r.end, overnight: r.kind === 'SHIFT' ? toMin(r.end) <= toMin(r.start) : false };
+  const o = { kind: r.kind, start: r.start, end: r.end, overnight: r.kind === 'SHIFT' ? toMin(r.end) <= toMin(r.start) : false };
+  // Leave that came from a leave request / application is managed there and stays locked on the schedule.
+  if(r.kind === 'LEAVE') o.locked = !!(r.leave_request_id || r.leave_app_id);
+  return o;
 }
 
 // Fill missing days (today..horizon) from the weekly pattern + approved leave.
@@ -293,9 +323,9 @@ function readRoster(viewer, { from, to, dept }){
   }
   let pending = {};
   if(privileged){
-    const p = db.prepare(`SELECT i.user_id, i.work_date, i.new_kind, i.new_start, i.new_end, c.ref, c.status FROM roster_change_items i JOIN roster_changes c ON c.id=i.change_id
+    const p = db.prepare(`SELECT i.user_id, i.work_date, i.new_kind, i.new_start, i.new_end, i.new_category, c.ref, c.status FROM roster_change_items i JOIN roster_changes c ON c.id=i.change_id
       WHERE c.status IN ('PENDING_ACCOUNTS','PENDING_OWNER') AND i.work_date>=? AND i.work_date<=?`).all(from, to);
-    for(const r of p){ (pending[r.user_id] = pending[r.user_id] || {})[r.work_date] = { kind: r.new_kind, start: r.new_start, end: r.new_end, ref: r.ref, status: r.status }; }
+    for(const r of p){ (pending[r.user_id] = pending[r.user_id] || {})[r.work_date] = { kind: r.new_kind, start: r.new_start, end: r.new_end, category: r.new_category || null, ref: r.ref, status: r.status }; }
   }
   return { from, to, today: todayRiyadh(), staff: staff.map(s => ({ id: s.id, name: s.name, department: s.department })), cells, pending: privileged ? pending : undefined };
 }
@@ -304,6 +334,8 @@ function readRoster(viewer, { from, to, dept }){
 function normItem(raw){
   const it = { userId: String(raw && raw.userId || ''), date: String(raw && raw.date || ''), kind: String(raw && raw.kind || '').toUpperCase(), start: raw && raw.start || null, end: raw && raw.end || null };
   if(it.kind !== 'SHIFT'){ it.start = null; it.end = null; }
+  it.category = null;
+  if(it.kind === 'LEAVE'){ const t = leaveTypeOf(raw && raw.category); it.category = t ? t.name : String(raw && raw.category || '') || null; }
   return it;
 }
 
@@ -321,7 +353,7 @@ function validateItems(items, { excludeChangeId = null } = {}){
   for(const it of items){ proposed[it.userId + '|' + it.date] = it; }
   const virt = (userId, date) => {
     const p = proposed[userId + '|' + date];
-    if(p) return { kind: p.kind, start: p.start, end: p.end };
+    if(p) return { kind: p.kind, start: p.start, end: p.end, category: p.category || null };
     const c = cell(userId, date);
     return c ? { kind: c.kind, start: c.start, end: c.end } : null;
   };
@@ -334,10 +366,11 @@ function validateItems(items, { excludeChangeId = null } = {}){
     if(!validDate(it.date)){ err(it, 'Date must be YYYY-MM-DD.'); continue; }
     if(it.date < today){ err(it, 'Past dates are locked.'); continue; }
     if(it.date > last){ err(it, 'Date is outside the 3-month roster window.'); continue; }
-    if(!['SHIFT', 'OFF'].includes(it.kind)){ err(it, 'A shift change can only set a shift or OFF. Leave goes through the leave workflow.'); continue; }
+    if(!['SHIFT', 'OFF', 'LEAVE'].includes(it.kind)){ err(it, 'A schedule change can set a shift, OFF or a leave type.'); continue; }
+    if(it.kind === 'LEAVE' && !leaveTypeOf(it.category)){ err(it, 'Choose a valid leave type.'); continue; }
     const cur = cell(it.userId, it.date);
     if(!cur){ err(it, 'This day has no approved roster yet. Run the baseline import first.'); continue; }
-    if(cur.kind === 'LEAVE'){ err(it, 'Employee is on approved leave this day.'); continue; }
+    if(cur.kind === 'LEAVE' && (cur.leave_request_id || cur.leave_app_id)){ err(it, 'Employee is on approved leave this day (from a leave request). Change it in Leave.'); continue; }
     if(it.kind === 'SHIFT'){
       if(!TIME_RE.test(String(it.start || '')) || !TIME_RE.test(String(it.end || ''))){ err(it, 'Start and end must be HH:MM.'); continue; }
       if(it.start === it.end){ err(it, 'Start and end cannot be the same.'); continue; }
@@ -354,7 +387,7 @@ function validateItems(items, { excludeChangeId = null } = {}){
         if(gap < restMin) err(it, `Only ${(gap / 60).toFixed(1)}h rest ${off < 0 ? 'after the previous' : 'before the next'} shift (minimum ${setting('rest_hours')}h).`);
       }
     }
-    if(cur.kind === it.kind && (cur.start || null) === (it.start || null) && (cur.end || null) === (it.end || null)) err(it, 'No change: this is already the approved value.');
+    if(cur.kind === it.kind && (cur.start || null) === (it.start || null) && (cur.end || null) === (it.end || null) && (it.kind !== 'LEAVE' || (cur.leave_category || null) === it.category)) err(it, 'No change: this is already the approved value.');
     const clash = db.prepare(`SELECT c.ref FROM roster_change_items i JOIN roster_changes c ON c.id=i.change_id
       WHERE i.user_id=? AND i.work_date=? AND c.status IN ('PENDING_ACCOUNTS','PENDING_OWNER') AND c.id IS NOT ?`).get(it.userId, it.date, excludeChangeId);
     if(clash) warn(it, `Another proposal (${clash.ref}) also changes this day.`);
@@ -391,12 +424,12 @@ function changeObj(row, { withItems = true } = {}){
     createdAt: row.created_at, updatedAt: row.updated_at, submittedAt: row.submitted_at, decidedAt: row.decided_at };
   if(withItems){
     o.items = itemsOf(row.id).map(i => { const u = getUser(i.user_id); return { userId: i.user_id, name: u ? u.name : i.user_id, department: u ? u.department : null, date: i.work_date,
-      old: { kind: i.old_kind, start: i.old_start, end: i.old_end }, new: { kind: i.new_kind, start: i.new_start, end: i.new_end } }; });
+      old: { kind: i.old_kind, start: i.old_start, end: i.old_end, category: i.old_category || null }, new: { kind: i.new_kind, start: i.new_start, end: i.new_end, category: i.new_category || null } }; });
     o.approvals = db.prepare('SELECT * FROM roster_approvals WHERE change_id=? ORDER BY id').all(row.id).map(a => { const u = getUser(a.actor_id);
       return { revision: a.revision, stage: a.stage, decision: a.decision, actor: { id: a.actor_id, name: u ? u.name : a.actor_id }, note: a.note, at: a.created_at }; });
     o.overrides = db.prepare('SELECT * FROM roster_overrides WHERE change_id=? ORDER BY id').all(row.id).map(x => { const u = getUser(x.actor_id);
       return { revision: x.revision, actor: { id: x.actor_id, name: u ? u.name : x.actor_id }, reason: x.reason, details: JSON.parse(x.details || '[]'), at: x.created_at }; });
-    o.checks = OPEN.includes(row.status) ? validateItems(o.items.map(i => ({ userId: i.userId, date: i.date, kind: i.new.kind, start: i.new.start, end: i.new.end })), { excludeChangeId: row.id }) : null;
+    o.checks = OPEN.includes(row.status) ? validateItems(o.items.map(i => ({ userId: i.userId, date: i.date, kind: i.new.kind, start: i.new.start, end: i.new.end, category: i.new.category })), { excludeChangeId: row.id }) : null;
   } else {
     o.itemCount = db.prepare('SELECT COUNT(*) n FROM roster_change_items WHERE change_id=?').get(row.id).n;
   }
@@ -405,10 +438,10 @@ function changeObj(row, { withItems = true } = {}){
 
 function writeItems(changeId, items){
   db.prepare('DELETE FROM roster_change_items WHERE change_id=?').run(changeId);
-  const ins = db.prepare('INSERT INTO roster_change_items (change_id, user_id, work_date, old_kind, old_start, old_end, new_kind, new_start, new_end) VALUES (?,?,?,?,?,?,?,?,?)');
+  const ins = db.prepare('INSERT INTO roster_change_items (change_id, user_id, work_date, old_kind, old_start, old_end, new_kind, new_start, new_end, old_category, new_category) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
   for(const it of items){
     const c = cell(it.userId, it.date) || {};
-    ins.run(changeId, it.userId, it.date, c.kind || null, c.start || null, c.end || null, it.kind, it.start, it.end);
+    ins.run(changeId, it.userId, it.date, c.kind || null, c.start || null, c.end || null, it.kind, it.start, it.end, c.kind === 'LEAVE' ? (c.leave_category || null) : null, it.kind === 'LEAVE' ? (it.category || null) : null);
   }
 }
 
@@ -537,7 +570,7 @@ function decide(actor, id, body, decision){
 
   // Approve: re-run the checks against the live roster first.
   const items = itemsOf(id);
-  const v = validateItems(items.map(i => ({ userId: i.user_id, date: i.work_date, kind: i.new_kind, start: i.new_start, end: i.new_end })), { excludeChangeId: id });
+  const v = validateItems(items.map(i => ({ userId: i.user_id, date: i.work_date, kind: i.new_kind, start: i.new_start, end: i.new_end, category: i.new_category || null })), { excludeChangeId: id });
   if(v.errors.length && !v.needsOverride) return fail(409, 'Checks no longer pass: ' + v.errors[0].message, { checks: v });
   // Staffing below an APPROVED minimum: Accounts may pass it on; only the Owner may approve, with a reason (decision F).
   const overrideReason = String(body.overrideReason || '').trim().slice(0, 500);
@@ -568,7 +601,7 @@ function applyOwnerDirect(actor, row, body){
   const id = row.id;
   const items = itemsOf(id);
   if(items.some(i => i.user_id === actor.id)) return fail(403, 'You cannot approve or reject a change to your own schedule.');
-  const v = validateItems(items.map(i => ({ userId: i.user_id, date: i.work_date, kind: i.new_kind, start: i.new_start, end: i.new_end })), { excludeChangeId: id });
+  const v = validateItems(items.map(i => ({ userId: i.user_id, date: i.work_date, kind: i.new_kind, start: i.new_start, end: i.new_end, category: i.new_category || null })), { excludeChangeId: id });
   if(v.errors.length && !v.needsOverride) return fail(400, 'Fix the blocking issues first: ' + v.errors[0].message, { checks: v });
   const overrideReason = String(body.overrideReason || '').trim().slice(0, 500);
   if(v.needsOverride && !(body.override === true && overrideReason))
@@ -637,21 +670,22 @@ function setWeekly(actor, body){
 function activate(actor, row, items, v, { note, overrideReason, direct }){
   const id = row.id, now = Date.now();
   const staleItem = items.find(i => { const c = cell(i.user_id, i.work_date) || {};
-    return (c.kind || null) !== i.old_kind || (c.start || null) !== i.old_start || (c.end || null) !== i.old_end; });
+    return (c.kind || null) !== i.old_kind || (c.start || null) !== i.old_start || (c.end || null) !== i.old_end
+      || (c.kind === 'LEAVE' && (c.leave_category || null) !== (i.old_category || null)); });
   if(staleItem){
     markStale(row, `The approved roster for ${staleItem.work_date} changed after this proposal was made.`);
     return fail(409, 'STALE: the live roster changed since this proposal was made. The proposer must revise it.', { status: 'STALE' });
   }
-  const upd = db.prepare('UPDATE roster_assignments SET kind=?, start=?, end=?, leave_request_id=NULL, change_id=?, updated_at=? WHERE user_id=? AND work_date=?');
-  const hist = db.prepare('INSERT INTO roster_history (user_id, work_date, old_kind, old_start, old_end, new_kind, new_start, new_end, change_id, source, applied_by, applied_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+  const upd = db.prepare('UPDATE roster_assignments SET kind=?, start=?, end=?, leave_category=?, leave_request_id=NULL, leave_app_id=NULL, change_id=?, updated_at=? WHERE user_id=? AND work_date=?');
+  const hist = db.prepare('INSERT INTO roster_history (user_id, work_date, old_kind, old_start, old_end, new_kind, new_start, new_end, change_id, source, applied_by, applied_at, old_category, new_category) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
   db.exec('BEGIN');
   try{
     db.prepare('INSERT INTO roster_approvals (change_id, revision, stage, decision, actor_id, note, created_at) VALUES (?,?,?,?,?,?,?)').run(id, row.revision, 'owner', 'APPROVED', actor.id, note || null, now);
     if(v.needsOverride) db.prepare('INSERT INTO roster_overrides (change_id, revision, actor_id, reason, details, created_at) VALUES (?,?,?,?,?,?)')
       .run(id, row.revision, actor.id, overrideReason, JSON.stringify(v.errors.map(e => e.message)), now);
     for(const i of items){
-      upd.run(i.new_kind, i.new_start, i.new_end, id, now, i.user_id, i.work_date);
-      hist.run(i.user_id, i.work_date, i.old_kind, i.old_start, i.old_end, i.new_kind, i.new_start, i.new_end, id, 'change', actor.id, now);
+      upd.run(i.new_kind, i.new_start, i.new_end, i.new_kind === 'LEAVE' ? (i.new_category || null) : null, id, now, i.user_id, i.work_date);
+      hist.run(i.user_id, i.work_date, i.old_kind, i.old_start, i.old_end, i.new_kind, i.new_start, i.new_end, id, 'change', actor.id, now, i.old_category || null, i.new_category || null);
     }
     db.prepare('UPDATE roster_changes SET status=?, decided_at=?, updated_at=? WHERE id=?').run('APPROVED', now, now, id);
     db.exec('COMMIT');
@@ -659,9 +693,9 @@ function activate(actor, row, items, v, { note, overrideReason, direct }){
   AUDIT.logAudit(actor.id, direct ? 'roster_change.owner_direct' : 'roster_change.approve_owner', 'roster_change', String(id), `${direct ? 'Owner direct change · ' : ''}activated ${items.length} day(s)${direct ? ': ' + row.reason : ''}`);
   if(v.needsOverride) AUDIT.logAudit(actor.id, 'roster_change.staffing_override', 'roster_change', String(id), `${overrideReason} | ${v.errors.map(e => e.message).join('; ')}`);
   if(!direct) NOTIFY.notifyUser(row.proposer_id, 'roster_change', `${row.ref} is approved and now active.`, { refType: 'roster_change', refId: String(id) });
-  const fmt = (k, s, e) => k === 'SHIFT' ? `${s}–${e}` : k;
+  const fmt = (k, s, e, c) => k === 'SHIFT' ? `${s}–${e}` : k === 'LEAVE' ? (c || 'Leave') : k;
   const byUser = {};
-  for(const i of items) (byUser[i.user_id] = byUser[i.user_id] || []).push(`${i.work_date}: ${fmt(i.old_kind, i.old_start, i.old_end)} → ${fmt(i.new_kind, i.new_start, i.new_end)}`);
+  for(const i of items) (byUser[i.user_id] = byUser[i.user_id] || []).push(`${i.work_date}: ${fmt(i.old_kind, i.old_start, i.old_end, i.old_category)} → ${fmt(i.new_kind, i.new_start, i.new_end, i.new_category)}`);
   for(const uid of Object.keys(byUser)) NOTIFY.notifyUser(uid, 'roster_updated', `Your schedule changed (approved): ${byUser[uid].join('; ')}`, { refType: 'roster_change', refId: String(id) });
   return { change: changeObj(changeRow(id)) };
 }
@@ -868,7 +902,7 @@ function register({ route, authenticate, sendJSON, readBody }){
 
   route('GET', /^\/api\/roster\/status$/, async (req, res) => {
     const u = guard(req, res, { needsEnabled: false }); if(!u) return;
-    sendJSON(res, 200, { enabled: isEnabled(), leaveEnabled: isEnabled() && setting('leave_v2') === '1', enableAllowed: enableAllowed(), today: todayRiyadh(), horizonEnd: horizonEnd(), perms: permsFor(u), depts: ROSTER_DEPTS });
+    sendJSON(res, 200, { enabled: isEnabled(), leaveEnabled: isEnabled() && setting('leave_v2') === '1', enableAllowed: enableAllowed(), today: todayRiyadh(), horizonEnd: horizonEnd(), perms: permsFor(u), depts: ROSTER_DEPTS, leaveTypes: LEAVE_TYPES });
   });
   route('GET', /^\/api\/roster$/, async (req, res) => {
     const u = guard(req, res); if(!u) return;
@@ -879,7 +913,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     const u = guard(req, res); if(!u) return;
     const r = range(req);
     const rows = db.prepare('SELECT * FROM roster_assignments WHERE user_id=? AND work_date>=? AND work_date<=? ORDER BY work_date').all(u.id, r.from, r.to);
-    sendJSON(res, 200, { from: r.from, to: r.to, today: todayRiyadh(), days: rows.map(x => Object.assign({ date: x.work_date }, cellObj(x))) });
+    sendJSON(res, 200, { from: r.from, to: r.to, today: todayRiyadh(), days: rows.map(x => Object.assign({ date: x.work_date }, cellObj(x), x.kind === 'LEAVE' ? { label: x.leave_category || 'Leave' } : {})) });
   });
   route('POST', /^\/api\/roster\/validate$/, async (req, res) => {
     const u = guard(req, res); if(!u) return;
