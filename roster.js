@@ -577,6 +577,62 @@ function applyOwnerDirect(actor, row, body){
   return activate(actor, changeRow(id), items, v, { note: 'Owner direct change', overrideReason, direct: true });
 }
 
+/* ---------- Owner: weekly schedule (2026-11) ----------
+   The Owner sets one employee's Sunday..Saturday pattern. It is saved as the
+   weekly pattern (used for days added after the 3-month window and for the
+   Home screens) and applied at once, as an Owner direct change, to every
+   day from tomorrow to the end of the window that differs. Leave days and
+   today are never touched. */
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function weeklyOf(userId){
+  const out = DAY_NAMES.map(() => ({ kind: 'OFF', start: null, end: null }));
+  for(const r of db.prepare('SELECT day_index, start, end FROM shifts WHERE user_id=?').all(userId))
+    if(r.day_index >= 0 && r.day_index < 7 && r.start && r.end) out[r.day_index] = { kind: 'SHIFT', start: r.start, end: r.end };
+  return out;
+}
+function setWeekly(actor, body){
+  if(!isOwnerDirect(actor)) return fail(403, 'Only the Owner can set a weekly schedule.');
+  const u = getUser(String(body.userId || ''));
+  if(!u || u.status !== 'ACTIVE' || !ROSTER_DEPTS.includes(u.department)) return fail(400, 'Employee is not on the roster.');
+  if(u.id === actor.id) return fail(403, 'You cannot change your own schedule.');
+  const days = Array.isArray(body.days) ? body.days : null;
+  if(!days || days.length !== 7) return fail(400, 'Give all 7 days (Sunday to Saturday).');
+  const pat = [];
+  for(let i = 0; i < 7; i++){
+    const d = days[i] || {}; const kind = String(d.kind || '').toUpperCase();
+    if(kind === 'OFF'){ pat.push({ kind: 'OFF', start: null, end: null }); continue; }
+    if(kind !== 'SHIFT' || !TIME_RE.test(String(d.start || '')) || !TIME_RE.test(String(d.end || '')) || d.start === d.end)
+      return fail(400, `${DAY_NAMES[i]}: give a start and end time (HH:MM), or OFF.`);
+    if(RESTRICTED_9H.includes(u.department) && durationMin(d.start, d.end) > 540) return fail(400, `${DAY_NAMES[i]}: maximum scheduled working time is 9 hours per day.`);
+    pat.push({ kind: 'SHIFT', start: d.start, end: d.end });
+  }
+  const reason = String(body.reason || '').trim().slice(0, 500) || `Weekly schedule for ${u.name}`;
+  fillFromPattern('system', 'rolling');
+  const items = [];
+  for(let d = addDays(todayRiyadh(), 1), last = horizonEnd(); d <= last; d = addDays(d, 1)){
+    const c = cell(u.id, d); if(!c || c.kind === 'LEAVE') continue;
+    const p = pat[weekday(d)];
+    if(c.kind === p.kind && (c.start || null) === p.start && (c.end || null) === p.end) continue;
+    items.push({ userId: u.id, date: d, kind: p.kind, start: p.start, end: p.end });
+  }
+  let change = null;
+  if(items.length){
+    const c = createChange(actor, { reason, items }); if(c.error) return c;
+    const r = applyOwnerDirect(actor, changeRow(c.change.id), body);
+    if(r.error){
+      db.prepare(`UPDATE roster_changes SET status='WITHDRAWN', updated_at=? WHERE id=? AND status='DRAFT'`).run(Date.now(), c.change.id);
+      return r;
+    }
+    change = r.change;
+  }
+  const up = db.prepare('INSERT INTO shifts (user_id, day_index, start, end) VALUES (?,?,?,?) ON CONFLICT(user_id, day_index) DO UPDATE SET start=excluded.start, end=excluded.end');
+  db.exec('BEGIN');
+  try{ pat.forEach((p, i) => up.run(u.id, i, p.start, p.end)); db.exec('COMMIT'); }catch(e){ db.exec('ROLLBACK'); throw e; }
+  AUDIT.logAudit(actor.id, 'roster.weekly_pattern', 'user', u.id,
+    pat.map((p, i) => DAY_NAMES[i].slice(0, 3) + ' ' + (p.kind === 'SHIFT' ? p.start + '-' + p.end : 'OFF')).join(', ') + ` · ${items.length} day(s) updated${change ? ' (' + change.ref + ')' : ''}`);
+  return { userId: u.id, name: u.name, pattern: pat, changedDays: items.length, change };
+}
+
 // Owner activation (approval or Owner direct change): atomic, with a stale check on every item.
 function activate(actor, row, items, v, { note, overrideReason, direct }){
   const id = row.id, now = Date.now();
@@ -857,6 +913,16 @@ function register({ route, authenticate, sendJSON, readBody }){
     if(act === 'submit') return send(res, submitChange(u, id, body));
     if(act === 'withdraw') return send(res, withdrawChange(u, id));
     send(res, decide(u, id, body, act === 'approve' ? 'APPROVED' : 'REJECTED'));
+  });
+  route('GET', /^\/api\/roster\/weekly\/([a-z0-9._-]+)$/, async (req, res, p) => {
+    const u = guard(req, res, { privileged: true }); if(!u) return;
+    const t = getUser(p[0]);
+    if(!t || !ROSTER_DEPTS.includes(t.department)) return sendJSON(res, 404, { error: 'Employee is not on the roster.' });
+    sendJSON(res, 200, { userId: t.id, name: t.name, department: t.department, pattern: weeklyOf(t.id) });
+  });
+  route('POST', /^\/api\/roster\/weekly$/, async (req, res) => {
+    const u = guard(req, res); if(!u) return;
+    send(res, setWeekly(u, await readBody(req)));
   });
   route('GET', /^\/api\/roster\/history$/, async (req, res) => {
     const u = guard(req, res, { privileged: true }); if(!u) return;
