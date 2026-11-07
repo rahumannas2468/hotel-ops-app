@@ -1367,6 +1367,7 @@ function renderAccountBody(){
   if(Photos[me.id]) html += '<button class="btn btn-outline" id="accPhotoRemove" onclick="App.removeMyPhoto()">Remove Photo</button>';
   html += '<button class="btn btn-secondary" id="accEditName" onclick="App.setAccountView(\'editName\')">✎ Edit My Name</button>';
   html += '<button class="btn btn-secondary" id="accBirthday" onclick="App.setAccountView(\'birthday\')">🎂 Birthday: '+birthdayText(me.birthMonth, me.birthDay)+'</button>';
+  html += '<button class="btn btn-secondary" id="accTestSound" onclick="App.testSound()">🔔 Test notification sound</button>';
   html += '<div class="section-title">Security</div>';
   html += '<button class="btn btn-secondary" onclick="App.setAccountView(\'changePassword\')">Change Password</button>';
 
@@ -2100,9 +2101,26 @@ function getAudioCtx(){
 }
 // Autoplay policies require a user gesture before sound can play; this
 // primes the AudioContext on the first tap/click anywhere in the app.
-document.addEventListener('click', function unlockAudio(){ getAudioCtx(); }, {once:true});
+// 2026-11: phones suspend audio again when the app goes to the background,
+// so every tap re-primes it (not just the first one); a silent buffer makes
+// iPhone Safari actually unlock it.
+let audioPrimed = false;
+function primeAudio(){
+  const ctx = getAudioCtx(); if(!ctx) return;
+  if(!audioPrimed){ try{ const b = ctx.createBuffer(1, 1, 22050); const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start(0); audioPrimed = true; }catch(e){} }
+}
+['click','touchstart','touchend','keydown'].forEach(ev => document.addEventListener(ev, primeAudio, { passive:true }));
+// Coming back to the app: resume audio, pick up new tasks and the latest Home photo at once.
+document.addEventListener('visibilitychange', () => {
+  if(document.visibilityState !== 'visible' || !AUTH_TOKEN || !State.me) return;
+  getAudioCtx();
+  refreshData();
+  App.loadDashboardImagePublic();
+});
+function vibrate(pattern){ try{ if(navigator.vibrate) navigator.vibrate(pattern); }catch(e){} }
 
 function playChime(){
+  vibrate([200, 100, 200]);
   const ctx = getAudioCtx();
   if(!ctx) return;
   const now = ctx.currentTime;
@@ -2203,10 +2221,13 @@ async function refreshData(){
       // Housekeeping Multi-Staff Task Assignment (2026-09): every assigned
       // employee gets this same alert, not just a single assignedId — a
       // multi-staff task lists each of them in t.assignees instead.
+      // 2026-11: also new, not-yet-assigned tasks for my own department
+      // (the department pool), unless I created the task myself.
       const newlyAssignedToMe = fetchedTasks.filter(t =>
         !seenTaskIds.has(t.id) && State.me && (
           t.assignedId === State.me.id ||
-          (t.assignees && t.assignees.some(a=>a.userId===State.me.id))
+          (t.assignees && t.assignees.some(a=>a.userId===State.me.id)) ||
+          (!t.assignedId && !(t.assignees && t.assignees.length) && t.status === 'NEW' && t.dept && t.dept === State.me.dept && t.createdBy !== State.me.id)
         ));
       fetchedTasks.forEach(t => seenTaskIds.add(t.id));
       if(newlyAssignedToMe.length){
@@ -2218,6 +2239,7 @@ async function refreshData(){
     State.staff = staffRes.staff;
     if(meRes && meRes.user && State.me && meRes.user.id === State.me.id){ State.me.photoAt = meRes.user.photoAt; State.me.name = meRes.user.name; State.me.birthMonth = meRes.user.birthMonth; State.me.birthDay = meRes.user.birthDay; }
     await Promise.all([syncPhotos(), syncBirthdays()]);
+    if(Date.now() - (State.dashboardImageCheckedAt || 0) > 60000) App.loadDashboardImagePublic();
   }catch(e){
     if(e.status===401 || e.status===403){ App.logout(true); return; }
   }
@@ -2395,6 +2417,7 @@ const App = {
   // ---- ACCOUNT ----
   openAccount(){ AccountView = 'main'; AccountEmailDraft = null; showModal('Account', renderAccountBody()); },
   setAccountView(v){ AccountView = v; refreshModalBody(renderAccountBody()); },
+  testSound(){ primeAudio(); playChime(); showToast('🔔 If you heard the sound, new task alerts will ring while the app is open.'); },
   async saveMyName(){
     const el = document.getElementById('accNameInput'); const name = (el ? el.value : '').trim();
     try{ const r = await api('PATCH','/api/me/name',{ name }); State.me.name = r.profile.name; AccountView='main'; refreshModalBody(renderAccountBody()); showToast('Name updated'); renderMain(); refreshData(); }
@@ -3037,8 +3060,12 @@ const App = {
   // ---- DASHBOARD IMAGE (public — every logged-in user, read-only) ----
   async loadDashboardImagePublic(){
     try{
-      const res = await api('GET','/api/dashboard-image');
-      State.dashboardImage = res.image;
+      // 2026-11: only download the photo again when the Admin changed it.
+      State.dashboardImageCheckedAt = Date.now();
+      const known = State.dashboardImageLoaded ? String((State.dashboardImage && State.dashboardImage.updatedAt) || '') : null;
+      const res = await api('GET','/api/dashboard-image' + (known !== null ? '?known=' + encodeURIComponent(known) : ''));
+      if(res.unchanged) return;
+      State.dashboardImage = res.image; State.dashboardImageLoaded = true;
       const el = document.getElementById('hotelBanner');
       if(el) el.src = (State.dashboardImage && State.dashboardImage.dataUri) ? State.dashboardImage.dataUri : '/hotel-bg.jpg';
     }catch(e){ /* keep whatever banner is already showing */ }
