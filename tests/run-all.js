@@ -109,6 +109,8 @@ SPECS.push('user-rename.spec.js');
 // Roster Owner direct change (2026-11): own line + own env entry, same reason as above.
 SPECS.push('roster-owner-direct.spec.js');
 SPEC_ENV['roster-owner-direct.spec.js'] = { ROSTER_V2_ALLOWED: '1' };
+SPECS.push('roster-weekly.spec.js');
+SPEC_ENV['roster-weekly.spec.js'] = { ROSTER_V2_ALLOWED: '1' };
 
 (async () => {
   let allPassed = true;
