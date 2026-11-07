@@ -104,6 +104,9 @@ async function runSpec(specName, index) {
   return exitCode === 0;
 }
 
+// User rename (2026-11): kept on its own line so it never clashes with other branches editing the list above.
+SPECS.push('user-rename.spec.js');
+
 (async () => {
   let allPassed = true;
   // Optional: `node tests/run-all.js guestqr.spec.js` runs just the named spec(s).

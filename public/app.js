@@ -1404,8 +1404,16 @@ function adminCardHtml(u){
         ? (u.id!==State.me.id ? '<button class="um-actionbtn danger" onclick="App.adminDisable(\''+u.id+'\')">Disable</button>' : '')
         : '<button class="um-actionbtn safe" onclick="App.adminEnable(\''+u.id+'\')">Enable</button>')
     +'<button class="um-actionbtn" onclick="App.adminStartRoleChange(\''+u.id+'\')">Change Role</button>'
+    +'<button class="um-actionbtn" id="adminEditName-'+u.id+'" onclick="App.adminStartNameEdit(\''+u.id+'\')">Edit Name</button>'
   +'</div>';
   if(AdminState.roleEditId===u.id) html += adminRoleEditHtml(u);
+  if(AdminState.nameEditId===u.id){
+    html += '<div class="um-card" style="margin-top:8px;"><div class="field-label">Correct name</div>'
+      +'<input class="text-input" id="adminNameInput" maxlength="60" value="'+escapeHtml(AdminState.nameDraft||'')+'" oninput="AdminState.nameDraft=this.value">'
+      +'<div class="empty-state" style="text-align:left;padding:6px 0;font-size:12px;">Only the display name changes — the username, password, role and history stay the same.</div>'
+      +'<button class="btn btn-primary" id="adminNameSave" onclick="App.adminSaveName(\''+u.id+'\')">SAVE NAME</button>'
+      +'<button class="btn btn-outline" onclick="App.adminCancelNameEdit()">Cancel</button></div>';
+  }
   html += '</div>';
   return html;
 }
@@ -2117,7 +2125,7 @@ async function refreshData(){
   // forms added 2026-09 — see the comment above.
   const typingInLeaveForm = activeId === 'leaveReasonInput' || activeId === 'leaveNotesInput' || activeId === 'leaveRejectReasonInput' || activeId === 'leaveTypeNameInput';
   // Admin > Permissions: search box / new-role name (permissions-ui.js).
-  const typingInPermForm = activeId === 'permSearch' || activeId === 'permRoleName';
+  const typingInPermForm = activeId === 'permSearch' || activeId === 'permRoleName' || activeId === 'adminNameInput';
   if(!document.getElementById('appShell').classList.contains('hidden') && !typingInTaskTypeForm && !typingInLeaveForm && !typingInPermForm) renderMain();
   // Emergency Alert (Phase 2 #17): piggybacks on the same 8s poll so a
   // newly raised alert reaches every screen, not just the Ops tab.
@@ -2619,6 +2627,13 @@ const App = {
   },
   async adminEnable(id){
     try{ await api('POST','/api/users/'+id+'/enable'); showToast('Account enabled'); await App.loadAdminUsers(); renderAdminScreen(); await refreshData(); }
+    catch(e){ showToast(e.message); }
+  },
+  adminStartNameEdit(id){ const u=AdminState.users.find(x=>x.id===id); AdminState.nameEditId=id; AdminState.nameDraft=u?u.name:''; renderAdminScreen(); const el=document.getElementById('adminNameInput'); if(el){ el.focus(); el.select(); } },
+  adminCancelNameEdit(){ AdminState.nameEditId=null; AdminState.nameDraft=''; renderAdminScreen(); },
+  async adminSaveName(id){
+    const el=document.getElementById('adminNameInput'); const name=(el?el.value:AdminState.nameDraft||'').trim();
+    try{ await api('PATCH','/api/users/'+id+'/name',{ name }); AdminState.nameEditId=null; AdminState.nameDraft=''; showToast('Name updated'); await App.loadAdminUsers(); renderAdminScreen(); await refreshData(); }
     catch(e){ showToast(e.message); }
   },
   adminStartRoleChange(id){ AdminState.roleEditId=id; const u=AdminState.users.find(x=>x.id===id); AdminState.roleDraft=u?u.role:null; renderAdminScreen(); },

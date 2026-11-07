@@ -1050,6 +1050,25 @@ route('PATCH', /^\/api\/users\/([a-z0-9._-]+)\/role$/, async (req,res,params) =>
   sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)) });
 });
 
+// Owner / Admin corrects an employee's display name (e.g. a spelling fix).
+// The username, password, role and every task / roster / leave record stay
+// the same — they are keyed by the user id, never by the display name.
+route('PATCH', /^\/api\/users\/([a-z0-9._-]+)\/name$/, async (req,res,params) => {
+  const auth = authenticate(req);
+  if(!requireAdmin(auth, res)) return;
+  const row = getUserById(params[0]);
+  if(!row) return sendJSON(res, 404, { error:'User not found.' });
+  const body = await readBody(req);
+  const name = String(body.name || '').trim().replace(/\s+/g, ' ');
+  if(name.length < 2 || name.length > 60) return sendJSON(res, 400, { error:'Name must be 2-60 characters.' });
+  if(/[<>]/.test(name)) return sendJSON(res, 400, { error:'Name cannot contain < or >.' });
+  if(name !== row.name){
+    db.prepare('UPDATE users SET name=? WHERE id=?').run(name, row.id);
+    AUDIT.logAudit(auth.user.id, 'user.rename', 'user', row.id, `${row.name} → ${name}`);
+  }
+  sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)) });
+});
+
 route('POST', /^\/api\/users\/([a-z0-9._-]+)\/oncall$/, async (req,res,params) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
