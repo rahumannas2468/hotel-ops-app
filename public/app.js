@@ -1255,13 +1255,77 @@ function renderEditShiftBody(empId){
 /* =========================================================
    ACCOUNT MODAL
 ========================================================= */
-let AccountView = 'main'; // 'main' | 'changePassword'
+/* ---------- My Profile (2026-11): photos, own name, birthday ---------- */
+let Photos = {};          // userId -> data URL, loaded from /api/photos
+let PhotosSig = null;     // which photoAt values Photos was loaded for
+let BdayState = { date: null, people: [], at: 0 };
+const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+function avatarHtml(userId, name, cls){
+  const p = userId && Photos[userId];
+  if(p) return '<img class="av-img '+(cls||'')+'" src="'+p+'" alt="">';
+  return escapeHtml(String(name||'?').charAt(0).toUpperCase());
+}
+async function syncPhotos(force){
+  const list = (State.staff||[]).map(s => s.id+':'+(s.photoAt||0));
+  if(State.me) list.push('me:'+State.me.id+':'+(State.me.photoAt||0));
+  const sig = list.sort().join('|');
+  if(!force && sig === PhotosSig) return false;
+  try{ Photos = (await api('GET','/api/photos')).photos || {}; PhotosSig = sig; return true; }catch(e){ return false; }
+}
+async function syncBirthdays(){
+  if(Date.now() - BdayState.at < 30*60000) return;
+  try{ const r = await api('GET','/api/birthdays/today'); BdayState = { date: r.date, people: r.people||[], at: Date.now() }; }catch(e){}
+}
+function birthdayBannerHtml(){
+  const ppl = BdayState.people||[]; if(!ppl.length || !State.me) return '';
+  const mine = ppl.some(p => p.id === State.me.id);
+  const others = ppl.filter(p => p.id !== State.me.id);
+  let h = '<div class="bday-banner" id="bdayBanner">';
+  if(mine) h += '<div class="bday-me">🎂🎉 Happy Birthday, '+escapeHtml(State.me.name)+'! Wishing you a wonderful year — from all of us at NAS Hotel.</div>';
+  if(others.length){
+    const names = others.map(p => '<span class="bday-who"><span class="bday-av">'+avatarHtml(p.id, p.name)+'</span><b>'+escapeHtml(p.name)+'</b></span>');
+    const list = names.length > 1 ? names.slice(0, -1).join(', ')+' and '+names[names.length-1] : names[0];
+    h += '<div class="bday-others">🎂 Today is the birthday of '+list+' — wish them a happy birthday!</div>';
+  }
+  return h + '</div>';
+}
+function birthdayText(m, d){ return m && d ? d+' '+MONTH_NAMES[m-1] : 'Not set'; }
+function birthdaySelectsHtml(idPrefix, m, d){
+  let h = '<div style="display:flex;gap:8px;">';
+  h += '<select class="text-input" id="'+idPrefix+'Day" style="flex:1"><option value="">Day</option>';
+  for(let i=1;i<=31;i++) h += '<option value="'+i+'"'+(d===i?' selected':'')+'>'+i+'</option>';
+  h += '</select><select class="text-input" id="'+idPrefix+'Month" style="flex:2"><option value="">Month</option>';
+  MONTH_NAMES.forEach((n,i) => { h += '<option value="'+(i+1)+'"'+(m===i+1?' selected':'')+'>'+n+'</option>'; });
+  return h + '</select></div>';
+}
+// Shrink a chosen picture to a 256 px square JPEG before upload.
+function shrinkPhoto(file){
+  return new Promise((resolve, reject) => {
+    if(!file || !/^image\//.test(file.type)) return reject(new Error('Choose a picture (JPEG or PNG).'));
+    const rd = new FileReader();
+    rd.onerror = () => reject(new Error('Could not read the picture.'));
+    rd.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Could not open the picture.'));
+      img.onload = () => {
+        const S = 256, side = Math.min(img.width, img.height);
+        const c = document.createElement('canvas'); c.width = S; c.height = S;
+        c.getContext('2d').drawImage(img, (img.width-side)/2, (img.height-side)/2, side, side, 0, 0, S, S);
+        resolve(c.toDataURL('image/jpeg', 0.85));
+      };
+      img.src = rd.result;
+    };
+    rd.readAsDataURL(file);
+  });
+}
+
+let AccountView = 'main'; // 'main' | 'changePassword' | 'editName' | 'birthday'
 let AccountEmailDraft = null; // kept separate from State.me.email so typing survives re-renders
 function renderAccountBody(){
   const me = State.me;
   let html = '';
   html += '<div class="account-header">'
-    +'<div class="account-avatar">'+escapeHtml(me.name.charAt(0).toUpperCase())+'</div>'
+    +'<div class="account-avatar" id="accAvatar">'+avatarHtml(me.id, me.name)+'</div>'
     +'<div class="account-name">'+escapeHtml(me.name)+'</div>'
     +'<div class="account-role">'+me.role+(me.dept && me.dept!==me.role.replace(' / Admin','')? ' — '+me.dept:'')+'</div>'
   +'</div>';
@@ -1279,6 +1343,31 @@ function renderAccountBody(){
     return html;
   }
 
+  if(AccountView==='editName'){
+    html += '<div class="field-label" style="margin-top:0;">Your name</div>';
+    html += '<input class="text-input" id="accNameInput" maxlength="60" value="'+escapeHtml(me.name)+'">';
+    html += '<div class="empty-state" style="text-align:left;padding:6px 0;font-size:12px;">Only how your name is shown changes. Your username and password stay the same.</div>';
+    html += '<button class="btn btn-primary" id="accNameSave" onclick="App.saveMyName()">SAVE NAME</button>';
+    html += '<button class="btn btn-outline" onclick="App.setAccountView(\'main\')">Cancel</button>';
+    return html;
+  }
+  if(AccountView==='birthday'){
+    html += '<div class="field-label" style="margin-top:0;">Your birthday (day and month)</div>';
+    html += birthdaySelectsHtml('accBday', me.birthMonth, me.birthDay);
+    html += '<div class="empty-state" style="text-align:left;padding:6px 0;font-size:12px;">No year is saved. On your birthday everyone sees a greeting on the Home screen.</div>';
+    html += '<button class="btn btn-primary" id="accBdaySave" onclick="App.saveMyBirthday()">SAVE BIRTHDAY</button>';
+    if(me.birthMonth) html += '<button class="btn btn-outline" onclick="App.saveMyBirthday(true)">Remove birthday</button>';
+    html += '<button class="btn btn-outline" onclick="App.setAccountView(\'main\')">Cancel</button>';
+    return html;
+  }
+
+  html += '<div class="section-title" style="margin-top:4px;">My Profile</div>';
+  html += '<input type="file" id="accPhotoFile" accept="image/*" style="display:none" onchange="App.uploadMyPhoto(this.files[0])">';
+  html += '<button class="btn btn-secondary" id="accPhotoBtn" onclick="document.getElementById(\'accPhotoFile\').click()">📷 '+(Photos[me.id]?'Change Photo':'Add Photo')+'</button>';
+  if(Photos[me.id]) html += '<button class="btn btn-outline" id="accPhotoRemove" onclick="App.removeMyPhoto()">Remove Photo</button>';
+  html += '<button class="btn btn-secondary" id="accEditName" onclick="App.setAccountView(\'editName\')">✎ Edit My Name</button>';
+  html += '<button class="btn btn-secondary" id="accBirthday" onclick="App.setAccountView(\'birthday\')">🎂 Birthday: '+birthdayText(me.birthMonth, me.birthDay)+'</button>';
+  html += '<div class="section-title">Security</div>';
   html += '<button class="btn btn-secondary" onclick="App.setAccountView(\'changePassword\')">Change Password</button>';
 
   if(isAdmin()){
@@ -1394,7 +1483,7 @@ const MANAGER_DEPTS = ['Management', 'Reception', 'Housekeeping', 'Maintenance',
 function adminCardHtml(u){
   let html = '<div class="um-card'+(u.resetRequested?' flagged':'')+'">';
   html += '<div class="um-top">'
-    +'<div><div class="um-name">'+escapeHtml(u.name)+'</div><div class="um-user">@'+escapeHtml(u.username)+'</div></div>'
+    +'<div style="display:flex;gap:10px;align-items:center;"><div class="um-av" id="adminAv-'+u.id+'">'+avatarHtml(u.id, u.name)+'</div><div><div class="um-name">'+escapeHtml(u.name)+'</div><div class="um-user">@'+escapeHtml(u.username)+'</div></div></div>'
     +'<div class="um-status '+(u.status==='ACTIVE'?'active':'disabled')+'">'+(u.status==='ACTIVE'?'ACTIVE':'DISABLED')+'</div>'
   +'</div>';
   html += '<div class="um-meta">'+u.role+'<span class="sep">&middot;</span>'+(u.lastLogin ? 'Last login '+escapeHtml(new Date(u.lastLogin).toLocaleString()) : 'Never logged in')+'</div>';
@@ -1406,10 +1495,17 @@ function adminCardHtml(u){
         : '<button class="um-actionbtn safe" onclick="App.adminEnable(\''+u.id+'\')">Enable</button>')
     +'<button class="um-actionbtn" onclick="App.adminStartRoleChange(\''+u.id+'\')">Change Role</button>'
     +'<button class="um-actionbtn" id="adminEditName-'+u.id+'" onclick="App.adminStartNameEdit(\''+u.id+'\')">Edit Name</button>'
+    +'<button class="um-actionbtn" id="adminBday-'+u.id+'" onclick="App.adminStartBdayEdit(\''+u.id+'\')">🎂 '+(u.birthMonth?birthdayText(u.birthMonth,u.birthDay):'Birthday')+'</button>'
     +(u.role==='Manager' ? '<button class="um-actionbtn" id="adminEditDept-'+u.id+'" onclick="App.adminStartDeptEdit(\''+u.id+'\')">Department</button>' : '')
   +'</div>';
   if(u.role==='Manager') html += '<div class="um-meta" id="adminDept-'+u.id+'">Department: <b>'+escapeHtml(u.dept||'Management')+'</b></div>';
   if(AdminState.roleEditId===u.id) html += adminRoleEditHtml(u);
+  if(AdminState.bdayEditId===u.id){
+    html += '<div class="um-card" style="margin-top:8px;"><div class="field-label">Birthday (day and month)</div>'+birthdaySelectsHtml('adminBday', u.birthMonth, u.birthDay)
+      +'<button class="btn btn-primary" id="adminBdaySave" onclick="App.adminSaveBday(\''+u.id+'\')">SAVE BIRTHDAY</button>'
+      +(u.birthMonth?'<button class="btn btn-outline" onclick="App.adminSaveBday(\''+u.id+'\',true)">Remove</button>':'')
+      +'<button class="btn btn-outline" onclick="App.adminCancelBdayEdit()">Cancel</button></div>';
+  }
   if(AdminState.deptEditId===u.id){
     html += '<div class="um-card" style="margin-top:8px;"><div class="field-label">Manager\'s department</div>'
       +'<div class="chip-row">'+MANAGER_DEPTS.map(d=>'<button class="chip'+(AdminState.deptDraft===d?' selected':'')+'" data-dept="'+d+'" onclick="App.adminPickDept(\''+d+'\')">'+d+'</button>').join('')+'</div>'
@@ -1718,6 +1814,8 @@ function renderHome(){
   else if(isReception()) renderHomeReception();
   else if(isOpsStaff()) renderHomeStaff();
   else renderHomeAccounts();
+  const b = birthdayBannerHtml(), main = document.getElementById('mainArea');
+  if(b && main) main.insertAdjacentHTML('afterbegin', b);
 }
 
 function renderHomeAdmin(){
@@ -1943,7 +2041,7 @@ function renderMain(){
   document.getElementById('greetingRight').textContent = g.dateStr+' • '+g.timeStr;
   document.getElementById('userChipText').textContent = empName || '—';
   const avatarEl = document.getElementById('userChipAvatar');
-  if(avatarEl) avatarEl.textContent = empName ? empName.charAt(0).toUpperCase() : '—';
+  if(avatarEl){ if(State.me && Photos[State.me.id]) avatarEl.innerHTML = avatarHtml(State.me.id, empName); else avatarEl.textContent = empName ? empName.charAt(0).toUpperCase() : '—'; }
   const notifCount = notificationCount();
   const badgeEl = document.getElementById('bellBadge');
   if(badgeEl){ badgeEl.textContent = notifCount>99?'99+':String(notifCount); badgeEl.classList.toggle('hidden', notifCount===0); }
@@ -2118,6 +2216,8 @@ async function refreshData(){
     }
     State.tasks = fetchedTasks;
     State.staff = staffRes.staff;
+    if(meRes && meRes.user && State.me && meRes.user.id === State.me.id){ State.me.photoAt = meRes.user.photoAt; State.me.name = meRes.user.name; State.me.birthMonth = meRes.user.birthMonth; State.me.birthDay = meRes.user.birthDay; }
+    await Promise.all([syncPhotos(), syncBirthdays()]);
   }catch(e){
     if(e.status===401 || e.status===403){ App.logout(true); return; }
   }
@@ -2295,6 +2395,38 @@ const App = {
   // ---- ACCOUNT ----
   openAccount(){ AccountView = 'main'; AccountEmailDraft = null; showModal('Account', renderAccountBody()); },
   setAccountView(v){ AccountView = v; refreshModalBody(renderAccountBody()); },
+  async saveMyName(){
+    const el = document.getElementById('accNameInput'); const name = (el ? el.value : '').trim();
+    try{ const r = await api('PATCH','/api/me/name',{ name }); State.me.name = r.profile.name; AccountView='main'; refreshModalBody(renderAccountBody()); showToast('Name updated'); renderMain(); refreshData(); }
+    catch(e){ showToast(e.message); }
+  },
+  async saveMyBirthday(clear){
+    let body = { month: null, day: null };
+    if(!clear){ const m = Number((document.getElementById('accBdayMonth')||{}).value), d = Number((document.getElementById('accBdayDay')||{}).value);
+      if(!m || !d){ showToast('Choose the day and the month.'); return; } body = { month: m, day: d }; }
+    try{ const r = await api('PUT','/api/me/birthday', body); State.me.birthMonth = r.profile.birthMonth; State.me.birthDay = r.profile.birthDay; BdayState.at = 0; AccountView='main'; refreshModalBody(renderAccountBody()); showToast(clear?'Birthday removed':'Birthday saved'); await syncBirthdays(); renderMain(); }
+    catch(e){ showToast(e.message); }
+  },
+  async uploadMyPhoto(file){
+    try{ const photo = await shrinkPhoto(file); const r = await api('PUT','/api/me/photo',{ photo });
+      State.me.photoAt = r.profile.photoAt; Photos[State.me.id] = r.profile.photo; PhotosSig = null;
+      refreshModalBody(renderAccountBody()); renderMain(); showToast('Photo updated'); }
+    catch(e){ showToast(e.message); }
+  },
+  async removeMyPhoto(){
+    if(!confirm('Remove your profile photo?')) return;
+    try{ const r = await api('DELETE','/api/me/photo'); State.me.photoAt = null; delete Photos[State.me.id]; PhotosSig = null; refreshModalBody(renderAccountBody()); renderMain(); showToast('Photo removed'); }
+    catch(e){ showToast(e.message); }
+  },
+  adminStartBdayEdit(id){ AdminState.bdayEditId=id; renderAdminScreen(); },
+  adminCancelBdayEdit(){ AdminState.bdayEditId=null; renderAdminScreen(); },
+  async adminSaveBday(id, clear){
+    let body = { month: null, day: null };
+    if(!clear){ const m = Number((document.getElementById('adminBdayMonth')||{}).value), d = Number((document.getElementById('adminBdayDay')||{}).value);
+      if(!m || !d){ showToast('Choose the day and the month.'); return; } body = { month: m, day: d }; }
+    try{ await api('PATCH','/api/users/'+id+'/birthday', body); AdminState.bdayEditId=null; BdayState.at = 0; showToast(clear?'Birthday removed':'Birthday saved'); await App.loadAdminUsers(); renderAdminScreen(); }
+    catch(e){ showToast(e.message); }
+  },
   async submitAccountPasswordChange(){
     const cur = document.getElementById('accCurPass').value;
     const p1 = document.getElementById('accNewPass').value;
