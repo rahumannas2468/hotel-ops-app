@@ -247,7 +247,7 @@ async function rLoad(force){
   const st = RosterState.status; const v = RosterState.view;
   if(!RosterState.monthStart){ const t = st.today; RosterState.monthStart = t.slice(0, 8) + '01'; RosterState.weekStart = rAdd(t, -rDow(t)); }
   try{
-    if((v === 'month' || v === 'week') && st.perms.propose && !RosterState.shiftTypes) RosterState.shiftTypes = (await api('GET', '/api/roster/shift-types')).shiftTypes;
+    if((v === 'month' || v === 'week') && st.perms.edit && !RosterState.shiftTypes) RosterState.shiftTypes = (await api('GET', '/api/roster/shift-types')).shiftTypes;
     // Month view names its colours from the shift types; anyone may read them. Falls back to the built-in presets.
     if(v === 'month' && !RosterState.shiftTypes){ try{ RosterState.shiftTypes = (await api('GET', '/api/roster/shift-types')).shiftTypes; }catch(e){ RosterState.shiftTypes = null; } }
     if(v === 'month' || v === 'week'){
@@ -300,7 +300,7 @@ function renderRosterScreen(force){
     more.forEach(([k, l]) => { h += '<button class="filter-chip' + (RosterState.view === k ? ' active' : '') + '" style="font-size:12px" onclick="App.rView(\'' + k + '\')">' + l + '</button>'; });
     h += '</div>';
   }
-  if(p.propose && !['month', 'week'].includes(RosterState.view)) h += '<button class="rs-btn pri" style="width:100%;margin:8px 0 2px;padding:10px" onclick="App.rStartEdit()">✎ Edit schedule</button>';
+  if(p.edit && !['month', 'week'].includes(RosterState.view)) h += '<button class="rs-btn pri" style="width:100%;margin:8px 0 2px;padding:10px" onclick="App.rStartEdit()">✎ Edit schedule</button>';
   if(RosterState.error) h += '<div class="rs-banner rs-bad">' + escapeHtml(RosterState.error) + '</div>';
   const v = RosterState.view;
   if(v === 'month') h += rMonthHtml();
@@ -352,23 +352,29 @@ function rGrid(days, { times = false, month = false } = {}){
       const c = (d.cells[s.id] || {})[day]; const pp = (pend[s.id] || {})[day];
       const ed = RosterState.edits[s.id + '|' + day];
       const w = rDow(day); const mc = month ? ((w === 5 || w === 6) ? ' we' : '') + (day === d.today ? ' today' : '') : '';
-      if(rCanEdit(day)) h += '<td class="rs-tap' + (ed ? ' rs-ed' : '') + mc + '" onclick="App.rEditCell(\'' + escapeHtml(s.id) + '\',\'' + day + '\')">' + chip(ed || c, ed ? null : pp) + '</td>';
+      if(rCanEdit(day, s.department)) h += '<td class="rs-tap' + (ed ? ' rs-ed' : '') + mc + '" onclick="App.rEditCell(\'' + escapeHtml(s.id) + '\',\'' + day + '\')">' + chip(ed || c, ed ? null : pp) + '</td>';
       else h += '<td' + (mc ? ' class="' + mc.trim() + '"' : '') + '>' + chip(c, pp) + '</td>';
     });
     h += '</tr>';
   });
   return h + '</tbody></table></div>';
 }
-/* ---------- Manager edit mode: tap cells, then send all changes to the Owner in one go ---------- */
-function rCanEdit(day){ const st = RosterState.status; return !!(st && st.perms.propose && day >= st.today && day <= st.horizonEnd); }
+/* ---------- Manager edit mode: tap cells, then send all changes to the Owner in one go ----------
+   Owner direct change (2026-11): the Owner (final approver) uses the same edit mode; saving applies at once.
+   A proposer who is not the Manager may only edit staff of their own department (perms.editDepts). */
+function rDirect(){ const st = RosterState.status; return !!(st && st.perms.ownerDirect); }
+function rCanEditDept(dept){ const p = RosterState.status.perms; return !p.editDepts || p.editDepts.includes(dept); }
+function rCanEdit(day, dept){ const st = RosterState.status; return !!(st && st.perms.edit && day >= st.today && day <= st.horizonEnd && (dept === undefined || rCanEditDept(dept))); }
 function rEditCount(){ return Object.keys(RosterState.edits).length; }
 function rSame(a, b){ return a && b && a.kind === b.kind && (a.kind !== 'SHIFT' || (a.start === b.start && a.end === b.end)); }
 function rStaffOf(id){ return ((RosterState.data && RosterState.data.staff) || []).find(x => x.id === id); }
 function rEditBarHtml(){
-  if(!RosterState.status.perms.propose) return '';
-  const n = rEditCount();
-  if(!n) return '<div class="rs-banner rs-info" style="margin:6px 0">✎ Tap any day to change a shift. When you are done, send all changes to the Owner in one go.</div>';
-  return '<div class="rs-editbar"><span>✎ <b>' + n + '</b> change' + (n > 1 ? 's' : '') + ' not sent yet</span><span class="rs-row"><button class="rs-btn" onclick="App.rClearEdits()">Clear</button><button class="rs-btn pri" onclick="App.rOpenReview()">Review &amp; send ›</button></span></div>';
+  const p = RosterState.status.perms;
+  if(!p.edit) return '';
+  const n = rEditCount(), direct = rDirect();
+  const scope = p.editDepts ? ' You can change ' + escapeHtml(p.editDepts.join(', ')) + ' staff only.' : '';
+  if(!n) return '<div class="rs-banner rs-info" id="rsEditHint" style="margin:6px 0">✎ Tap any day to change a shift. ' + (direct ? 'When you are done, save: as Owner your changes apply immediately (no approval step).' : 'When you are done, send all changes to the Owner in one go.') + scope + '</div>';
+  return '<div class="rs-editbar"><span>✎ <b>' + n + '</b> change' + (n > 1 ? 's' : '') + ' not ' + (direct ? 'saved' : 'sent') + ' yet</span><span class="rs-row"><button class="rs-btn" onclick="App.rClearEdits()">Clear</button><button class="rs-btn pri" onclick="App.rOpenReview()">' + (direct ? 'Review &amp; save ›' : 'Review &amp; send ›') + '</button></span></div>';
 }
 function rSheetHtml(){
   const sh = RosterState.sheet; if(!sh) return '';
@@ -396,7 +402,8 @@ function rReviewHtml(){
   const r = RosterState.reviewChecks;
   const list = Object.values(RosterState.edits).sort((a, b) => (a.date + a.userId).localeCompare(b.date + b.userId));
   let h = '<div class="rs-sheet-bg" onclick="App.rCloseReview()"></div><div class="rs-sheet" style="max-height:85vh;overflow:auto">';
-  h += '<div class="rs-row" style="justify-content:space-between"><b style="font-size:15px">Send ' + list.length + ' change' + (list.length > 1 ? 's' : '') + ' to the Owner</b><button class="rs-btn" onclick="App.rCloseReview()">✕</button></div>';
+  const direct = rDirect();
+  h += '<div class="rs-row" style="justify-content:space-between"><b style="font-size:15px">' + (direct ? 'Apply ' : 'Send ') + list.length + ' change' + (list.length > 1 ? 's' : '') + (direct ? ' now' : ' to the Owner') + '</b><button class="rs-btn" onclick="App.rCloseReview()">✕</button></div>';
   list.forEach(e => {
     const s = rStaffOf(e.userId); const cur = (RosterState.data.cells[e.userId] || {})[e.date];
     const errs = r ? r.errors.filter(x => x.userId === e.userId && x.date === e.date) : [];
@@ -406,12 +413,13 @@ function rReviewHtml(){
   if(r){
     const other = r.errors.filter(x => !x.userId);
     other.forEach(x => { h += '<div class="rs-banner rs-bad">✗ ' + escapeHtml(x.message) + '</div>'; });
-    if(r.needsOverride) h += '<div class="rs-banner rs-warn">Staffing falls below an approved minimum. You can still send it; the Owner decides.</div>';
+    if(r.needsOverride && direct) h += '<div class="rs-banner rs-bad" style="margin-top:8px">Staffing falls below an approved minimum. You may apply it only with a staffing override and a reason (recorded in the audit log).</div><textarea id="rsOverride" class="rs-in" style="width:100%" rows="2" placeholder="Override reason (required)" oninput="RosterState.override=this.value">' + escapeHtml(RosterState.override) + '</textarea>';
+    else if(r.needsOverride) h += '<div class="rs-banner rs-warn">Staffing falls below an approved minimum. You can still send it; the Owner decides.</div>';
     r.warnings.slice(0, 5).forEach(x => { h += '<div class="rs-banner rs-warn">! ' + escapeHtml(x.message) + '</div>'; });
   } else h += '<div class="rs-note">Checking…</div>';
-  h += '<div class="rs-note" style="margin-top:10px">Reason (the Owner will see this)</div><textarea id="rsReason" class="rs-in" style="width:100%" rows="2" oninput="RosterState.reason=this.value">' + escapeHtml(RosterState.reason) + '</textarea>';
+  h += '<div class="rs-note" style="margin-top:10px">' + (direct ? 'Reason (kept in the change record)' : 'Reason (the Owner will see this)') + '</div><textarea id="rsReason" class="rs-in" style="width:100%" rows="2" oninput="RosterState.reason=this.value">' + escapeHtml(RosterState.reason) + '</textarea>';
   const blocked = !r || (r.errors.length && !r.needsOverride) || RosterState.sending;
-  h += '<button id="rsSend" class="rs-btn pri" style="width:100%;margin-top:10px;padding:12px;font-size:14px" ' + (blocked ? 'disabled' : '') + ' onclick="App.rSendEdits()">' + (RosterState.sending ? 'Sending…' : 'Send to Owner for approval') + '</button>';
+  h += '<button id="rsSend" class="rs-btn pri" style="width:100%;margin-top:10px;padding:12px;font-size:14px" ' + (blocked ? 'disabled' : '') + ' onclick="App.rSendEdits()">' + (RosterState.sending ? (direct ? 'Saving…' : 'Sending…') : (direct ? (r && r.needsOverride ? 'Apply now with staffing override' : 'Apply now · no approval needed') : 'Send to Owner for approval')) + '</button>';
   if(r && r.errors.length && !r.needsOverride) h += '<div class="rs-note">Fix the red items first.</div>';
   return h + '</div>';
 }
@@ -495,7 +503,11 @@ function rDetailHtml(){
   }
   if(mine && ['DRAFT', 'PENDING_ACCOUNTS', 'PENDING_OWNER', 'REJECTED', 'STALE'].includes(c.status)){
     h += '<div class="rs-row" style="margin:8px 0">';
-    if(c.status === 'DRAFT') h += '<button class="rs-btn pri" ' + (c.checks && c.checks.errors.length && !c.checks.needsOverride ? 'disabled' : '') + ' onclick="App.rSubmit()">Submit for approval →</button>';
+    if(c.status === 'DRAFT' && p.ownerDirect){
+      if(c.checks && c.checks.needsOverride) h += '</div><div class="rs-banner rs-bad">Staffing falls below an approved minimum. You may apply it only with a staffing override and a reason (recorded in the audit log).</div><textarea id="rsOverride" class="rs-in" style="width:100%" rows="2" placeholder="Override reason (required)" oninput="RosterState.override=this.value">' + escapeHtml(RosterState.override) + '</textarea><div class="rs-row" style="margin:8px 0">';
+      h += '<button class="rs-btn pri" ' + (c.checks && c.checks.errors.length && !c.checks.needsOverride ? 'disabled' : '') + ' onclick="App.rSubmit()">Apply now (Owner direct change) →</button>';
+    }
+    else if(c.status === 'DRAFT') h += '<button class="rs-btn pri" ' + (c.checks && c.checks.errors.length && !c.checks.needsOverride ? 'disabled' : '') + ' onclick="App.rSubmit()">Submit for approval →</button>';
     h += '<button class="rs-btn" onclick="App.rEdit()">' + (['REJECTED', 'STALE'].includes(c.status) ? 'Revise as new revision' : 'Edit (resets approvals)') + '</button>';
     if(['DRAFT', 'PENDING_ACCOUNTS', 'PENDING_OWNER'].includes(c.status)) h += '<button class="rs-btn bad" onclick="App.rWithdraw()">Withdraw</button>';
     h += '</div>';
@@ -505,10 +517,11 @@ function rDetailHtml(){
 function rDraftHtml(){
   const dr = RosterState.draft, d = RosterState.data, st = RosterState.status;
   if(!d) return '<div class="rs-note">Loading…</div>';
-  let h = '<div class="rs-banner rs-warn">The approved schedule does not change until the Owner approves. Staff keep seeing the current schedule.</div>';
+  let h = rDirect() ? '<div class="rs-banner rs-info">As Owner, your saved change applies immediately when you press Apply now (no approval step).</div>'
+    : '<div class="rs-banner rs-warn">The approved schedule does not change until the Owner approves. Staff keep seeing the current schedule.</div>';
   h += '<div class="rs-card"><b style="font-size:13px">' + (dr.id ? 'Edit proposal (a new revision)' : 'New schedule change') + '</b>';
   h += '<div class="rs-row" style="margin-top:8px"><select id="rsUser" class="rs-in" onchange="App.rPickUser(this.value)"><option value="">Employee…</option>'
-    + d.staff.map(s => '<option value="' + escapeHtml(s.id) + '"' + (dr.pick.userId === s.id ? ' selected' : '') + '>' + escapeHtml(s.name + ' · ' + s.department) + '</option>').join('') + '</select>'
+    + d.staff.filter(s => rCanEditDept(s.department)).map(s => '<option value="' + escapeHtml(s.id) + '"' + (dr.pick.userId === s.id ? ' selected' : '') + '>' + escapeHtml(s.name + ' · ' + s.department) + '</option>').join('') + '</select>'
     + '<input id="rsDate" type="date" class="rs-in" min="' + st.today + '" max="' + st.horizonEnd + '" value="' + escapeHtml(dr.pick.date) + '" onchange="RosterState.draft.pick.date=this.value"></div>';
   const selStaff = d.staff.find(x => x.id === dr.pick.userId);
   const types = (RosterState.shiftTypes || []).filter(t => selStaff && t.dept === selStaff.department);
@@ -562,6 +575,7 @@ Object.assign(App, {
   async rSendEdits(){
     const reason = String(RosterState.reason || '').trim();
     if(!reason){ showToast('Please write a short reason.'); return; }
+    if(rDirect()) return App.rApplyDirect(reason);
     RosterState.sending = true; renderRosterScreen(true);
     try{
       const c = await api('POST', '/api/roster/changes', { reason, items: App.rEditItems() });
@@ -572,6 +586,34 @@ Object.assign(App, {
       showToast(n + ' change' + (n > 1 ? 's' : '') + ' sent to the Owner for approval');
     }catch(e){
       RosterState.reviewChecks = (e.data && e.data.checks) || { errors: [{ message: e.message }], warnings: [] };
+    }
+    RosterState.sending = false; renderRosterScreen(true);
+  },
+  // Owner direct change: one draft (re-used if the Owner has to add an override reason), then submit = applied at once.
+  async rApplyDirect(reason){
+    const r = RosterState.reviewChecks;
+    const body = {};
+    if(r && r.needsOverride){
+      if(!String(RosterState.override || '').trim()){ showToast('Write the override reason first.'); return; }
+      body.override = true; body.overrideReason = RosterState.override;
+    }
+    RosterState.sending = true; renderRosterScreen(true);
+    try{
+      const items = App.rEditItems();
+      let id = RosterState.directDraftId;
+      if(id){ try{ await api('PUT', '/api/roster/changes/' + id, { reason, items }); }catch(e){ id = null; } }
+      if(!id){ id = (await api('POST', '/api/roster/changes', { reason, items })).change.id; }
+      RosterState.directDraftId = id;
+      await api('POST', '/api/roster/changes/' + id + '/submit', body);
+      const n = rEditCount();
+      RosterState.edits = {}; RosterState.review = false; RosterState.reviewChecks = null; RosterState.reason = 'Schedule update'; RosterState.override = ''; RosterState.directDraftId = null;
+      RosterState.dataKey = null; RosterState.changes = null; RosterState.cov = null;
+      showToast(n + ' change' + (n > 1 ? 's' : '') + ' applied · roster updated');
+    }catch(e){
+      // Re-check so the sheet shows the live state (e.g. the staffing override box) next to the server's message.
+      let ck = null; try{ ck = await api('POST', '/api/roster/validate', { items: App.rEditItems() }); }catch(_){ ck = null; }
+      RosterState.reviewChecks = ck ? Object.assign({}, ck, { errors: ck.errors.length ? ck.errors : [{ message: e.message }] }) : { errors: [{ message: e.message }], warnings: [] };
+      showToast(e.message);
     }
     RosterState.sending = false; renderRosterScreen(true);
   },
@@ -607,7 +649,14 @@ Object.assign(App, {
   rEdit(){ const c = RosterState.detail;
     RosterState.draft = { id: c.id, urgent: c.urgent, reason: c.reason, items: c.items.map(i => ({ userId: i.userId, date: i.date, kind: i.new.kind, start: i.new.start, end: i.new.end })), pick: { userId: '', date: RosterState.status.today, preset: 'E', start: '15:00', end: '23:00' }, checks: null };
     RosterState.view = 'new'; RosterState.data = null; renderRosterScreen(true); },
-  async rSubmit(){ try{ await api('POST', '/api/roster/changes/' + RosterState.detail.id + '/submit'); showToast('Submitted to the Owner'); }catch(e){ showToast(e.message); } await App.rOpen(RosterState.detail.id); },
+  async rSubmit(){ const c = RosterState.detail, direct = rDirect(); const body = {};
+    if(direct && c.checks && c.checks.needsOverride){
+      if(!String(RosterState.override || '').trim()){ showToast('Write the override reason first.'); return; }
+      body.override = true; body.overrideReason = RosterState.override;
+    }
+    try{ await api('POST', '/api/roster/changes/' + c.id + '/submit', body); showToast(direct ? 'Applied · roster updated' : 'Submitted to the Owner');
+      if(direct){ RosterState.override = ''; RosterState.data = null; RosterState.dataKey = null; RosterState.cov = null; }
+    }catch(e){ showToast(e.message); } await App.rOpen(c.id); },
   async rWithdraw(){ try{ await api('POST', '/api/roster/changes/' + RosterState.detail.id + '/withdraw'); showToast('Withdrawn'); }catch(e){ showToast(e.message); } await App.rOpen(RosterState.detail.id); },
   async rDecide(act){ const c = RosterState.detail;
     const body = { revision: c.revision, note: RosterState.note };

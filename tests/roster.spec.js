@@ -110,7 +110,10 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     const chS = await call('saudi', 'GET', '/api/roster/changes');
     log('Employee cannot list proposals (403)', !chS.ok && chS.status === 403);
     const nProp = await call('nasser', 'POST', '/api/roster/changes', { reason: 'x', items: [{ userId: 'saudi', date: D, kind: 'OFF' }] });
-    log('Owner without roster.propose cannot propose (decision A)', !nProp.ok && nProp.status === 403);
+    // Changed 2026-11 (Owner direct change): an Owner WITH roster.final_approve may now edit directly; this only creates
+    // the Owner's private draft (nothing applies until the Owner submits it). Removed again so later steps are unaffected.
+    log('Owner with final approval may start a direct change (draft only, roster unchanged)', nProp.ok && nProp.data.change.status === 'DRAFT' && cellDb('saudi', D).kind === 'SHIFT', JSON.stringify(nProp.error || ''));
+    if (nProp.ok) { db.prepare('DELETE FROM roster_change_items WHERE change_id=?').run(nProp.data.change.id); db.prepare('DELETE FROM roster_changes WHERE id=?').run(nProp.data.change.id); }
 
     // ================================================== validation
     const v = (items) => call('maha', 'POST', '/api/roster/validate', { items });
@@ -231,7 +234,11 @@ const dow = (s) => new Date(s + 'T00:00:00Z').getUTCDay();
     const pA = await call('ahmad', 'POST', '/api/roster/changes', { reason: 'SoD', items: [{ userId: 'abdulhalim', date: H, kind: 'OFF' }] });
     const pO = await call('nasser', 'POST', '/api/roster/changes', { reason: 'SoD', items: [{ userId: 'abdulhalim', date: H, kind: 'OFF' }] });
     log('SoD: a stray propose grant still does not let the Accountant propose (403)', !pA.ok && pA.status === 403);
-    log('SoD: a stray propose grant still does not let the Owner propose (403)', !pO.ok && pO.status === 403);
+    // Changed 2026-11 (Owner direct change): this Owner holds roster.final_approve, so the call is accepted as an Owner
+    // direct change; the stray roster.propose grant is still ignored (perms.propose stays false).
+    const meO = await call('nasser', 'GET', '/api/roster/status');
+    log('SoD: a stray propose grant still does not make the Owner a proposer (Owner edits only as a direct change)', pO.ok && meO.data.perms.propose === false && meO.data.perms.ownerDirect === true, JSON.stringify(pO.error || meO.data.perms));
+    if (pO.ok) { db.prepare('DELETE FROM roster_change_items WHERE change_id=?').run(pO.data.change.id); db.prepare('DELETE FROM roster_changes WHERE id=?').run(pO.data.change.id); }
     const meA = await call('ahmad', 'GET', '/api/roster/status');
     log('SoD: the Accountant\'s UI permissions show propose = false', meA.ok && meA.data.perms && meA.data.perms.propose === false, JSON.stringify(meA.data && meA.data.perms));
     db.prepare(`DELETE FROM roster_permissions WHERE perm='roster.propose' AND granted_by='test'`).run();

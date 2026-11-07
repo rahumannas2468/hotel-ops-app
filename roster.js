@@ -8,6 +8,13 @@
      -> Owner approves (single, final step; Accounts is not involved)
      -> the live roster changes in ONE transaction.
    Until the Owner approves, the previously approved roster stays active.
+   Owner direct change (2026-11): an Owner / Admin who holds
+   roster.final_approve edits with the same screens; on submit the change is
+   applied at once through the SAME activation path as an Owner approval
+   (same checks, one transaction, an 'owner' approval row noted "Owner direct
+   change", audit roster_change.owner_direct, same employee notifications).
+   A proposer who is not the Manager (roster.propose grant) may only change
+   staff of their own department.
 
    Safety
    - Purely additive: CREATE TABLE IF NOT EXISTS only. The legacy `shifts`
@@ -202,10 +209,30 @@ function proposeBarred(u){ return u.role === 'Accounts' || isOwnerAdmin(u); }
 function canPropose(u){ return !proposeBarred(u) && (u.role === 'Manager' || hasPerm(u.id, 'roster.propose')); }
 function isAccounts(u){ return u.role === 'Accounts'; }
 function canFinalApprove(u){ return isOwnerAdmin(u) && hasPerm(u.id, 'roster.final_approve'); }
+// Owner direct change: the final approver edits the schedule directly (no approval step).
+function isOwnerDirect(u){ return canFinalApprove(u); }
+function canEditSchedule(u){ return canPropose(u) || isOwnerDirect(u); }
+// Departments a user may change: null = all (Owner direct, Manager); a roster.propose
+// grantee only their own department; nobody else any.
+function editDeptsFor(u){
+  if(isOwnerDirect(u) || (canPropose(u) && u.role === 'Manager')) return null;
+  return canPropose(u) ? [u.department] : [];
+}
+function deptScopeError(actor, items){
+  const depts = editDeptsFor(actor);
+  if(!depts) return null;
+  for(const it of items){
+    const t = getUser(it.userId);
+    if(t && !depts.includes(t.department))
+      return fail(400, `You can only change the schedule of ${depts.join(', ') || 'your department'} staff. ${t.name} is in ${t.department}.`, { userId: t.id });
+  }
+  return null;
+}
 // Who sees all departments and pending changes.
 function isPrivileged(u){ return isOwnerAdmin(u) || u.role === 'Manager' || isAccounts(u) || canPropose(u); }
 function permsFor(u){
-  return { propose: canPropose(u), accounts: isAccounts(u), finalApprove: canFinalApprove(u), admin: isOwnerAdmin(u), privileged: isPrivileged(u) };
+  return { propose: canPropose(u), accounts: isAccounts(u), finalApprove: canFinalApprove(u), admin: isOwnerAdmin(u), privileged: isPrivileged(u),
+    edit: canEditSchedule(u), ownerDirect: isOwnerDirect(u), editDepts: editDeptsFor(u) };
 }
 
 /* ---------- live roster ---------- */
@@ -388,11 +415,12 @@ function writeItems(changeId, items){
 function fail(code, error, extra){ return Object.assign({ code, error }, extra || {}); }
 
 function createChange(actor, body){
-  if(!canPropose(actor)) return fail(403, 'Only the Manager (or an authorised proposer) can propose schedule changes.');
+  if(!canEditSchedule(actor)) return fail(403, 'Only the Manager (or an authorised proposer) can propose schedule changes.');
   const reason = String(body.reason || '').trim();
   if(!reason) return fail(400, 'A reason is required.');
   if(reason.length > 500) return fail(400, 'Reason is too long (max 500).');
   const items = (Array.isArray(body.items) ? body.items : []).map(normItem);
+  const scope = deptScopeError(actor, items); if(scope) return scope;
   const v = validateItems(items);
   // Drafts may be saved with warnings, never with structural errors on unknown people/dates.
   const hard = v.errors.filter(e => /not on the roster|YYYY-MM-DD|Past dates|outside|same day is listed|Add at least|Too many|no approved roster/.test(e.message));
@@ -420,6 +448,7 @@ function editChange(actor, id, body){
   if(!reason) return fail(400, 'A reason is required.');
   const items = Array.isArray(body.items) ? body.items.map(normItem) : null;
   if(items){
+    const scope = deptScopeError(actor, items); if(scope) return scope;
     const v = validateItems(items, { excludeChangeId: id });
     const hard = v.errors.filter(e => /not on the roster|YYYY-MM-DD|Past dates|outside|same day is listed|Add at least|Too many|no approved roster/.test(e.message));
     if(hard.length) return fail(400, hard[0].message, { checks: v });
@@ -435,11 +464,13 @@ function editChange(actor, id, body){
   return { change: changeObj(changeRow(id)) };
 }
 
-function submitChange(actor, id){
+function submitChange(actor, id, body = {}){
   const row = changeRow(id);
   if(!row) return fail(404, 'Proposal not found.');
   if(row.proposer_id !== actor.id) return fail(403, 'Only the proposer can submit this proposal.');
   if(row.status !== 'DRAFT') return fail(409, 'Only a draft can be submitted.');
+  const scope = deptScopeError(actor, itemsOf(id).map(i => ({ userId: i.user_id }))); if(scope) return scope;
+  if(isOwnerDirect(actor)) return applyOwnerDirect(actor, row, body || {});
   const obj = changeObj(row);
   if(obj.checks.errors.length && !obj.checks.needsOverride) return fail(400, 'Fix the blocking issues before submitting.', { checks: obj.checks });
   // Shift changes: Manager proposes -> Owner approves (single step; Accounts is not involved).
@@ -528,7 +559,27 @@ function decide(actor, id, body, decision){
     return { change: changeObj(changeRow(id)) };
   }
 
-  // Final approval: atomic activation with a stale check on every item.
+  return activate(actor, row, items, v, { note, overrideReason, direct: false });
+}
+
+// Owner direct change: the Owner's own draft is checked exactly like an approval
+// and activated at once through activate() (no PENDING_OWNER step).
+function applyOwnerDirect(actor, row, body){
+  const id = row.id;
+  const items = itemsOf(id);
+  if(items.some(i => i.user_id === actor.id)) return fail(403, 'You cannot approve or reject a change to your own schedule.');
+  const v = validateItems(items.map(i => ({ userId: i.user_id, date: i.work_date, kind: i.new_kind, start: i.new_start, end: i.new_end })), { excludeChangeId: id });
+  if(v.errors.length && !v.needsOverride) return fail(400, 'Fix the blocking issues first: ' + v.errors[0].message, { checks: v });
+  const overrideReason = String(body.overrideReason || '').trim().slice(0, 500);
+  if(v.needsOverride && !(body.override === true && overrideReason))
+    return fail(409, 'Staffing falls below an approved minimum. Give a reason for the staffing override to apply this change.', { checks: v, overrideRequired: true });
+  db.prepare('UPDATE roster_changes SET submitted_at=?, updated_at=? WHERE id=?').run(Date.now(), Date.now(), id);
+  return activate(actor, changeRow(id), items, v, { note: 'Owner direct change', overrideReason, direct: true });
+}
+
+// Owner activation (approval or Owner direct change): atomic, with a stale check on every item.
+function activate(actor, row, items, v, { note, overrideReason, direct }){
+  const id = row.id, now = Date.now();
   const staleItem = items.find(i => { const c = cell(i.user_id, i.work_date) || {};
     return (c.kind || null) !== i.old_kind || (c.start || null) !== i.old_start || (c.end || null) !== i.old_end; });
   if(staleItem){
@@ -549,9 +600,9 @@ function decide(actor, id, body, decision){
     db.prepare('UPDATE roster_changes SET status=?, decided_at=?, updated_at=? WHERE id=?').run('APPROVED', now, now, id);
     db.exec('COMMIT');
   }catch(e){ db.exec('ROLLBACK'); throw e; }
-  AUDIT.logAudit(actor.id, 'roster_change.approve_owner', 'roster_change', String(id), `activated ${items.length} day(s)`);
+  AUDIT.logAudit(actor.id, direct ? 'roster_change.owner_direct' : 'roster_change.approve_owner', 'roster_change', String(id), `${direct ? 'Owner direct change · ' : ''}activated ${items.length} day(s)${direct ? ': ' + row.reason : ''}`);
   if(v.needsOverride) AUDIT.logAudit(actor.id, 'roster_change.staffing_override', 'roster_change', String(id), `${overrideReason} | ${v.errors.map(e => e.message).join('; ')}`);
-  NOTIFY.notifyUser(row.proposer_id, 'roster_change', `${row.ref} is approved and now active.`, { refType: 'roster_change', refId: String(id) });
+  if(!direct) NOTIFY.notifyUser(row.proposer_id, 'roster_change', `${row.ref} is approved and now active.`, { refType: 'roster_change', refId: String(id) });
   const fmt = (k, s, e) => k === 'SHIFT' ? `${s}–${e}` : k;
   const byUser = {};
   for(const i of items) (byUser[i.user_id] = byUser[i.user_id] || []).push(`${i.work_date}: ${fmt(i.old_kind, i.old_start, i.old_end)} → ${fmt(i.new_kind, i.new_start, i.new_end)}`);
@@ -776,8 +827,10 @@ function register({ route, authenticate, sendJSON, readBody }){
   });
   route('POST', /^\/api\/roster\/validate$/, async (req, res) => {
     const u = guard(req, res); if(!u) return;
-    if(!canPropose(u)) return sendJSON(res, 403, { error: 'Not permitted.' });
+    if(!canEditSchedule(u)) return sendJSON(res, 403, { error: 'Not permitted.' });
     const b = await readBody(req);
+    const vItems = (Array.isArray(b.items) ? b.items : []).map(normItem);
+    const scope = deptScopeError(u, vItems); if(scope) return send(res, scope);
     sendJSON(res, 200, validateItems((Array.isArray(b.items) ? b.items : []).map(normItem), { excludeChangeId: b.changeId ? Number(b.changeId) : null }));
   });
   route('GET', /^\/api\/roster\/changes$/, async (req, res) => {
@@ -801,7 +854,7 @@ function register({ route, authenticate, sendJSON, readBody }){
   route('POST', /^\/api\/roster\/changes\/(\d+)\/(submit|withdraw|approve|reject)$/, async (req, res, p) => {
     const u = guard(req, res); if(!u) return;
     const id = Number(p[0]), act = p[1], body = await readBody(req);
-    if(act === 'submit') return send(res, submitChange(u, id));
+    if(act === 'submit') return send(res, submitChange(u, id, body));
     if(act === 'withdraw') return send(res, withdrawChange(u, id));
     send(res, decide(u, id, body, act === 'approve' ? 'APPROVED' : 'REJECTED'));
   });
