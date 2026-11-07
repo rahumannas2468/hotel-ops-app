@@ -14,6 +14,7 @@ const RosterState = {
   error: null, busy: false,
   // Phase 2
   cov: null, rules: null, shiftTypes: null, override: '', hist: { userId: '', rows: null, staff: null },
+  weekly: { userId: '', pattern: null, staff: null, result: null },
   staffForm: { rows: [{ dept: 'Reception', band: 'ANY', min: 1 }], note: '' },
 };
 const R_PRESETS = { M: ['07:00', '15:00'], E: ['15:00', '23:00'], N: ['23:00', '07:00'], D: ['07:00', '16:00'] };
@@ -264,6 +265,10 @@ async function rLoad(force){
       if(force || !RosterState.cov) RosterState.cov = await api('GET', '/api/roster/coverage?from=' + st.today + '&to=' + st.horizonEnd);
     } else if(v === 'staffing'){
       if(force || !RosterState.rules){ RosterState.rules = (await api('GET', '/api/roster/staffing')).rules; RosterState.shiftTypes = (await api('GET', '/api/roster/shift-types')).shiftTypes; }
+    } else if(v === 'weekly'){
+      const w = RosterState.weekly;
+      if(!w.staff) w.staff = (await api('GET', '/api/roster?from=' + st.today + '&to=' + st.today)).staff;
+      if(w.userId && !w.pattern) w.pattern = (await api('GET', '/api/roster/weekly/' + encodeURIComponent(w.userId))).pattern;
     } else if(v === 'history'){
       const hs = RosterState.hist;
       if(!hs.staff) hs.staff = (await api('GET', '/api/roster?from=' + st.today + '&to=' + st.today)).staff;
@@ -288,6 +293,7 @@ function renderRosterScreen(force){
   // Management sees 3 main tabs + "More"; the rest stays one tap away so the screen is not crowded.
   let tabs = [['month', 'Month'], ['week', 'Week'], ['me', 'My schedule']];
   const more = [['week', 'Week'], ['me', 'My schedule'], ['staffing', 'Staffing'], ['history', 'History']];
+  if(p.ownerDirect) more.push(['weekly', 'Weekly schedule']);
   if(p.privileged){
     tabs = [['dashboard', 'Overview'], ['month', 'Month'], ['proposals', 'Approvals']];
     if(more.some(([k]) => k === RosterState.view)) RosterState.showMore = true;
@@ -312,6 +318,7 @@ function renderRosterScreen(force){
   else if(v === 'dashboard') h += rDashHtml();
   else if(v === 'staffing') h += rStaffingHtml();
   else if(v === 'history') h += rHistoryHtml();
+  else if(v === 'weekly') h += rWeeklyHtml();
   if(v === 'month' || v === 'week') h += rSheetHtml() + rReviewHtml();
   main.innerHTML = h;
   if(!RosterState.busy && rNeedsLoad()){ RosterState.busy = true; rLoad().finally(() => { RosterState.busy = false; if(State.activeTab === 'shifts') renderRosterScreen(true); }); }
@@ -325,6 +332,7 @@ function rNeedsLoad(){
   if(v === 'dashboard') return !RosterState.cov;
   if(v === 'staffing') return !RosterState.rules;
   if(v === 'history') return !RosterState.hist.staff || (RosterState.hist.userId && !RosterState.hist.rows);
+  if(v === 'weekly') return !RosterState.weekly.staff || (RosterState.weekly.userId && !RosterState.weekly.pattern);
   return false;
 }
 
@@ -756,6 +764,30 @@ function rStaffingHtml(){
   return h + '</div>';
 }
 
+// Owner: one employee's Sunday..Saturday pattern, applied from tomorrow (2026-11).
+const R_WDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function rWeeklyHtml(){
+  const w = RosterState.weekly; if(!w.staff) return '<div class="rs-note">Loading…</div>';
+  let h = '<div class="rs-card" id="rsWeekly"><b style="font-size:14px">Weekly schedule</b><div class="rs-note">Set one employee\'s usual week. It is applied straight away to every day from tomorrow to the end of the 3-month schedule, and kept for the months after. Leave days are not changed.</div>'
+    + '<select id="rsWuser" class="rs-in" onchange="App.rWeeklyUser(this.value)"><option value="">Choose an employee…</option>'
+    + w.staff.map(s => '<option value="' + escapeHtml(s.id) + '"' + (w.userId === s.id ? ' selected' : '') + '>' + escapeHtml(s.name + ' · ' + s.department) + '</option>').join('') + '</select>';
+  if(w.userId && !w.pattern) h += '<div class="rs-note">Loading…</div>';
+  if(w.pattern){
+    w.pattern.forEach((p, i) => {
+      const off = p.kind !== 'SHIFT';
+      h += '<div class="rs-row rs-wday" data-day="' + i + '" style="align-items:center;gap:8px;margin-top:6px"><span style="width:92px;font-weight:600">' + R_WDAYS[i] + '</span>'
+        + '<label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="rsWoff' + i + '"' + (off ? ' checked' : '') + ' onchange="App.rWeeklySet(' + i + ',\'off\',this.checked)"> OFF</label>'
+        + (off ? '' : '<input type="time" class="rs-in" id="rsWs' + i + '" style="width:auto" value="' + escapeHtml(p.start || '') + '" onchange="App.rWeeklySet(' + i + ',\'start\',this.value)">'
+          + '<span>to</span><input type="time" class="rs-in" id="rsWe' + i + '" style="width:auto" value="' + escapeHtml(p.end || '') + '" onchange="App.rWeeklySet(' + i + ',\'end\',this.value)">'
+          + (p.start && p.end ? '<span class="rs-note">' + r12(p.start) + '–' + r12(p.end) + (rMins(p.end) <= rMins(p.start) ? ' (next day)' : '') + '</span>' : ''))
+        + '</div>';
+    });
+    if(w.needOverride) h += '<div class="rs-banner rs-bad">Staffing would fall below an approved minimum. Write the reason to go ahead:</div><input class="rs-in" id="rsWoverride" placeholder="Reason for the staffing override" value="' + escapeHtml(w.overrideReason || '') + '" oninput="RosterState.weekly.overrideReason=this.value">';
+    h += '<button class="rs-btn pri" id="rsWsave" style="width:100%;margin-top:10px;padding:10px" onclick="App.rWeeklySave()">Save weekly schedule</button>';
+  }
+  if(w.result) h += '<div class="rs-banner rs-info" id="rsWresult">' + escapeHtml(w.result) + '</div>';
+  return h + '</div>';
+}
 function rHistoryHtml(){
   const hs = RosterState.hist; if(!hs.staff) return '<div class="rs-note">Loading…</div>';
   let h = '<div class="rs-card"><select id="rsHuser" class="rs-in" onchange="App.rHistUser(this.value)"><option value="">Choose an employee…</option>'
@@ -785,6 +817,20 @@ Object.assign(App, {
     const s = RosterState.data && RosterState.data.staff.find(x => x.id === id);
     const t = s && (RosterState.shiftTypes || []).find(x => x.dept === s.department);
     if(t && p.preset !== 'OFF'){ p.preset = 'T' + t.id; p.start = t.start; p.end = t.end; }
+    renderRosterScreen(true); },
+  rWeeklyUser(id){ const w = RosterState.weekly; w.userId = id; w.pattern = null; w.result = null; w.needOverride = false; w.overrideReason = ''; renderRosterScreen(true); },
+  rWeeklySet(i, f, v){ const p = RosterState.weekly.pattern[i];
+    if(f === 'off'){ if(v){ p.kind = 'OFF'; } else { p.kind = 'SHIFT'; p.start = p.start || '09:00'; p.end = p.end || '18:00'; } }
+    else p[f] = v;
+    renderRosterScreen(true); },
+  async rWeeklySave(){ const w = RosterState.weekly; if(!w.pattern) return;
+    const body = { userId: w.userId, days: w.pattern.map(p => p.kind === 'SHIFT' ? { kind: 'SHIFT', start: p.start, end: p.end } : { kind: 'OFF' }) };
+    if(w.needOverride){ const r = (w.overrideReason || '').trim(); if(!r){ showToast('Write the reason for the staffing override first.'); return; } body.override = true; body.overrideReason = r; }
+    try{ const r = await api('POST', '/api/roster/weekly', body);
+      w.pattern = r.pattern; w.needOverride = false; w.overrideReason = '';
+      w.result = 'Saved. ' + r.changedDays + ' day(s) updated from tomorrow' + (r.change ? ' (' + r.change.ref + ')' : '') + '.';
+      RosterState.dataKey = null; RosterState.cov = null; RosterState.changes = null; showToast('Weekly schedule saved');
+    }catch(e){ if(/override/i.test(e.message)) w.needOverride = true; w.result = null; showToast(e.message); }
     renderRosterScreen(true); },
   rHistUser(id){ RosterState.hist.userId = id; RosterState.hist.rows = null; renderRosterScreen(true); },
 });
