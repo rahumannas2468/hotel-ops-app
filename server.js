@@ -283,6 +283,8 @@ function sendJSON(res, status, obj){
   res.writeHead(status, Object.assign({
     'Content-Type':'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
+    // API data is live: never let a phone or proxy serve an old copy (2026-11).
+    'Cache-Control': 'no-store',
   }, corsHeaders(), securityHeaders()));
   res.end(body);
 }
@@ -368,7 +370,9 @@ function serveStatic(req, res, urlPath){
     // data already had). Root-caused during the 2026-09 admin-config
     // rollout — see the Tamil deployment report for the full trail
     // (shared-data.js -> /api/constants -> loadConstants() -> here).
-    else if(rel === '/index.html' || rel === '/app.js' || rel === '/style.css' || rel === '/whatsapp-ui.js' || rel.startsWith('/guest/')){
+    // 2026-11: every page, script and stylesheet (roster-ui.js, leave2-ui.js …
+    // were missing from the old list), plus the default hotel photo.
+    else if(/\.(html|js|css)$/.test(rel) || rel.startsWith('/guest/') || rel === '/hotel-bg.jpg'){
       headers['Cache-Control'] = 'no-cache, must-revalidate';
     }
     res.writeHead(200, headers);
@@ -1338,6 +1342,12 @@ route('POST', /^\/api\/admin\/rooms\/(\d+)\/(enable|disable)$/, async (req,res,p
 route('GET', /^\/api\/dashboard-image$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
+  // ?known=<updatedAt>: the app checks every minute / when it comes back to the
+  // front; send the (large) image only when it actually changed (2026-11).
+  const known = new URL(req.url, 'http://x').searchParams.get('known');
+  const row = db.prepare('SELECT updated_at FROM dashboard_image WHERE id=1').get();
+  const current = row && row.updated_at != null ? String(row.updated_at) : '';
+  if(known !== null && known === current) return sendJSON(res, 200, { unchanged: true, updatedAt: row ? row.updated_at : null });
   sendJSON(res, 200, { image: CONFIG.getDashboardImage() });
 });
 route('PUT', /^\/api\/admin\/dashboard-image$/, async (req,res) => {
