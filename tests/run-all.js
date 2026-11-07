@@ -108,6 +108,8 @@ async function runSpec(specName, index) {
 SPECS.push('user-rename.spec.js');
 // My Profile (2026-11): own line.
 SPECS.push('my-profile.spec.js');
+// Fresh Home photo + task alert sound (2026-11): own line.
+SPECS.push('fresh-and-sound.spec.js');
 // Roster Owner direct change (2026-11): own line + own env entry, same reason as above.
 SPECS.push('roster-owner-direct.spec.js');
 SPEC_ENV['roster-owner-direct.spec.js'] = { ROSTER_V2_ALLOWED: '1' };
