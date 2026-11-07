@@ -77,6 +77,7 @@ const ESCALATION = require('./escalation');
 // them. Additive wa_* tables only; fully inert unless WHATSAPP_ENABLED=1.
 // See whatsapp.js for the trust model (Reception verification, no QR/OTP).
 const WHATSAPP = require('./whatsapp');
+const PROFILE = require('./profile'); // My Profile (2026-11): own name, photo, birthday — additive users columns
 const ROSTER = require('./roster'); // 3-Month Staff Roster, Phase 1 (2026-10) — inert unless ROSTER_V2_ALLOWED=1 and the flag is on
 const LEAVE2 = require('./leave2'); // Employee self-service leave, Phase 3 (2026-10) — inert unless enabled (dev only)
 const GUESTQR = require('./guestqr'); // Guest QR Services (2026-10) — public routes inert unless GUEST_QR_ENABLED=1
@@ -140,6 +141,7 @@ function staffObj(r){
   return {
     id:r.id, name:r.name, dept:r.department, role:r.role, title:r.title || null,
     onCallEligible: !!r.on_call_eligible, onCall: !!r.on_call, status:r.status,
+    photoAt: r.photo ? (r.photo_updated_at || 1) : null, // My Profile: the app loads photos from /api/photos when this changes
     schedule: ROSTER.overlayToday(r.id, getSchedule(r.id)), // 3-Month Roster: today/yesterday from the dated roster when enabled
   };
 }
@@ -149,6 +151,7 @@ function adminUserObj(r){
     mustChangePassword: !!r.must_change_password,
     resetRequested: !!r.reset_requested,
     lastLogin: r.last_login,
+    birthMonth: r.birth_month || null, birthDay: r.birth_day || null,
   });
 }
 function meObj(r){
@@ -157,6 +160,8 @@ function meObj(r){
     onCallEligible: !!r.on_call_eligible, onCall: !!r.on_call,
     mustChangePassword: !!r.must_change_password,
     email: r.email || null,
+    photoAt: r.photo ? (r.photo_updated_at || 1) : null,
+    birthMonth: r.birth_month || null, birthDay: r.birth_day || null,
     // Permission keys this user's role has (permissions.js) — the client
     // mirrors the server's can() checks with these to show / hide things.
     permissions: PERMS.permissionsFor(r),
@@ -2312,6 +2317,7 @@ SCHEDULER.startScheduler();
    Server
 --------------------------------------------------------- */
 // 3-Month Staff Roster routes (/api/roster/*)
+PROFILE.register({ route, authenticate, sendJSON, readBody, requireAdmin });
 ROSTER.register({ route, authenticate, sendJSON, readBody });
 LEAVE2.register({ route, authenticate, sendJSON, readBody });
 GUESTQR.register({ route, authenticate, sendJSON, readBody, clientIp });
