@@ -111,6 +111,8 @@ SPECS.push('roster-owner-direct.spec.js');
 SPEC_ENV['roster-owner-direct.spec.js'] = { ROSTER_V2_ALLOWED: '1' };
 SPECS.push('roster-weekly.spec.js');
 SPEC_ENV['roster-weekly.spec.js'] = { ROSTER_V2_ALLOWED: '1' };
+SPECS.push('roster-leave-types.spec.js');
+SPEC_ENV['roster-leave-types.spec.js'] = { ROSTER_V2_ALLOWED: '1' };
 
 (async () => {
   let allPassed = true;

@@ -19,6 +19,19 @@ const RosterState = {
 };
 const R_PRESETS = { M: ['07:00', '15:00'], E: ['15:00', '23:00'], N: ['23:00', '07:00'], D: ['07:00', '16:00'] };
 const R_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// Leave / absence types (2026-11). The server sends the list in /api/roster/status; this copy is the fallback.
+const R_LEAVE_FALLBACK = [
+  ['ANNUAL', 'Annual Vacation', 'Vacation', '✈️'], ['SICK', 'Sick Leave', 'Sick', '🤒'], ['MEDICAL', 'Medical Leave', 'Medical', '⚕️'],
+  ['EMERGENCY', 'Emergency Leave', 'Emergency', '⚠️'], ['EMERGENCY_VAC', 'Emergency Vacation', 'Emerg. Vac', '🚨'], ['UNPAID', 'Unpaid Leave', 'Unpaid', '⭕'],
+  ['HAJJ', 'Hajj Leave', 'Hajj', '🕋'], ['MATERNITY', 'Maternity Leave', 'Maternity', '🤰'], ['PATERNITY', 'Paternity Leave (new baby)', 'Paternity', '👶'],
+  ['MARRIAGE', 'Marriage Leave', 'Marriage', '💍'], ['BEREAVEMENT', 'Bereavement Leave', 'Bereavement', '🕊️'], ['EXAM', 'Exam Leave', 'Exam', '📚'],
+  ['HOLIDAY', 'Public Holiday (Eid / National Day)', 'Holiday', '🎉'], ['TRIP', 'Business Trip / Training', 'Trip', '💼'], ['ABSENT', 'Absent', 'Absent', '❌'], ['OTHER', 'Other Leave', 'Other', '•'],
+].map(([code, name, short, icon]) => ({ code, name, short, icon }));
+function rLeaveTypes(){ return (RosterState.status && RosterState.status.leaveTypes) || R_LEAVE_FALLBACK; }
+function rLeaveOf(name){ return name ? rLeaveTypes().find(t => t.name === name || t.code === name) || null : null; }
+// Name of a leave cell: edits carry .category, live cells .label (the server hides the type from colleagues: "Away").
+function rLeaveName(c){ return (c && (c.category || c.label)) || 'Leave'; }
+function rLeaveIcon(c){ const t = rLeaveOf(rLeaveName(c)); return t ? t.icon : (rLeaveName(c) === 'Away' ? '' : '🌴'); }
 const R_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 (function injectRosterCss(){
@@ -47,10 +60,15 @@ table.rs-week .rs-chip{flex-direction:column;height:auto;min-height:34px;min-wid
 td.rs-ed .rs-chip{outline:2.5px solid #002E6D;outline-offset:1px;box-shadow:0 0 0 4px #DCE6F7}
 .rs-editbar{position:sticky;top:0;z-index:5;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:#FFF8EC;border:1px solid #E3A64A;border-radius:10px;padding:8px 10px;margin:6px 0;font-size:13px}
 .rs-sheet-bg{position:fixed;inset:0;background:rgba(10,20,40,.35);z-index:1000}
-.rs-sheet{position:fixed;left:0;right:0;bottom:0;z-index:1001;background:#fff;border-radius:16px 16px 0 0;padding:16px 16px 28px;box-shadow:0 -8px 30px rgba(0,0,0,.18);max-width:640px;margin:0 auto}
+.rs-sheet{position:fixed;left:0;right:0;bottom:0;z-index:1001;background:#fff;border-radius:16px 16px 0 0;padding:16px 16px 28px;box-shadow:0 -8px 30px rgba(0,0,0,.18);max-width:640px;margin:0 auto;max-height:88vh;overflow-y:auto}
 .rs-opts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .rs-opt{border:1.5px solid #d9dfea;background:#fff;border-radius:10px;padding:10px 4px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;cursor:pointer}
 .rs-opt b{font-size:15px}.rs-opt.on{border-color:#002E6D;background:#EEF3FF}
+.rs-lopts{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.rs-lopt{border:1.5px solid #ecd9b0;background:#FFF8EA;border-radius:10px;padding:6px 4px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;line-height:1.2;text-align:center;cursor:pointer;color:#4A2F00}
+.rs-lopt .rs-li{font-size:18px}.rs-lopt.on{border-color:#B7791F;background:#F4C46B}
+@media (max-width:520px){.rs-lopts{grid-template-columns:repeat(3,1fr)}}
+.rs-mc .rs-li{font-size:12px;line-height:1}
 .rs-line{display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid #f0f2f6;font-size:14px}
 .rs-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .rs-pill{font:700 10.5px ui-monospace,monospace;padding:2px 7px;border-radius:999px;background:#eef1f7;color:#5b6478}
@@ -112,7 +130,7 @@ function rChip(c, { times = false, pend = null } = {}){
   const cls = 'rs-chip rs-' + k + (pend ? ' rs-pend' : '');
   const title = pend ? ' title="' + escapeHtml('Pending ' + pend.ref + ': → ' + (pend.kind === 'SHIFT' ? pend.start + '–' + pend.end : pend.kind)) + '"' : '';
   if(!c) return '<span class="' + cls + '">·</span>';
-  if(c.kind === 'LEAVE') return '<span class="' + cls + '"' + title + '>' + escapeHtml(c.label || 'Leave') + '</span>';
+  if(c.kind === 'LEAVE'){ const t = rLeaveOf(rLeaveName(c)); return '<span class="' + cls + '" data-leave="' + escapeHtml(t ? t.code : '') + '"' + (title || ' title="' + escapeHtml(rLeaveName(c)) + '"') + '>' + escapeHtml((t ? t.icon + ' ' + t.short : rLeaveName(c))) + '</span>'; }
   if(c.kind === 'OFF') return '<span class="' + cls + '"' + title + '>OFF</span>';
   const lab = k + (k === 'N' ? '☾' : '');
   if(!times) return '<span class="' + cls + '"' + title + '>' + lab + '</span>';
@@ -172,7 +190,9 @@ function rMonthCell(c, pend){
   const ptip = pend ? 'Pending ' + pend.ref + ': → ' + (pend.kind === 'SHIFT' ? r12(pend.start) + '–' + r12(pend.end) : pend.kind) : '';
   const tip = (t) => (t || ptip) ? ' title="' + escapeHtml([t, ptip].filter(Boolean).join(' · ')) + '"' : '';
   if(!c) return '<span class="rs-chip rs-mc rs-none' + pc + '" data-code="none"' + tip('Outside the 3-month window') + '>·</span>';
-  if(c.kind === 'LEAVE') return '<span class="rs-chip rs-mc rs-LEAVE' + pc + '" data-code="LEAVE"' + tip(c.label || 'Leave') + '>Leave</span>';
+  if(c.kind === 'LEAVE'){ const t = rLeaveOf(rLeaveName(c));
+    return '<span class="rs-chip rs-mc rs-LEAVE' + pc + '" data-code="LEAVE" data-leave="' + escapeHtml(t ? t.code : '') + '"' + tip(rLeaveName(c)) + '>'
+      + (t ? '<span class="rs-li">' + t.icon + '</span><span>' + escapeHtml(t.short) + '</span>' : 'Leave') + '</span>'; }
   if(c.kind === 'OFF') return '<span class="rs-chip rs-mc rs-OFF' + pc + '" data-code="OFF"' + tip('Day off') + '>OFF</span>';
   const df = rDefOf(c);
   return '<span class="rs-chip rs-mc rs-' + k + (df ? '' : ' rs-cust') + pc + '" data-code="' + k + '" data-shift="' + (df ? escapeHtml(df.name) : 'Other') + '"'
@@ -215,7 +235,7 @@ function rDayPanelHtml(){
     let g;
     if(!c) g = { key: 'zz-none', order: 3e4, label: 'Not scheduled', cls: 'rs-none', style: 'background:#f2f4f8;color:#6b7385' };
     else if(c.kind === 'OFF') g = { key: 'zx-off', order: 1e4, label: 'OFF', cls: 'rs-OFF' };
-    else if(c.kind === 'LEAVE') g = { key: 'zy-leave', order: 2e4, label: 'Leave', cls: 'rs-LEAVE' };
+    else if(c.kind === 'LEAVE'){ const t = rLeaveOf(rLeaveName(c)); g = t ? { key: 'zy-leave-' + t.code, order: 2e4 + rLeaveTypes().indexOf(t), label: t.icon + ' ' + t.name, cls: 'rs-LEAVE' } : { key: 'zy-leave', order: 2e4 + 99, label: 'Leave', cls: 'rs-LEAVE' }; }
     else { const df = rDefOf(c); g = df ? { key: df.key, order: rOrder(df.start) + ((rMins(df.end) - rMins(df.start) + 1440) % 1440) / 1e4, label: df.label, df }
       : { key: c.start + '-' + c.end, order: rOrder(c.start) + ((rMins(c.end) - rMins(c.start) + 1440) % 1440) / 1e4, label: 'Other ' + r12(c.start) + '–' + r12(c.end) + (rMins(c.end) <= rMins(c.start) ? ' (next day)' : ''), cls: 'rs-cust', style: 'background:#F4F5F8;color:#3b4252;box-shadow:inset 0 0 0 1px #c9cfdb' }; }
     (groups[g.key] = groups[g.key] || Object.assign({ names: [] }, g)).names.push(s.name);
@@ -374,7 +394,7 @@ function rDirect(){ const st = RosterState.status; return !!(st && st.perms.owne
 function rCanEditDept(dept){ const p = RosterState.status.perms; return !p.editDepts || p.editDepts.includes(dept); }
 function rCanEdit(day, dept){ const st = RosterState.status; return !!(st && st.perms.edit && day >= st.today && day <= st.horizonEnd && (dept === undefined || rCanEditDept(dept))); }
 function rEditCount(){ return Object.keys(RosterState.edits).length; }
-function rSame(a, b){ return a && b && a.kind === b.kind && (a.kind !== 'SHIFT' || (a.start === b.start && a.end === b.end)); }
+function rSame(a, b){ return a && b && a.kind === b.kind && (a.kind !== 'SHIFT' || (a.start === b.start && a.end === b.end)) && (a.kind !== 'LEAVE' || rLeaveName(a) === rLeaveName(b)); }
 function rStaffOf(id){ return ((RosterState.data && RosterState.data.staff) || []).find(x => x.id === id); }
 function rEditBarHtml(){
   const p = RosterState.status.perms;
@@ -395,13 +415,26 @@ function rSheetHtml(){
   let h = '<div class="rs-sheet-bg" onclick="App.rCloseSheet()"></div><div class="rs-sheet">';
   h += '<div class="rs-row" style="justify-content:space-between"><b style="font-size:15px">' + escapeHtml(s.name) + '</b><button class="rs-btn" onclick="App.rCloseSheet()">✕</button></div>';
   h += '<div class="rs-note" style="margin:2px 0 10px">' + rLabel(sh.date) + ' · now: <b>' + (cur ? rFmt(cur) : '—') + '</b>' + (ed ? ' → <b style="color:#002E6D">' + rFmt(ed) + '</b>' : '') + '</div>';
-  if(cur && cur.kind === 'LEAVE'){ h += '<div class="rs-banner rs-warn">This day is approved leave and cannot be changed here.</div></div>'; return h; }
+  if(cur && cur.kind === 'LEAVE' && cur.locked){ h += '<div class="rs-banner rs-warn">This day is approved leave from a leave request and cannot be changed here.</div></div>'; return h; }
   h += '<div class="rs-opts">';
   opts.forEach(o => { const on = now && now.kind === 'SHIFT' && now.start === o.start && now.end === o.end;
     h += '<button class="rs-opt' + (on ? ' on' : '') + '" onclick="App.rSetCell({kind:\'SHIFT\',start:\'' + o.start + '\',end:\'' + o.end + '\'})"><b>' + escapeHtml(o.label) + '</b><span>' + o.start + '–' + o.end + '</span></button>'; });
   h += '<button class="rs-opt' + (now && now.kind === 'OFF' ? ' on' : '') + '" onclick="App.rSetCell({kind:\'OFF\'})"><b>OFF</b><span>day off</span></button></div>';
   const cs = (now && now.kind === 'SHIFT') ? now : { start: '', end: '' };
   h += '<div class="rs-note" style="margin-top:12px">Other time</div><div class="rs-row"><input id="rsCS" type="time" class="rs-in" value="' + cs.start + '"> – <input id="rsCE" type="time" class="rs-in" value="' + cs.end + '"><button class="rs-btn pri" onclick="App.rSetCustom()">Set</button></div>';
+  // Leave / absence (2026-11): pick a type, then the last day (one day by default).
+  const lv = sh.leave || null, end = RosterState.status.horizonEnd;
+  h += '<div class="rs-note" style="margin-top:14px">Leave / absence</div><div class="rs-lopts">';
+  rLeaveTypes().forEach(t => { const on = lv ? lv === t.code : (now && now.kind === 'LEAVE' && rLeaveName(now) === t.name);
+    h += '<button class="rs-lopt' + (on ? ' on' : '') + '" data-leave="' + t.code + '" onclick="App.rPickLeave(\'' + t.code + '\')"><span class="rs-li">' + t.icon + '</span><span>' + escapeHtml(t.name) + '</span></button>'; });
+  h += '</div>';
+  if(lv){ const t = rLeaveOf(lv);
+    h += '<div class="rs-card" id="rsLeaveRange" style="margin-top:8px"><b>' + t.icon + ' ' + escapeHtml(t.name) + '</b>'
+      + '<div class="rs-row" style="margin-top:6px;align-items:center;gap:6px"><span>From <b>' + rLabel(sh.date) + '</b> to</span>'
+      + '<input id="rsLto" type="date" class="rs-in" style="width:auto" min="' + sh.date + '" max="' + end + '" value="' + escapeHtml(sh.leaveTo || sh.date) + '" onchange="RosterState.sheet.leaveTo=this.value">'
+      + '<button class="rs-btn pri" id="rsLset" onclick="App.rSetLeave()">Set leave</button></div>'
+      + '<div class="rs-note">Up to ' + rLabel(end) + ' (end of the 3-month schedule). Only marks the schedule; leave balances are not changed.</div></div>';
+  }
   if(ed) h += '<button class="rs-btn bad" style="width:100%;margin-top:12px" onclick="App.rSetCell(null)">Undo this change</button>';
   return h + '</div>';
 }
@@ -475,7 +508,7 @@ function rProposalsHtml(){
   });
   return h;
 }
-function rFmt(o){ return o.kind === 'SHIFT' ? o.start + '–' + o.end : (o.kind || '—'); }
+function rFmt(o){ if(o.kind === 'LEAVE'){ const ic = rLeaveIcon(o); return (ic ? ic + ' ' : '') + escapeHtml(rLeaveName(o)); } return o.kind === 'SHIFT' ? o.start + '–' + o.end : (o.kind || '—'); }
 function rDetailHtml(){
   const c = RosterState.detail; if(!c) return '<div class="rs-note">Loading…</div>';
   const p = RosterState.status.perms, me = State.me.id;
@@ -566,13 +599,34 @@ Object.assign(App, {
     else RosterState.edits[key] = Object.assign({ userId: sh.userId, date: sh.date }, val);
     RosterState.sheet = null; RosterState.reviewChecks = null; renderRosterScreen(true);
   },
+  rPickLeave(code){ const sh = RosterState.sheet; if(!sh) return; sh.leave = sh.leave === code ? null : code; renderRosterScreen(true);
+    setTimeout(() => { const e = document.getElementById('rsLeaveRange'); if(e && e.scrollIntoView) e.scrollIntoView({ block: 'nearest' }); }, 0); },
+  rSetLeave(){
+    const sh = RosterState.sheet; if(!sh || !sh.leave) return;
+    const t = rLeaveOf(sh.leave); const st = RosterState.status;
+    const el = document.getElementById('rsLto'); let to = (el && el.value) || sh.leaveTo || sh.date;
+    if(to < sh.date){ showToast('The last day cannot be before the first day.'); return; }
+    if(to > st.horizonEnd) to = st.horizonEnd;
+    const cells = RosterState.data.cells[sh.userId] || {};
+    let n = 0, skipped = 0;
+    for(let d = sh.date; d <= to; d = rAdd(d, 1)){
+      const cur = cells[d]; const key = sh.userId + '|' + d;
+      if(cur && cur.kind === 'LEAVE' && cur.locked){ skipped++; continue; }
+      const val = { kind: 'LEAVE', category: t.name };
+      if(cur && rSame(val, cur)){ delete RosterState.edits[key]; continue; }
+      RosterState.edits[key] = Object.assign({ userId: sh.userId, date: d }, val); n++;
+    }
+    RosterState.sheet = null; RosterState.reviewChecks = null;
+    showToast(t.icon + ' ' + t.name + ': ' + n + ' day(s) marked' + (skipped ? ' · ' + skipped + ' day(s) already on approved leave skipped' : '') + '. Review & save to apply.');
+    renderRosterScreen(true);
+  },
   rSetCustom(){
     const a = (document.getElementById('rsCS') || {}).value, b = (document.getElementById('rsCE') || {}).value;
     if(!a || !b){ showToast('Choose a start and end time.'); return; }
     App.rSetCell({ kind: 'SHIFT', start: a, end: b });
   },
   rClearEdits(){ if(!confirm('Clear all changes that are not sent yet?')) return; RosterState.edits = {}; RosterState.reviewChecks = null; renderRosterScreen(true); },
-  rEditItems(){ return Object.values(RosterState.edits).map(e => ({ userId: e.userId, date: e.date, kind: e.kind, start: e.start, end: e.end })); },
+  rEditItems(){ return Object.values(RosterState.edits).map(e => ({ userId: e.userId, date: e.date, kind: e.kind, start: e.start, end: e.end, category: e.kind === 'LEAVE' ? e.category : undefined })); },
   async rOpenReview(){
     RosterState.review = true; RosterState.reviewChecks = null; renderRosterScreen(true);
     try{ RosterState.reviewChecks = await api('POST', '/api/roster/validate', { items: App.rEditItems() }); }
@@ -795,7 +849,7 @@ function rHistoryHtml(){
   if(hs.userId && !hs.rows) h += '<div class="rs-note">Loading…</div>';
   if(hs.rows){
     if(!hs.rows.length) h += '<div class="rs-note">No approved changes for this employee yet.</div>';
-    hs.rows.forEach(r => { const o = { kind: r.old_kind, start: r.old_start, end: r.old_end }, n = { kind: r.new_kind, start: r.new_start, end: r.new_end };
+    hs.rows.forEach(r => { const o = { kind: r.old_kind, start: r.old_start, end: r.old_end, category: r.old_category }, n = { kind: r.new_kind, start: r.new_start, end: r.new_end, category: r.new_category };
       h += '<div class="rs-diff"><span>' + rLabel(r.work_date) + ' · ' + escapeHtml(r.ref || '') + '<br><span class="rs-note">applied ' + new Date(r.applied_at).toLocaleString() + '</span></span><span class="rs-chip rs-' + rCode(o.kind ? o : null) + '">' + rFmt(o) + '</span><span>→</span><span class="rs-chip rs-' + rCode(n) + '">' + rFmt(n) + '</span></div>'; });
   }
   return h + '<div class="rs-note">Every approved change is kept permanently. Nothing is deleted.</div></div>';
