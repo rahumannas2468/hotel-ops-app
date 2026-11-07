@@ -582,3 +582,12 @@ html.rm #splashScreen,html.rm .splash-mark,html.rm .splash-caption{transition-du
 .pw-toggle.is-visible .icon-off{display:block;}
 /* WhatsApp Guest Services (2026-10): marks tasks that came from a guest's WhatsApp request */
 .badge-wa{background:#25D366;color:#fff;}
+
+/* My Profile (2026-11): photos and birthday greeting */
+.av-img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;}
+.user-chip-avatar,.account-avatar{overflow:hidden;}
+.um-av{width:40px;height:40px;border-radius:50%;background:var(--nas-blue);color:#fff;font-weight:800;font-size:16px;display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;}
+.bday-banner{background:linear-gradient(135deg,#FFF4D6,#FFE3EC);border:1px solid #F3C98B;border-radius:14px;padding:12px 14px;margin:4px 0 12px;color:#5A3A00;font-size:13.5px;line-height:1.45;}
+.bday-me{font-weight:800;font-size:15px;margin-bottom:4px;}
+.bday-who{display:inline-flex;align-items:center;gap:5px;}
+.bday-av{width:22px;height:22px;border-radius:50%;background:var(--nas-blue);color:#fff;font-size:10px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;}
