@@ -118,6 +118,9 @@ SPEC_ENV['roster-weekly.spec.js'] = { ROSTER_V2_ALLOWED: '1' };
 SPECS.push('roster-leave-types.spec.js');
 SPEC_ENV['roster-leave-types.spec.js'] = { ROSTER_V2_ALLOWED: '1' };
 
+// Hotel leave sheet on the Leave form (2026-11): own line.
+SPECS.push('leave-sheet.spec.js');
+SPEC_ENV['leave-sheet.spec.js'] = { ROSTER_V2_ALLOWED: '1' };
 // Lock-screen alerts + self-update (2026-11): throw-away VAPID keys made at run time (never committed).
 SPECS.push('push-and-update.spec.js');
 SPEC_ENV['push-and-update.spec.js'] = (() => {
