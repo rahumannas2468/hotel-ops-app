@@ -62,7 +62,7 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
 
     // ============================================ basic flow with no policy (manual balance)
     const meS0 = await call('saudi', 'GET', '/api/leave2/me');
-    log('Seven leave types are offered', meS0.data.categories.length === 7 && meS0.data.categories.some(c => c.code === 'EMERGENCY_VAC'));
+    log('The hotel leave sheet types are offered (N/A types hidden)', meS0.data.categories.map(c => c.code).join(',') === 'ANNUAL,SICK,MATERNITY,PATERNITY,MARRIAGE,BEREAVEMENT,HAJJ');
     log('Balance "not yet active" while policy and record are missing', meS0.data.balance.active === false && /policy/.test(meS0.data.balance.reason));
     const A1 = await call('saudi', 'POST', '/api/leave2/applications', { categoryCode: 'ANNUAL', startDate: add(T, 10), endDate: add(T, 12), reason: 'Family visit' });
     log('Employee submits own leave → LV reference, PENDING_ACCOUNTS', A1.ok && /^LV-\d{4}-0001$/.test(A1.data.application.ref) && A1.data.application.status === 'PENDING_ACCOUNTS');
@@ -181,7 +181,7 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
     log('Annual leave 5 days submitted with automatic deduction', A3.ok && A3.data.application.deductDays === 5 && A3.data.application.balanceCheck === 'auto');
     const b1 = (await call('saudi', 'GET', '/api/leave2/me')).data.balance;
     log('Pending days are reserved from the available balance', b1.pending === 5 && b1.available === expAvail - 5);
-    const ovl = await call('saudi', 'POST', '/api/leave2/applications', { categoryCode: 'UNPAID', startDate: add(T, 22), endDate: add(T, 23), reason: 'overlap' });
+    const ovl = await call('saudi', 'POST', '/api/leave2/applications', { categoryCode: 'MARRIAGE', startDate: add(T, 22), endDate: add(T, 23), reason: 'overlap' });
     log('Overlapping leave is refused', !ovl.ok && /overlap/.test(ovl.error));
     const rej0 = await call('ahmad', 'POST', `/api/leave2/applications/${A3.data.application.id}/reject`, {});
     log('Rejecting needs a reason', !rej0.ok && rej0.status === 400);
