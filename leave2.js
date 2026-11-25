@@ -127,8 +127,29 @@ const CATEGORIES = [
   { code: 'EMERGENCY_VAC', name: 'Emergency Vacation', icon: '✈!' },
   { code: 'UNPAID', name: 'Unpaid Leave', icon: '○' },
   { code: 'OTHER', name: 'Other Leave', icon: '•' },
+  // Added 2026-11 from the Accounts leave sheet. Names match the schedule's leave types (roster.js).
+  { code: 'MATERNITY', name: 'Maternity Leave', icon: '🤰' },
+  { code: 'PATERNITY', name: 'Paternity Leave (new baby)', icon: '👶' },
+  { code: 'MARRIAGE', name: 'Marriage Leave', icon: '💍' },
+  { code: 'BEREAVEMENT', name: 'Bereavement Leave', icon: '🕊' },
+  { code: 'HAJJ', name: 'Hajj Leave', icon: '🕋' },
 ];
 const CODES = CATEGORIES.map(c => c.code);
+/* Hotel leave sheet from Accounts (2026-11). Only the leave form uses this:
+   it decides which types staff can pick, shows the allowed days, and warns
+   (never blocks) when a request is longer. It does not touch any balance.
+   Types marked N/A on the sheet are hidden from the form; requests already
+   made with them still show and finish normally. */
+const SHEET = {
+  ANNUAL: { maxDays: 21, note: '21 days a year (30 days after 5 years of service), full pay.' },
+  SICK: { maxDays: 120, note: 'Up to 120 days a year: first 30 days full pay, next 60 days 75%, last 30 days unpaid. Medical leave is included here.' },
+  MATERNITY: { maxDays: 84, note: '12 weeks (84 days), full pay.' },
+  PATERNITY: { maxDays: 3, note: '3 days within the first week after the baby is born, full pay.' },
+  MARRIAGE: { maxDays: 5, note: '5 days, full pay.' },
+  BEREAVEMENT: { maxDays: 5, note: '5 days for a spouse, parent or child; 3 days for a brother or sister. Full pay.' },
+  HAJJ: { maxDays: 15, note: 'Up to 15 days including Eid al-Adha, once during service, full pay.' },
+};
+const FORM_HIDDEN = ['MEDICAL', 'EMERGENCY', 'EMERGENCY_VAC', 'UNPAID', 'OTHER']; // N/A on the sheet (Medical counts as Sick)
 const DOC_MIME = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 const DOC_MAX_CHARS = 6000000; // ~4.5 MB, same bound as the existing attachments module
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -180,8 +201,9 @@ function categoriesNow(){
   const p = activePolicy(); const rules = p ? JSON.parse(p.rules) : null;
   return CATEGORIES.map(c => {
     const rule = rules && rules.categories.find(x => x.code === c.code);
-    return Object.assign({}, c, { rule: rule || null, active: rule ? rule.active : true });
-  }).filter(c => c.active);
+    const sh = SHEET[c.code] || {};
+    return Object.assign({}, c, { rule: rule || null, active: rule ? rule.active : true, maxDays: sh.maxDays || null, note: sh.note || null });
+  }).filter(c => c.active && !FORM_HIDDEN.includes(c.code));
 }
 
 /* ---------- employment records (decision O) ---------- */
@@ -273,7 +295,8 @@ function compute(applicant, body){
   const bal = balanceFor(applicant.id, { excludeAppId: body.excludeAppId || null });
   if(bal.active && deductFrom === 'ANNUAL' && deduct > bal.available) errors.push(`Not enough annual balance: ${deduct} day(s) requested, ${bal.available} available.`);
   const staffing = staffingImpact(applicant, from, to);
-  return { errors, category: cat, from, to, calendarDays: calendar, rosteredDays: rostered, deductDays: deduct, deductFrom, returnDate: ret.date, returnTime: ret.start,
+  const warnings = cat.maxDays && calendar > cat.maxDays ? [`${cat.name} is ${cat.maxDays} day(s) by the hotel leave sheet; this request is ${calendar} day(s). Accounts and the Owner will decide.`] : [];
+  return { errors, warnings, category: cat, from, to, calendarDays: calendar, rosteredDays: rostered, deductDays: deduct, deductFrom, returnDate: ret.date, returnTime: ret.start,
     needsDocument: needsDoc, balance: bal, balanceCheck: bal.active && rule ? 'auto' : 'manual', staffing, statutory: rule ? rule.statutory : null };
 }
 
@@ -653,4 +676,4 @@ function register({ route, authenticate, sendJSON, readBody }){
   });
 }
 
-module.exports = { register, isEnabled, balanceFor, CATEGORIES };
+module.exports = { register, isEnabled, balanceFor, CATEGORIES, SHEET, FORM_HIDDEN };
