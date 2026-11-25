@@ -102,13 +102,15 @@ function l2ApplyHtml(){
   let h = '<div class="rs-card"><b style="font-size:13px">Apply for leave</b>'
     + '<div class="rs-row" style="margin-top:6px"><div class="rs-in" style="background:#f2f4f8">' + escapeHtml(State.me.name) + ' 🔒</div><div class="rs-in" style="background:#f2f4f8">' + escapeHtml(State.me.dept || State.me.department || '') + ' 🔒</div></div>'
     + '<div class="rs-row" style="margin-top:6px"><select id="l2Cat" class="rs-in" onchange="L2.form.categoryCode=this.value;App.l2Preview()"><option value="">Leave type…</option>'
-    + m.categories.map(c => '<option value="' + c.code + '"' + (f.categoryCode === c.code ? ' selected' : '') + '>' + escapeHtml(c.icon + ' ' + c.name) + '</option>').join('') + '</select></div>'
+    + m.categories.map(c => '<option value="' + c.code + '"' + (f.categoryCode === c.code ? ' selected' : '') + '>' + escapeHtml(c.icon + ' ' + c.name + (c.maxDays ? ' · ' + c.maxDays + ' days' : '')) + '</option>').join('') + '</select></div>'
+    + (function(){ const c = m.categories.find(x => x.code === f.categoryCode); return c && c.note ? '<div class="rs-banner rs-info" id="l2CatNote" style="margin-top:6px">ℹ️ ' + escapeHtml(c.note) + '</div>' : ''; })()
     + '<div class="rs-row" style="margin-top:6px"><label class="rs-note">Start <input id="l2From" type="date" class="rs-in" value="' + f.startDate + '" onchange="L2.form.startDate=this.value;App.l2Preview()"></label>'
     + '<label class="rs-note">End <input id="l2To" type="date" class="rs-in" value="' + f.endDate + '" onchange="L2.form.endDate=this.value;App.l2Preview()"></label></div>';
   if(pv && pv.calendarDays){
     h += '<div class="rs-banner rs-info">' + pv.calendarDays + ' calendar day(s) · ' + pv.rosteredDays + ' rostered day(s)' + (pv.deductDays !== null ? ' · deducts ' + pv.deductDays + ' from ' + pv.deductFrom : ' · no automatic deduction') + '<br>Expected return to work: <b>' + l2Date(pv.returnDate) + (pv.returnTime ? ' ' + pv.returnTime : '') + '</b>'
       + (pv.balance && pv.balance.active && pv.deductFrom === 'ANNUAL' ? '<br>Annual balance: ' + pv.balance.available + ' → ' + (pv.balance.available - pv.deductDays) : '') + (pv.needsDocument ? '<br><b>A supporting document is required.</b>' : '') + '</div>';
   }
+  (pv && pv.warnings || []).forEach(w => { h += '<div class="rs-banner rs-warn">! ' + escapeHtml(w) + '</div>'; });
   (pv && pv.errors || []).forEach(e => { h += '<div class="rs-banner rs-bad">✗ ' + escapeHtml(e) + '</div>'; });
   h += '<textarea id="l2Reason" class="rs-in" style="width:100%;margin-top:6px" rows="2" maxlength="500" placeholder="Reason / remarks (required)" oninput="L2.form.reason=this.value">' + escapeHtml(f.reason) + '</textarea>'
     + '<div class="rs-note">Supporting document (PDF, JPG, PNG · max 4.5 MB · up to 3). Only you, Accounts and the Owner can open it.</div>'
