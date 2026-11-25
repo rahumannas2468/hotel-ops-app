@@ -1368,6 +1368,7 @@ function renderAccountBody(){
   html += '<button class="btn btn-secondary" id="accEditName" onclick="App.setAccountView(\'editName\')">✎ Edit My Name</button>';
   html += '<button class="btn btn-secondary" id="accBirthday" onclick="App.setAccountView(\'birthday\')">🎂 Birthday: '+birthdayText(me.birthMonth, me.birthDay)+'</button>';
   html += '<button class="btn btn-secondary" id="accTestSound" onclick="App.testSound()">🔔 Test notification sound</button>';
+  html += pushButtonHtml();
   html += '<div class="section-title">Security</div>';
   html += '<button class="btn btn-secondary" onclick="App.setAccountView(\'changePassword\')">Change Password</button>';
 
@@ -2116,7 +2117,53 @@ document.addEventListener('visibilitychange', () => {
   getAudioCtx();
   refreshData();
   App.loadDashboardImagePublic();
+  checkAppVersion(true);
 });
+/* ---------- App version: reload by itself after a deploy (2026-11) ---------- */
+let AppVersion = null, AppVersionCheckedAt = 0;
+async function checkAppVersion(force){
+  if(!force && Date.now() - AppVersionCheckedAt < 60000) return;
+  AppVersionCheckedAt = Date.now();
+  try{
+    const r = await fetch('/api/version', { cache: 'no-store' }); if(!r.ok) return;
+    const v = (await r.json()).version; if(!v) return;
+    if(AppVersion === null){ AppVersion = v; return; }
+    if(v !== AppVersion){
+      const ae = document.activeElement;
+      const typing = ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName) && ae.type !== 'file';
+      if(typing){ AppVersionCheckedAt = 0; return; } // try again on the next check
+      AppVersion = v;
+      try{ showToast('Updating to the latest version…'); }catch(e){}
+      setTimeout(() => location.reload(), 600);
+    }
+  }catch(e){}
+}
+
+/* ---------- Lock-screen alerts (Web Push, 2026-11) ---------- */
+let PushState = { supported: ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window), enabled: false, on: false, msg: '' };
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+function b64ToBytes(s){ const p = '='.repeat((4 - s.length % 4) % 4); const raw = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(raw, c => c.charCodeAt(0)); }
+async function swReg(){ if(!('serviceWorker' in navigator)) return null; try{ return await navigator.serviceWorker.register('/sw.js'); }catch(e){ return null; } }
+async function refreshPushState(){
+  if(!PushState.supported) return;
+  try{
+    const k = await api('GET', '/api/push/key'); PushState.enabled = !!k.enabled;
+    const reg = await swReg(); const sub = reg && await reg.pushManager.getSubscription();
+    PushState.on = !!(sub && Notification.permission === 'granted' && k.enabled);
+    if(sub && PushState.on) api('POST', '/api/push/subscribe', { subscription: sub.toJSON() }).catch(() => {}); // keep the server copy fresh
+  }catch(e){}
+}
+function pushButtonHtml(){
+  if(!PushState.supported){
+    if(isIOS() && !isStandalone()) return '<div class="empty-state" id="accPushHelp" style="text-align:left;padding:8px 0;font-size:12.5px;">🔔 <b>Lock-screen alerts on iPhone:</b> tap Share → <b>Add to Home Screen</b>, then open NAS Hotel Ops from that icon and come back here.</div>';
+    return '<div class="empty-state" id="accPushHelp" style="text-align:left;padding:8px 0;font-size:12.5px;">🔔 Lock-screen alerts are not supported in this browser. Please use Chrome (Android) or Safari (iPhone, from the Home Screen icon).</div>';
+  }
+  if(!PushState.enabled) return '<div class="empty-state" id="accPushHelp" style="text-align:left;padding:8px 0;font-size:12.5px;">🔔 Lock-screen alerts are not switched on by the hotel yet.</div>';
+  if(PushState.on) return '<button class="btn btn-secondary" id="accPushBtn" onclick="App.testPush()">🔔 Lock-screen alerts: ON · Send test</button>';
+  return '<button class="btn btn-primary" id="accPushBtn" onclick="App.enablePush()">🔔 Turn on lock-screen alerts</button>';
+}
+
 function vibrate(pattern){ try{ if(navigator.vibrate) navigator.vibrate(pattern); }catch(e){} }
 
 function playChime(){
@@ -2240,6 +2287,7 @@ async function refreshData(){
     if(meRes && meRes.user && State.me && meRes.user.id === State.me.id){ State.me.photoAt = meRes.user.photoAt; State.me.name = meRes.user.name; State.me.birthMonth = meRes.user.birthMonth; State.me.birthDay = meRes.user.birthDay; }
     await Promise.all([syncPhotos(), syncBirthdays()]);
     if(Date.now() - (State.dashboardImageCheckedAt || 0) > 60000) App.loadDashboardImagePublic();
+    checkAppVersion();
   }catch(e){
     if(e.status===401 || e.status===403){ App.logout(true); return; }
   }
@@ -2417,6 +2465,26 @@ const App = {
   // ---- ACCOUNT ----
   openAccount(){ AccountView = 'main'; AccountEmailDraft = null; showModal('Account', renderAccountBody()); },
   setAccountView(v){ AccountView = v; refreshModalBody(renderAccountBody()); },
+  async enablePush(){
+    try{
+      const k = await api('GET', '/api/push/key');
+      if(!k.enabled){ showToast('Lock-screen alerts are not switched on by the hotel yet.'); return; }
+      const perm = await Notification.requestPermission();
+      if(perm !== 'granted'){ showToast('Notifications are blocked. Allow them for this site in the phone settings, then try again.'); return; }
+      const reg = await swReg(); if(!reg){ showToast('Could not start alerts on this browser.'); return; }
+      await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if(!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(k.publicKey) });
+      await api('POST', '/api/push/subscribe', { subscription: sub.toJSON() });
+      PushState.on = true; refreshModalBody(renderAccountBody());
+      await api('POST', '/api/push/test');
+      showToast('🔔 Lock-screen alerts are ON. A test alert was sent.');
+    }catch(e){ showToast(e.message || 'Could not turn on alerts.'); }
+  },
+  async testPush(){
+    try{ const r = await api('POST', '/api/push/test'); showToast(r.sent ? '🔔 Test alert sent — lock the phone to see it.' : 'No alert was delivered. Turn alerts off and on again.'); }
+    catch(e){ showToast(e.message); }
+  },
   testSound(){ primeAudio(); playChime(); showToast('🔔 If you heard the sound, new task alerts will ring while the app is open.'); },
   async saveMyName(){
     const el = document.getElementById('accNameInput'); const name = (el ? el.value : '').trim();
@@ -4843,6 +4911,8 @@ async function bootAppAfterAuth(){
   renderMain();
   startPolling();
   App.loadDashboardImagePublic(); // sets #hotelBanner's src; falls back to /hotel-bg.jpg on any error
+  checkAppVersion(true); // remember which version this page loaded (2026-11)
+  refreshPushState();
   App.leaveLoadNotifications(); // populates the LEAVE nav tab's badge count on boot, not just on first visit
   App.opsLoadBadge(); // populates the OPS nav tab's badge count on boot, not just on first visit
   App.emergencyPoll(); // Emergency Alert (Phase 2 #17): picks up any already-active alert immediately on boot
