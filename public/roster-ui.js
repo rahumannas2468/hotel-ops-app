@@ -220,10 +220,35 @@ function rMonthLegendHtml(days){
   return h + '</div>';
 }
 // Most common shift for one person in the visible days.
-function rUsualHtml(userId, days){
+function rUsualShift(userId, days){
   const d = RosterState.data; const cnt = {}; let best = null;
   days.forEach(day => { const c = (d.cells[userId] || {})[day]; if(!c || c.kind !== 'SHIFT') return;
     const k = c.start + '-' + c.end; cnt[k] = (cnt[k] || 0) + 1; if(!best || cnt[k] > cnt[best.k]) best = { k, c }; });
+  return best;
+}
+/* Staff order in the grid (2026-11): inside each department, earliest start first
+   (the hotel day runs 04:00 -> 03:59, so 7AM, 8AM, 9AM ... 11PM). With a date
+   tapped, that day's start decides; otherwise the person's usual shift.
+   OFF, then leave, then no schedule go last. Departments keep their order. */
+function rSortKey(s, days){
+  const d = RosterState.data, day = RosterState.dayPanel;
+  const len = c => (rMins(c.end) - rMins(c.start) + 1440) % 1440;
+  if(day && days.includes(day)){
+    const c = (d.cells[s.id] || {})[day]; // saved schedule only, so rows do not jump while editing
+    if(c && c.kind === 'SHIFT') return [0, rOrder(c.start), len(c)];
+    return [!c ? 3 : c.kind === 'OFF' ? 1 : 2, 0, 0];
+  }
+  const b = rUsualShift(s.id, days);
+  return b ? [0, rOrder(b.c.start), len(b.c)] : [1, 0, 0];
+}
+function rSortedStaff(days){
+  const deps = [], by = {};
+  RosterState.data.staff.forEach(s => { if(!by[s.department]){ by[s.department] = []; deps.push(s.department); } by[s.department].push(s); });
+  const cmp = (a, b) => { for(let i = 0; i < 3; i++) if(a.k[i] !== b.k[i]) return a.k[i] - b.k[i]; return String(a.s.name).localeCompare(String(b.s.name)); };
+  return deps.flatMap(dep => by[dep].map(s => ({ s, k: rSortKey(s, days) })).sort(cmp).map(x => x.s));
+}
+function rUsualHtml(userId, days){
+  const best = rUsualShift(userId, days);
   return '<div class="rs-usual">' + (best ? 'Usually ' + escapeHtml(rShiftShort(best.c)).replace(/ (\S+–\S+)$/, ' <span style="white-space:nowrap">$1</span>') : 'No shifts in this view') + '</div>';
 }
 // "Who works on <day>" card, grouped by shift in time order.
@@ -373,7 +398,7 @@ function rGrid(days, { times = false, month = false } = {}){
     else h += '<th class="' + cls + '">' + R_DAYS[w].slice(0, times ? 3 : 1) + '<br>' + Number(s.slice(8)) + '</th>'; });
   h += '</tr></thead><tbody>';
   let dep = null;
-  d.staff.forEach(s => {
+  rSortedStaff(days).forEach(s => {
     if(s.department !== dep){ dep = s.department; h += '<tr class="dep"><td colspan="' + (days.length + 1) + '">' + escapeHtml(dep) + '</td></tr>'; }
     h += month ? '<tr><td class="nm"><div class="rs-nmn">' + escapeHtml(s.name) + '</div>' + rUsualHtml(s.id, days) + '</td>' : '<tr><td class="nm">' + escapeHtml(s.name) + '</td>';
     days.forEach(day => {

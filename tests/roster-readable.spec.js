@@ -115,11 +115,15 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
     log('Names: SaUdi is "Usually Evening 3PM–11PM"', sU && sU.usual === 'Usually Evening 3PM–11PM', JSON.stringify(sU));
 
     // 7. Phone: no page-level horizontal scroll; grid scrolls in its own box; name column sticky
-    const dims = await p.evaluate(() => { const s = document.querySelector('.rs-scroll'); return { vw: window.innerWidth, doc: document.documentElement.scrollWidth, body: document.body.scrollWidth, box: s.clientWidth, inner: s.scrollWidth }; });
+    const measure = () => p.evaluate(() => { const s = document.querySelector('.rs-scroll'); return { vw: window.innerWidth, doc: document.documentElement.scrollWidth, body: document.body.scrollWidth, box: s.clientWidth, inner: s.scrollWidth }; });
+    let dims = await measure(), movedMonth = false;
+    // Near the end of a month only a few days are left (past days are hidden), so the grid may not scroll: check next month.
+    if (dims.inner <= dims.box) { await p.evaluate(() => App.rMonth(1)); await p.waitForTimeout(1200); await p.waitForSelector('table.rs-month'); dims = await measure(); movedMonth = true; }
     log('Phone: no page-level horizontal scroll at iPhone 13 width', dims.doc <= dims.vw && dims.body <= dims.vw, JSON.stringify(dims));
     const sticky = await p.evaluate(() => { const s = document.querySelector('.rs-scroll'); s.scrollLeft = 300; const c = document.querySelector('table.rs-month tbody tr:not(.dep) td.nm'); const r = { pos: getComputedStyle(c).position, cell: c.getBoundingClientRect().left, box: s.getBoundingClientRect().left, sl: s.scrollLeft }; s.scrollLeft = 0; return r; });
     log('Phone: the name column stays put while the grid scrolls sideways', dims.inner > dims.box && sticky.sl > 0 && sticky.pos === 'sticky' && Math.abs(sticky.cell - sticky.box) < 6, JSON.stringify(sticky));
     await p.screenshot({ path: '/tmp/claude-0/roster-month-phone.png' });
+    if (movedMonth) { await p.evaluate(() => App.rMonth(-1)); await p.waitForTimeout(1200); await p.waitForSelector('table.rs-month'); }
 
     // 4. Tap a date -> "Who works on" card, grouped by shift in time order, following the department filter
     await p.click('button.filter-chip:has-text("Reception")'); await p.waitForTimeout(1200);
