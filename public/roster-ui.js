@@ -140,11 +140,12 @@ function rChip(c, { times = false, pend = null } = {}){
 const R_NAMES = { M: 'Morning', D: 'Day', E: 'Evening', N: 'Night' };
 const R_COLORS = { M: ['#DCE9FF', '#1B4C8F'], D: ['#DCF1E5', '#1D6744'], E: ['#E7E1FA', '#4A3A9C'], N: ['#26304D', '#E6EBFA'] };
 // Extra shades for shift types that are not one of the four built-in presets (one per type).
+// 2026-11: more shades, because every shift time on the schedule now gets its own colour.
 const R_EXTRA = {
-  M: [['#CDEFF5', '#0E5A6B'], ['#E1E6F2', '#2D3B5C']],
-  D: [['#E9F3CF', '#4C5E12'], ['#D2F0EA', '#14614F'], ['#FFE1D6', '#8A3B12'], ['#EFE6D8', '#5E4520']],
-  E: [['#F6DDF0', '#7A2763'], ['#FDE0E6', '#8C2141'], ['#E4DDF0', '#4B3466']],
-  N: [['#3B2F5C', '#EDE7FF'], ['#1F4048', '#DDF3F7'], ['#4A2C3B', '#FBE6EF']],
+  M: [['#CDEFF5', '#0E5A6B'], ['#E1E6F2', '#2D3B5C'], ['#FFF1C2', '#6B5100'], ['#D3F5F0', '#0F5C52']],
+  D: [['#E9F3CF', '#4C5E12'], ['#D2F0EA', '#14614F'], ['#FFE1D6', '#8A3B12'], ['#EFE6D8', '#5E4520'], ['#F7EBB5', '#5C4A04'], ['#DDE7C7', '#3D4F17']],
+  E: [['#F6DDF0', '#7A2763'], ['#FDE0E6', '#8C2141'], ['#E4DDF0', '#4B3466'], ['#FFE6C4', '#844A06'], ['#D9E2FF', '#2B3F8C'], ['#FAD4C8', '#8F2D12']],
+  N: [['#3B2F5C', '#EDE7FF'], ['#1F4048', '#DDF3F7'], ['#4A2C3B', '#FBE6EF'], ['#2F3D22', '#EAF5D8']],
 };
 function rMins(t){ return Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)); }
 function r12(t){ let h = Number(t.slice(0, 2)); const m = t.slice(3, 5); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12; return h + (m !== '00' ? ':' + m : '') + ap; }
@@ -157,8 +158,8 @@ function rFamily(start, end){
 }
 // Every known shift definition (built-in presets + the server's shift types), keyed "start-end".
 function rDefs(){
-  const src = RosterState.shiftTypes || null;
-  if(RosterState._defs && RosterState._defsSrc === src) return RosterState._defs;
+  const src = RosterState.shiftTypes || null, data = RosterState.data || null;
+  if(RosterState._defs && RosterState._defsSrc === src && RosterState._defsData === data) return RosterState._defs;
   const map = {};
   const add = (start, end, dept) => {
     const key = start + '-' + end;
@@ -171,6 +172,8 @@ function rDefs(){
   };
   Object.keys(R_PRESETS).forEach(k => add(R_PRESETS[k][0], R_PRESETS[k][1], null));
   (src || []).forEach(t => { if(t && t.start && t.end) add(t.start, t.end, t.dept); });
+  // 2026-11: every other shift time on the schedule gets its own colour too (no plain white "Other" boxes).
+  if(data && data.cells) Object.keys(data.cells).forEach(u => Object.values(data.cells[u] || {}).forEach(c => { if(c && c.kind === 'SHIFT' && c.start && c.end) add(c.start, c.end, null); }));
   const dur = (x) => (rMins(x.end) - rMins(x.start) + 1440) % 1440;
   const list = Object.values(map).sort((a, b) => rOrder(a.start) - rOrder(b.start) || dur(a) - dur(b));
   const used = { M: 0, D: 0, E: 0, N: 0 };
@@ -178,7 +181,7 @@ function rDefs(){
     const c = x.preset ? R_COLORS[x.fam] : R_EXTRA[x.fam][used[x.fam]++ % R_EXTRA[x.fam].length];
     x.bg = c[0]; x.fg = c[1];
   });
-  RosterState._defs = { map, list }; RosterState._defsSrc = src;
+  RosterState._defs = { map, list }; RosterState._defsSrc = src; RosterState._defsData = data;
   return RosterState._defs;
 }
 function rDefOf(c){ return c && c.kind === 'SHIFT' ? rDefs().map[c.start + '-' + c.end] || null : null; }
