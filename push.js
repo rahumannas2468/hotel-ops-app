@@ -119,38 +119,116 @@ function onShiftNow(userId, now = Date.now()){
   return false;
 }
 
-/* ---------- task watcher ---------- */
+/* ---------- task watcher + Uber-style repeating alerts (2026-11) ----------
+   Every new task for someone becomes an "alert" (task_alerts). An open alert
+   rings on the lock screen (push) right away and again every ALERT_REPEAT_MS
+   (default 1 minute), at most ALERT_MAX_SENDS times (default 5), until:
+     - department task: someone accepts it (the others get a quiet "taken"),
+     - assigned task: the person taps "Got it" / Accept, or it is done,
+     - they tap "Not now", or ALERT_EXPIRE_MS (default 30 min) passes.
+   Inside the open app the same alert shows full screen and keeps ringing. */
+db.exec(`
+CREATE TABLE IF NOT EXISTS task_alerts (
+  task_id INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  sends INTEGER NOT NULL DEFAULT 0,
+  last_sent_at INTEGER,
+  closed_at INTEGER,
+  closed_reason TEXT,
+  PRIMARY KEY (task_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_alerts_open ON task_alerts(closed_at);
+`);
+const envMs = (k, d) => { const n = Number(process.env[k]); return Number.isFinite(n) && n >= 500 ? n : d; };
+const REPEAT_MS = () => envMs('ALERT_REPEAT_MS', 60000);
+const EXPIRE_MS = () => envMs('ALERT_EXPIRE_MS', 30 * 60000);
+const MAX_SENDS = () => { const n = Number(process.env.ALERT_MAX_SENDS); return Number.isInteger(n) && n >= 1 && n <= 20 ? n : 5; };
+
 let lastId = 0, lastAt = 0, timer = null;
-const taskMsg = (t, assigned) => ({ title: (assigned ? 'New task for you · Room ' : 'New task · Room ') + t.room,
-  body: `${t.type} · ${t.dept}${t.priority === 'Urgent' ? ' · URGENT' : ''}`, tag: 'task-' + t.id, url: '/' });
+const known = new Map(); // task id -> assigned_id, for open tasks (detects reassignment)
+const taskById = id => db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
+const assigneeRow = (taskId, userId) => db.prepare('SELECT * FROM task_assignees WHERE task_id=? AND user_id=?').get(taskId, userId);
+const userName = id => { const u = id && db.prepare('SELECT name FROM users WHERE id=?').get(id); return u ? u.name : 'a colleague'; };
+const taskMsg = (t, a, n) => ({
+  title: (a.kind === 'POOL' ? 'New task · Room ' : 'New task for you · Room ') + t.room,
+  body: `${t.type} · ${t.dept}${t.priority === 'Urgent' ? ' · URGENT' : ''}${n > 1 ? ` · reminder ${n}/${MAX_SENDS()}` : ''}`,
+  tag: 'task-' + t.id, url: '/?alert=' + t.id, taskId: t.id, kind: a.kind, multi: !!assigneeRow(t.id, a.user_id) });
+
+// Is this alert still something the person should act on?
+function relevance(a, t, now = Date.now()){
+  if(!t) return { ok: false, reason: 'gone' };
+  if(now - a.created_at > EXPIRE_MS()) return { ok: false, reason: 'expired' };
+  if(a.kind === 'POOL'){
+    const multi = db.prepare('SELECT COUNT(*) n FROM task_assignees WHERE task_id=?').get(t.id).n;
+    if(t.status === 'NEW' && !t.assigned_id && !multi) return { ok: true };
+    return { ok: false, reason: t.assigned_id === a.user_id ? 'mine' : 'taken' };
+  }
+  const m = assigneeRow(t.id, a.user_id);
+  if(m) return m.status === 'ASSIGNED' ? { ok: true } : { ok: false, reason: 'accepted' };
+  if(t.assigned_id === a.user_id && t.status !== 'COMPLETED') return { ok: true };
+  return { ok: false, reason: 'changed' };
+}
+function openAlert(taskId, userId, kind, now){
+  const ex = db.prepare('SELECT * FROM task_alerts WHERE task_id=? AND user_id=?').get(taskId, userId);
+  if(!ex) db.prepare('INSERT INTO task_alerts (task_id, user_id, kind, created_at) VALUES (?,?,?,?)').run(taskId, userId, kind, now);
+  else if(kind === 'ASSIGNED' && (ex.kind === 'POOL' || ex.closed_at))
+    db.prepare('UPDATE task_alerts SET kind=?, created_at=?, sends=0, last_sent_at=NULL, closed_at=NULL, closed_reason=NULL WHERE task_id=? AND user_id=?').run(kind, now, taskId, userId);
+}
+function closeAlert(a, reason, now){ db.prepare('UPDATE task_alerts SET closed_at=?, closed_reason=? WHERE task_id=? AND user_id=? AND closed_at IS NULL').run(now, reason, a.task_id, a.user_id); }
+
 async function scan(now = Date.now()){
-  if(!isEnabled()) { lastAt = now; const m = db.prepare('SELECT MAX(id) m FROM tasks').get(); lastId = (m && m.m) || 0; return []; }
+  if(!isEnabled()){ lastAt = now; const m = db.prepare('SELECT MAX(id) m FROM tasks').get(); lastId = (m && m.m) || 0; return []; }
   const sent = [];
   const prevId = lastId, prevAt = lastAt;
-  const fresh = db.prepare('SELECT * FROM tasks WHERE id > ? ORDER BY id').all(prevId);
-  for(const t of fresh){
-    lastId = Math.max(lastId, t.id);
+  // 1. New tasks.
+  for(const t of db.prepare('SELECT * FROM tasks WHERE id > ? ORDER BY id').all(prevId)){
+    lastId = Math.max(lastId, t.id); known.set(t.id, t.assigned_id || null);
     const multi = db.prepare('SELECT user_id FROM task_assignees WHERE task_id=?').all(t.id).map(r => r.user_id);
-    let to = [], assigned = true;
-    if(t.assigned_id) to = [t.assigned_id];
-    else if(multi.length) to = multi;
+    if(t.assigned_id){ if(t.assigned_id !== t.created_by) openAlert(t.id, t.assigned_id, 'ASSIGNED', now); }
+    else if(multi.length) multi.filter(u => u !== t.created_by).forEach(u => openAlert(t.id, u, 'ASSIGNED', now));
     else if(t.status === 'NEW' && t.dept){
-      assigned = false;
-      to = db.prepare(`SELECT id FROM users WHERE status='ACTIVE' AND department=?`).all(t.dept).map(r => r.id)
-        .filter(id => id !== t.created_by && onShiftNow(id, now));
+      db.prepare(`SELECT id FROM users WHERE status='ACTIVE' AND department=?`).all(t.dept).map(r => r.id)
+        .filter(id => id !== t.created_by && onShiftNow(id, now)).forEach(u => openAlert(t.id, u, 'POOL', now));
     }
-    for(const u of new Set(to)) if(u !== t.created_by || assigned){ await sendToUser(u, taskMsg(t, assigned)); sent.push([u, t.id]); }
   }
-  // Existing tasks that were assigned since the last check.
-  const reassigned = db.prepare('SELECT * FROM tasks WHERE id <= ? AND assigned_id IS NOT NULL AND assigned_at > ? AND assigned_at <= ?').all(prevId, prevAt, now);
-  for(const t of reassigned){ await sendToUser(t.assigned_id, taskMsg(t, true)); sent.push([t.assigned_id, t.id]); }
-  const multiNew = db.prepare('SELECT a.user_id, t.* FROM task_assignees a JOIN tasks t ON t.id=a.task_id WHERE a.task_id <= ? AND a.assigned_at > ? AND a.assigned_at <= ?').all(prevId, prevAt, now);
-  for(const r of multiNew){ await sendToUser(r.user_id, taskMsg(r, true)); sent.push([r.user_id, r.id]); }
+  // 2. Existing tasks given to someone since the last check (not when they took it themselves).
+  for(const t of db.prepare(`SELECT * FROM tasks WHERE id <= ? AND status != 'COMPLETED'`).all(prevId)){
+    const was = known.has(t.id) ? known.get(t.id) : (t.assigned_id || null);
+    if(t.assigned_id && t.assigned_id !== was && t.accepted_by !== t.assigned_id) openAlert(t.id, t.assigned_id, 'ASSIGNED', now);
+    known.set(t.id, t.assigned_id || null);
+  }
+  for(const r of db.prepare('SELECT task_id, user_id FROM task_assignees WHERE task_id <= ? AND assigned_at > ? AND assigned_at <= ?').all(prevId, prevAt, now))
+    openAlert(r.task_id, r.user_id, 'ASSIGNED', now);
+  // 3. Ring, repeat, or close every open alert.
+  for(const a of db.prepare('SELECT * FROM task_alerts WHERE closed_at IS NULL ORDER BY created_at').all()){
+    const t = taskById(a.task_id), rel = relevance(a, t, now);
+    if(!rel.ok){
+      closeAlert(a, rel.reason, now);
+      if(rel.reason === 'taken' && a.sends > 0)
+        await sendToUser(a.user_id, { title: 'Taken · Room ' + t.room, body: `${t.type} · accepted by ${userName(t.assigned_id)}`, tag: 'task-' + t.id, url: '/', silent: true });
+      continue;
+    }
+    if(a.sends < MAX_SENDS() && now - (a.last_sent_at || 0) >= REPEAT_MS()){
+      const n = a.sends + 1;
+      db.prepare('UPDATE task_alerts SET sends=?, last_sent_at=? WHERE task_id=? AND user_id=?').run(n, now, a.task_id, a.user_id);
+      await sendToUser(a.user_id, taskMsg(t, a, n)); sent.push([a.user_id, a.task_id, n]);
+    }
+  }
   lastAt = now;
   return sent;
 }
+function myAlerts(userId, now = Date.now()){
+  return db.prepare('SELECT * FROM task_alerts WHERE user_id=? AND closed_at IS NULL ORDER BY created_at').all(userId).map(a => {
+    const t = taskById(a.task_id); if(!relevance(a, t, now).ok) return null;
+    return { taskId: t.id, kind: a.kind, multi: !!assigneeRow(t.id, userId), room: t.room, type: t.type, dept: t.dept, priority: t.priority,
+      description: t.description || '', createdAt: t.created_at, createdBy: userName(t.created_by), sends: a.sends };
+  }).filter(Boolean);
+}
 function start(intervalMs = 4000){
   const m = db.prepare('SELECT MAX(id) m FROM tasks').get(); lastId = (m && m.m) || 0; lastAt = Date.now();
+  known.clear(); db.prepare(`SELECT id, assigned_id FROM tasks WHERE status != 'COMPLETED'`).all().forEach(t => known.set(t.id, t.assigned_id || null));
   if(timer) clearInterval(timer);
   let busy = false;
   timer = setInterval(async () => { if(busy) return; busy = true; try{ await scan(); }catch(e){} busy = false; }, intervalMs);
@@ -182,6 +260,19 @@ function register({ route, authenticate, sendJSON, readBody }){
     db.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').run(u.id, String(b && b.endpoint || ''));
     sendJSON(res, 200, { ok: true });
   });
+  // Uber-style alerts: what is ringing for me right now, and closing one.
+  route('GET', /^\/api\/alerts\/mine$/, async (req, res) => {
+    const u = me(req, res); if(!u) return;
+    const on = isEnabled();
+    sendJSON(res, 200, { enabled: on, repeatMs: REPEAT_MS(), maxSends: MAX_SENDS(), alerts: on ? myAlerts(u.id) : [] });
+  });
+  route('POST', /^\/api\/alerts\/(\d+)\/ack$/, async (req, res, p) => {
+    const u = me(req, res); if(!u) return;
+    const b = await readBody(req);
+    const action = ['accept', 'ok', 'dismiss'].includes(b && b.action) ? b.action : 'ok';
+    const r = db.prepare('UPDATE task_alerts SET closed_at=?, closed_reason=? WHERE task_id=? AND user_id=? AND closed_at IS NULL').run(Date.now(), action, Number(p[0]), u.id);
+    sendJSON(res, 200, { ok: true, closed: r.changes });
+  });
   route('POST', /^\/api\/push\/test$/, async (req, res) => {
     const u = me(req, res); if(!u) return;
     if(!isEnabled()) return sendJSON(res, 409, { error: 'Lock-screen alerts are not set up on the server yet.' });
@@ -190,4 +281,4 @@ function register({ route, authenticate, sendJSON, readBody }){
   });
 }
 
-module.exports = { register, start, scan, isEnabled, sendToUser, encrypt, vapidAuth, keys, onShiftNow, _setFetch: f => { fetchImpl = f; }, b64u, unb64u };
+module.exports = { register, start, scan, myAlerts, isEnabled, sendToUser, encrypt, vapidAuth, keys, onShiftNow, _setFetch: f => { fetchImpl = f; }, b64u, unb64u };
