@@ -74,7 +74,7 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
     const legend = await p.$$eval('#rsLegend .rs-lg', els => els.map(e => e.textContent.trim()));
     const need = ['Morning 7AM–3PM', 'Day 7AM–4PM', 'Evening 3PM–11PM', 'Night 11PM–7AM (next day)'];
     log('Legend: chips show full names with 12-hour times', need.every(n => legend.includes(n)), JSON.stringify(legend));
-    log('Legend: OFF, Leave and "Other times" chips are shown', legend.some(t => /^OFF/.test(t)) && legend.includes('Leave') && legend.some(t => /^Other times/.test(t)), JSON.stringify(legend));
+    log('Legend: OFF and Leave chips are shown; the custom time has its own colour chip (no "Other times")', legend.some(t => /^OFF/.test(t)) && legend.includes('Leave') && legend.some(t => /8:30AM–12:30PM/.test(t)) && !legend.some(t => /^Other times/.test(t)), JSON.stringify(legend));
     const legendAboveGrid = await p.evaluate(() => document.getElementById('rsLegend').getBoundingClientRect().top < document.querySelector('table.rs-month').getBoundingClientRect().top);
     log('Legend: sits above the grid', legendAboveGrid);
     const colours = await p.$$eval('#rsLegend .rs-lg[style]', els => els.map(e => getComputedStyle(e).backgroundColor));
@@ -86,14 +86,16 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
     log('Old one-line code legend is gone', !oldText.includes('N☾ 23–07') && !oldText.includes('M 07–15'));
 
     // 2. Cells show times, not letter codes
-    const cells = await p.$$eval('table.rs-month td .rs-mc', els => els.map(e => ({ code: e.dataset.code, text: e.textContent.trim(), parts: [...e.children].map(c => c.textContent), cust: e.classList.contains('rs-cust') })));
+    const cells = await p.$$eval('table.rs-month td .rs-mc', els => els.map(e => ({ code: e.dataset.code, text: e.textContent.trim(), parts: [...e.children].map(c => c.textContent), cust: e.classList.contains('rs-cust'), bg: getComputedStyle(e).backgroundColor })));
     const shifts = cells.filter(c => !['OFF', 'LEAVE', 'none'].includes(c.code));
     log('Cells: every shift box shows two 12-hour times', shifts.length > 20 && shifts.every(c => c.parts.length === 2 && c.parts.every(x => /^\d{1,2}(:\d{2})?(AM|PM)$/.test(x))), JSON.stringify(shifts.slice(0, 3)));
     log('Cells: no letter codes (M / E / N / D / NC / N☾) shown', !cells.some(c => /^(M|E|N|D|NC|N☾)$/.test(c.text)));
     log('Cells: the old letter code stays available as data-code (M / E / N / D)', ['M', 'E', 'N', 'D'].every(k => cells.some(c => c.code === k)));
     log('Cells: Night shows 11PM / 7AM; Day shows 7AM / 4PM', cells.some(c => c.parts.join('|') === '11PM|7AM') && cells.some(c => c.parts.join('|') === '7AM|4PM'));
     log('Cells: OFF reads "OFF", leave reads "Leave"', cells.some(c => c.code === 'OFF' && c.text === 'OFF') && cells.some(c => c.code === 'LEAVE' && c.text === 'Leave'));
-    log('Cells: a custom-time shift is neutral and shows its own times', cells.some(c => c.cust && c.parts.join('|') === '8:30AM|12:30PM'));
+    log('Cells: a custom-time shift is coloured too and shows its own times', cells.some(c => !c.cust && c.parts.join('|') === '8:30AM|12:30PM' && c.bg !== 'rgb(255, 255, 255)'));
+    const plain = cells.filter(c => !['OFF', 'LEAVE', 'none'].includes(c.code) && (c.cust || c.bg === 'rgb(255, 255, 255)' || c.bg === 'rgba(0, 0, 0, 0)'));
+    log('Cells: every shift box has a colour (no plain white boxes)', plain.length === 0, JSON.stringify(plain.slice(0, 3)));
 
     // 3. Today's column highlighted
     const today = await p.evaluate(() => {
@@ -156,7 +158,7 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
     const hkNames = (await p.$$eval('#rsDayPanel .rs-who', els => els.map(e => e.textContent).join(', '))).split(', ');
     const hk = deptStaff('Housekeeping');
     log('Day card: switching to Housekeeping updates the list', hkNames.length === hk.length && hk.every(n => hkNames.includes(n)), JSON.stringify(hkNames));
-    log('Day card: Housekeeping custom shift listed as "Other 8:30AM–12:30PM"', (await p.textContent('#rsDayPanel')).includes('Other 8:30AM–12:30PM'));
+    log('Day card: Housekeeping custom shift listed with its times "8:30AM–12:30PM"', (await p.textContent('#rsDayPanel')).includes('8:30AM–12:30PM'));
     await p.click('#rsDayPanel button[aria-label="Close"]'); await p.waitForTimeout(300);
     log('Day card: ✕ closes it', !(await p.isVisible('#rsDayPanel')));
     await ph.ctx.close();
