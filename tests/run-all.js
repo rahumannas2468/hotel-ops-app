@@ -129,7 +129,14 @@ SPECS.push('push-and-update.spec.js');
 SPEC_ENV['push-and-update.spec.js'] = (() => {
   const c = require('crypto').createECDH('prime256v1'); c.generateKeys();
   const b = x => x.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return { VAPID_PUBLIC_KEY: b(c.getPublicKey()), VAPID_PRIVATE_KEY: b(c.getPrivateKey()), PUSH_ALLOW_LOCAL_TEST: '1' };
+  return { VAPID_PUBLIC_KEY: b(c.getPublicKey()), VAPID_PRIVATE_KEY: b(c.getPrivateKey()), PUSH_ALLOW_LOCAL_TEST: '1', ALERT_REPEAT_MS: '600000' };
+})();
+// Uber-style task alerts (2026-11): own throw-away keys + fast repeats (test only).
+SPECS.push('task-alert.spec.js');
+SPEC_ENV['task-alert.spec.js'] = (() => {
+  const c = require('crypto').createECDH('prime256v1'); c.generateKeys();
+  const b = x => x.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return { VAPID_PUBLIC_KEY: b(c.getPublicKey()), VAPID_PRIVATE_KEY: b(c.getPrivateKey()), PUSH_ALLOW_LOCAL_TEST: '1', ALERT_REPEAT_MS: '2000', ALERT_MAX_SENDS: '3' };
 })();
 
 (async () => {
