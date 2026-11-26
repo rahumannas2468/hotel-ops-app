@@ -2205,6 +2205,73 @@ function showNewTaskBanner(tasks){
   newTaskBannerTimer = setTimeout(() => el.classList.remove('show'), 8000);
 }
 
+/* ---------- Uber-style incoming task alert (2026-11) ----------
+   Full-screen card that keeps ringing until the person taps Accept (department
+   task / team task), Got it (task given to them) or Not now. The server keeps
+   the list (/api/alerts/mine), so the same alert also repeats on the lock
+   screen until answered. Only active when lock-screen alerts are switched on. */
+const Incoming = { enabled: false, list: [], ringTimer: null, tickTimer: null, busy: false, pending: null };
+(function injectIncomingCss(){
+  const css = '#incomingOverlay{position:fixed;inset:0;z-index:2000;background:rgba(0,20,50,.92);display:flex;align-items:center;justify-content:center;padding:16px}'
+    + '#incomingOverlay .inc-card{background:#fff;color:#14213d;border-radius:18px;max-width:420px;width:100%;padding:22px 20px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.4);animation:incPop .25s ease}'
+    + '@keyframes incPop{from{transform:scale(.92);opacity:0}to{transform:scale(1);opacity:1}}'
+    + '#incomingOverlay .inc-ring{width:74px;height:74px;margin:0 auto 10px;border-radius:50%;background:#002E6D;color:#fff;font-size:34px;display:flex;align-items:center;justify-content:center;animation:incPulse 1.2s infinite}'
+    + '@keyframes incPulse{0%{box-shadow:0 0 0 0 rgba(0,46,109,.5)}70%{box-shadow:0 0 0 22px rgba(0,46,109,0)}100%{box-shadow:0 0 0 0 rgba(0,46,109,0)}}'
+    + '.inc-kicker{font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#6b7385}'
+    + '.inc-room{font-size:40px;font-weight:800;margin:4px 0}.inc-type{font-size:18px;font-weight:600}'
+    + '.inc-urgent{display:inline-block;margin-top:6px;background:#B8322B;color:#fff;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:700}'
+    + '.inc-desc{font-size:13.5px;color:#3b4252;margin-top:8px}.inc-wait{font-size:13px;color:#6b7385;margin-top:10px}'
+    + '.inc-btns{display:flex;flex-direction:column;gap:10px;margin-top:18px}'
+    + '.inc-accept{background:#1E7F52;color:#fff;border:0;border-radius:12px;padding:16px;font-size:18px;font-weight:800;cursor:pointer}'
+    + '.inc-later{background:#fff;color:#3b4252;border:1px solid #c9cfdb;border-radius:12px;padding:12px;font-size:15px;cursor:pointer}'
+    + '.inc-more{font-size:12px;color:#6b7385;margin-top:8px}';
+  const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s);
+})();
+function incFmt(ms){ const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+async function loadIncoming(){
+  if(!AUTH_TOKEN || !State.me){ Incoming.list = []; renderIncoming(); return; }
+  try{ const r = await api('GET', '/api/alerts/mine'); Incoming.enabled = !!r.enabled; Incoming.list = r.alerts || []; }catch(e){ return; }
+  if(Incoming.pending){ const p = Incoming.pending; Incoming.pending = null;
+    if(p.do === 'accept') return App.alertAccept(p.taskId);
+    if(p.do === 'ok') return App.alertOk(p.taskId); }
+  renderIncoming();
+}
+function renderIncoming(){
+  let el = document.getElementById('incomingOverlay');
+  const a = Incoming.list[0];
+  if(!a){ if(el) el.remove(); stopIncomingRing(); return; }
+  if(!el){ el = document.createElement('div'); el.id = 'incomingOverlay'; el.setAttribute('role', 'alertdialog'); document.body.appendChild(el); }
+  if(el.dataset.task === String(a.taskId) && el.dataset.n === String(Incoming.list.length)){ startIncomingRing(); return; } // already showing
+  const accept = a.kind === 'POOL' || a.multi;
+  el.dataset.task = a.taskId; el.dataset.n = Incoming.list.length;
+  el.innerHTML = '<div class="inc-card"><div class="inc-ring">🔔</div><div class="inc-kicker">' + (a.kind === 'POOL' ? 'New task · ' + escapeHtml(a.dept) : 'New task for you') + '</div>'
+    + '<div class="inc-room">Room ' + escapeHtml(String(a.room)) + '</div><div class="inc-type">' + escapeHtml(a.type) + '</div>'
+    + (a.priority === 'Urgent' ? '<div class="inc-urgent">URGENT</div>' : '')
+    + (a.description ? '<div class="inc-desc">' + escapeHtml(a.description) + '</div>' : '')
+    + '<div class="inc-wait">From ' + escapeHtml(a.createdBy) + ' · waiting <b id="incWait">' + incFmt(Date.now() - a.createdAt) + '</b></div>'
+    + '<div class="inc-btns">' + (accept
+      ? '<button class="inc-accept" id="incAccept" onclick="App.alertAccept(' + a.taskId + ')">✅ Accept</button><button class="inc-later" id="incLater" onclick="App.alertLater(' + a.taskId + ')">Not now</button>'
+      : '<button class="inc-accept" id="incOk" onclick="App.alertOk(' + a.taskId + ')">👍 Got it</button>') + '</div>'
+    + (Incoming.list.length > 1 ? '<div class="inc-more">+' + (Incoming.list.length - 1) + ' more waiting</div>' : '') + '</div>';
+  startIncomingRing();
+}
+function startIncomingRing(){
+  if(!Incoming.ringTimer){ const ring = () => { if(document.visibilityState === 'visible') playChime(); }; ring(); Incoming.ringTimer = setInterval(ring, 2500); }
+  if(!Incoming.tickTimer) Incoming.tickTimer = setInterval(() => { const a = Incoming.list[0], w = document.getElementById('incWait'); if(a && w) w.textContent = incFmt(Date.now() - a.createdAt); }, 1000);
+}
+function stopIncomingRing(){ clearInterval(Incoming.ringTimer); clearInterval(Incoming.tickTimer); Incoming.ringTimer = Incoming.tickTimer = null; }
+async function closeTaskNotifications(taskId){
+  try{ const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration('/'); if(reg) (await reg.getNotifications({ tag: 'task-' + taskId })).forEach(n => n.close()); }catch(e){}
+}
+async function incomingDone(taskId, action){
+  Incoming.list = Incoming.list.filter(x => x.taskId !== taskId); renderIncoming(); closeTaskNotifications(taskId);
+  try{ await api('POST', '/api/alerts/' + taskId + '/ack', { action }); }catch(e){}
+}
+if('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', ev => {
+  const m = ev.data || {};
+  if(m.type === 'task-alert'){ Incoming.pending = m.do ? { taskId: Number(m.taskId), do: m.do } : null; loadIncoming(); }
+});
+
 /* ---- Emergency Alert (Phase 2 #17) ----
    Deliberately its own always-on UI, not gated inside the Ops tab: a
    prominent button on every screen to trigger one, and a full-screen banner
@@ -2277,13 +2344,15 @@ async function refreshData(){
           (!t.assignedId && !(t.assignees && t.assignees.length) && t.status === 'NEW' && t.dept && t.dept === State.me.dept && t.createdBy !== State.me.id)
         ));
       fetchedTasks.forEach(t => seenTaskIds.add(t.id));
-      if(newlyAssignedToMe.length){
+      // 2026-11: with lock-screen alerts on, the full-screen ringing card (loadIncoming) replaces this one-off chime.
+      if(newlyAssignedToMe.length && !Incoming.enabled){
         playChime();
         showNewTaskBanner(newlyAssignedToMe);
       }
     }
     State.tasks = fetchedTasks;
     State.staff = staffRes.staff;
+    loadIncoming();
     if(meRes && meRes.user && State.me && meRes.user.id === State.me.id){ State.me.photoAt = meRes.user.photoAt; State.me.name = meRes.user.name; State.me.birthMonth = meRes.user.birthMonth; State.me.birthDay = meRes.user.birthDay; }
     await Promise.all([syncPhotos(), syncBirthdays()]);
     if(Date.now() - (State.dashboardImageCheckedAt || 0) > 60000) App.loadDashboardImagePublic();
@@ -2432,6 +2501,7 @@ const App = {
   },
   async logout(silent){
     stopPolling();
+    Incoming.list = []; renderIncoming();
     try{ if(AUTH_TOKEN) await api('POST','/api/logout'); }catch(e){}
     AUTH_TOKEN = null;
     localStorage.removeItem('hotelops_token');
@@ -2481,6 +2551,23 @@ const App = {
       showToast('🔔 Lock-screen alerts are ON. A test alert was sent.');
     }catch(e){ showToast(e.message || 'Could not turn on alerts.'); }
   },
+  async alertAccept(id){
+    if(Incoming.busy) return; Incoming.busy = true;
+    let a = Incoming.list.find(x => x.taskId === id);
+    try{
+      if(!a){ const r = await api('GET', '/api/alerts/mine'); Incoming.list = r.alerts || []; a = Incoming.list.find(x => x.taskId === id); }
+      if(!a){ showToast('This task is no longer waiting.'); renderIncoming(); return; }
+      if(a.multi) await api('POST', '/api/tasks/' + id + '/assignees/' + encodeURIComponent(State.me.id) + '/accept');
+      else if(a.kind === 'POOL') await api('POST', '/api/tasks/' + id + '/accept');
+      await incomingDone(id, 'accept');
+      showToast('✅ Accepted · Room ' + a.room);
+    }catch(e){
+      await incomingDone(id, 'dismiss');
+      showToast(e.status === 409 || e.status === 403 ? 'Someone else already took this task.' : (e.message || 'Could not accept.'));
+    }finally{ Incoming.busy = false; refreshData(); }
+  },
+  async alertOk(id){ await incomingDone(id, 'ok'); },
+  async alertLater(id){ await incomingDone(id, 'dismiss'); },
   async testPush(){
     try{ const r = await api('POST', '/api/push/test'); showToast(r.sent ? '🔔 Test alert sent — lock the phone to see it.' : 'No alert was delivered. Turn alerts off and on again.'); }
     catch(e){ showToast(e.message); }
@@ -4913,6 +5000,9 @@ async function bootAppAfterAuth(){
   App.loadDashboardImagePublic(); // sets #hotelBanner's src; falls back to /hotel-bg.jpg on any error
   checkAppVersion(true); // remember which version this page loaded (2026-11)
   refreshPushState();
+  try{ const qp = new URLSearchParams(location.search); const al = Number(qp.get('alert')); // opened from a task notification
+    if(al){ const d = qp.get('do'); Incoming.pending = (d === 'accept' || d === 'ok') ? { taskId: al, do: d } : null; history.replaceState(null, '', '/'); } }catch(e){}
+  loadIncoming();
   App.leaveLoadNotifications(); // populates the LEAVE nav tab's badge count on boot, not just on first visit
   App.opsLoadBadge(); // populates the OPS nav tab's badge count on boot, not just on first visit
   App.emergencyPoll(); // Emergency Alert (Phase 2 #17): picks up any already-active alert immediately on boot
