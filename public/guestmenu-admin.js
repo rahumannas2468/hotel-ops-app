@@ -5,10 +5,10 @@
 /* Laundry (2026-10): the same screen also manages the Laundry price list
    (shop 'laundry'): Owner / Admin edits and publishes; Manager and Laundry
    staff mark items available / unavailable. */
-const GmState = { shop: 'coffee', data: null, error: null, cat: 'all', q: '', edit: null, adding: false, busy: false, confirm: '' };
+const GmState = { shop: 'coffee', data: null, error: null, cat: 'all', q: '', edit: null, adding: false, busy: false, confirm: '', loadConfirm: '' };
 const GM_SHOPS = {
   coffee: { title: 'Coffee Shop Menu', staff: 'Coffee Shop', icon: '☕', list: 'menu', search: 'Search menu…', lock: 'The Coffee Shop menu is for Owner / Admin, Manager and Coffee Shop staff.',
-    note: 'Orders are always confirmed by phone before preparing — no payment is taken in the app.', demo: '🧪 <b>Demo menu — not published.</b> Guests do not see these prices as final. Edit the items and prices, then the Owner publishes.', live: 'guests see this menu' },
+    note: 'Before the menu is published, orders are confirmed by phone and no payment is taken. Once published, guests choose: pay now online (Lite), pay on delivery (cash / card) or charge to room — Reception / Accounts then post the room charge in Jaras.', demo: '🧪 <b>Demo menu — not published.</b> Guests do not see these prices as final. Edit the items and prices, then the Owner publishes.', live: 'guests see this menu' },
   laundry: { title: 'Laundry Price List', staff: 'Laundry', icon: '👕', list: 'price list', search: 'Search laundry items…', lock: 'The Laundry price list is for Owner / Admin, Manager and Laundry staff.',
     note: 'Prices are per piece. Laundry orders are confirmed by phone and the pieces are counted at pickup — no payment is taken in the app.', demo: '🧪 <b>Demo price list — not published.</b> Guests see only "Laundry pickup only" until the Owner sets the real prices and publishes.', live: 'guests see this price list' },
 };
@@ -41,6 +41,12 @@ function renderGmScreen(){
     else if(!d.published) h += '<div class="gm-pub"><input id="gmConfirm" placeholder="Type PUBLISH" value="' + escapeHtml(s.confirm) + '" oninput="GmState.confirm=this.value"><button class="btn gm-btn gm-dark" id="gmPublishBtn" onclick="App.gmPublish(true)">Publish ' + cfg.list + '</button></div>';
     else h += '<button class="btn gm-btn gm-ghost" id="gmUnpublishBtn" onclick="App.gmPublish(false)">Back to demo (unpublish)</button>';
     h += '</div>';
+  }
+  // The real NAS Coffee Shop menu (POS list, with photos) — loaded once by the Owner.
+  if(GmState.shop === 'coffee' && d.posMenu && !d.posMenu.loaded && d.canEdit && canPub){
+    h += '<div class="gm-pos" id="gmPos"><div><b>☕ NAS Coffee Shop menu — ' + d.posMenu.items + ' items with photos</b><small>The items and VAT-inclusive prices from the hotel POS (Hot Drinks, Cold Drinks, Breakfast, Sandwiches, Snacks). '
+      + (d.published ? 'The menu is published, so the new items are added hidden — show them when ready.' : 'The demo items are hidden from guests (nothing is deleted). Check the items, then publish.') + '</small></div>'
+      + '<div class="gm-pub"><input id="gmLoadConfirm" placeholder="Type LOAD" value="' + escapeHtml(s.loadConfirm) + '" oninput="GmState.loadConfirm=this.value"><button class="btn gm-btn gm-dark" id="gmLoadPosBtn" onclick="App.gmLoadPos()">Load menu</button></div></div>';
   }
   if(s.adding) h += gmForm({ key: '', cat: s.cat !== 'all' ? s.cat : (d.categories[0] || {}).key, en: '', ar: '', descEn: '', descAr: '', price: '', active: true }, d, true);
   h += '<div class="gm-cats">' + [{ key: 'all', en: 'All' }].concat(d.categories).map(c => {
@@ -81,6 +87,7 @@ function gmForm(i, d, isNew){
   const css = `
 .gm-status{background:#F8EDEE;border:1px solid #DBA5AB;border-radius:12px;padding:10px 12px;font-size:13px;margin-bottom:8px}.gm-status.live{background:#E6EAF0;border-color:#002E6D}
 .gm-note{font-size:12px;color:#5C6478;margin:0 2px 10px}
+.gm-pos{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:#E6EAF0;border:1px solid #002E6D;border-radius:12px;padding:10px 12px;margin-bottom:10px}.gm-pos>div:first-child{flex:1;min-width:220px}.gm-pos b{color:#002E6D}.gm-pos small{display:block;color:#5C6478;font-size:12px;margin-top:3px}
 .gm-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}.gm-btn{width:auto!important;margin:0!important;padding:10px 14px!important}
 .gm-dark{background:#002E6D;color:#fff}.gm-ghost{background:#fff;color:#002E6D;border:1px solid #CBD2E1!important}
 .gm-pub{display:flex;gap:6px;margin-inline-start:auto}.gm-pub input,.gm-search{border:1px solid #E0E0E0;border-radius:10px;padding:9px 10px;font:inherit}.gm-pub input{width:130px}
@@ -157,6 +164,11 @@ Object.assign(App, {
   },
   async gmPhotoRemove(key){
     try{ await api('POST', '/api/admin/guest-menu/items/' + key + '/photo', { remove: true }); showToast('Photo removed'); }
+    catch(e){ GmState.error = e.message; }
+    App.gmLoad();
+  },
+  async gmLoadPos(){
+    try{ const r = await api('POST', '/api/admin/guest-menu/load-pos', { confirm: GmState.loadConfirm.trim() }); GmState.loadConfirm = ''; GmState.error = null; GmState.cat = 'all'; showToast(r.added + ' items added' + (r.hidden ? ' · ' + r.hidden + ' demo items hidden' : '')); }
     catch(e){ GmState.error = e.message; }
     App.gmLoad();
   },
