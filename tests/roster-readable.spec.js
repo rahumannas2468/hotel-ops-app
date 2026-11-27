@@ -50,8 +50,9 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
     await page.waitForSelector('table.rs-month', { timeout: 10000 });
     await page.waitForTimeout(300);
   };
-  const NAME = { '07:00-15:00': 'Morning', '07:00-16:00': 'Day', '15:00-23:00': 'Evening', '23:00-07:00': 'Night' };
-  const RANK = { Morning: 1, Day: 2, Evening: 3, Night: 4, OFF: 5, Leave: 6 };
+  // 2026-11: three groups by start time — 7AM–4PM is a Morning shift (no more "Day").
+  const NAME = { '07:00-15:00': 'Morning', '07:00-16:00': 'Morning', '15:00-23:00': 'Evening', '23:00-07:00': 'Night' };
+  const RANK = { Morning: 1, Evening: 3, Night: 4, OFF: 5, Leave: 6 };
 
   try {
     const OWNER = sessionOf('nasser');
@@ -72,8 +73,13 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
 
     // 1. Legend at the top with names + 12-hour times
     const legend = await p.$$eval('#rsLegend .rs-lg', els => els.map(e => e.textContent.trim()));
-    const need = ['Morning 7AM–3PM', 'Day 7AM–4PM', 'Evening 3PM–11PM', 'Night 11PM–7AM (next day)'];
-    log('Legend: chips show full names with 12-hour times', need.every(n => legend.includes(n)), JSON.stringify(legend));
+    const groups = await p.$$eval('#rsLegend .rs-lgrp[data-group]', els => els.map(e => ({ g: e.dataset.group, chips: [...e.querySelectorAll('.rs-lg')].map(c => c.textContent.trim()) })));
+    const inGroup = (g, t) => (groups.find(x => x.g === g) || { chips: [] }).chips.includes(t);
+    log('Legend: three groups — Morning, Evening, Night — each named once, then its 12-hour times', groups.filter(x => x.g !== 'Other').map(x => x.g).join() === 'Morning,Evening,Night'
+      && inGroup('Morning', '7AM–3PM') && inGroup('Morning', '7AM–4PM') && inGroup('Evening', '3PM–11PM') && inGroup('Night', '11PM–7AM (next day)'), JSON.stringify(groups));
+    log('Legend: no "Day" group and no repeated group names on the chips', !groups.some(x => x.g === 'Day') && !legend.some(t => /^(Day|Morning|Evening|Night) /.test(t)), JSON.stringify(legend));
+    const offBg = await p.$eval('#rsLegend .rs-lg.rs-OFF', e => getComputedStyle(e).backgroundColor);
+    log('Legend: OFF is plain grey', offBg === 'rgb(229, 231, 235)', offBg);
     log('Legend: OFF and Leave chips are shown; the custom time has its own colour chip (no "Other times")', legend.some(t => /^OFF/.test(t)) && legend.includes('Leave') && legend.some(t => /8:30AM–12:30PM/.test(t)) && !legend.some(t => /^Other times/.test(t)), JSON.stringify(legend));
     const legendAboveGrid = await p.evaluate(() => document.getElementById('rsLegend').getBoundingClientRect().top < document.querySelector('table.rs-month').getBoundingClientRect().top);
     log('Legend: sits above the grid', legendAboveGrid);
@@ -147,7 +153,11 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
     }
     log('Day card: each person sits in the right shift group', wrong.length === 0, wrong.join(' | '));
     const ranks = panel.groups.map(g => RANK[g.g]).filter(Boolean);
-    log('Day card: groups in time order (Morning, Day, Evening, Night, OFF, Leave)', ranks.every((r, i) => !i || r >= ranks[i - 1]), JSON.stringify(panel.groups.map(g => g.g)));
+    log('Day card: count per group (Morning / Evening / Night / OFF) matches the list', await p.evaluate(() => { const el = document.getElementById('rsDaySum'); if(!el) return false;
+      const n = (g) => Number((el.querySelector('[data-group="' + g + '"]') || { textContent: 'x' }).textContent.match(/\d+$/)[0]);
+      const rows = [...document.querySelectorAll('#rsDayPanel .rs-grp')]; const sum = (g) => rows.filter(r => r.dataset.group === g).reduce((s, r) => s + r.querySelector('.rs-who').textContent.split(', ').length, 0);
+      return ['Morning', 'Evening', 'Night', 'OFF'].every(g => n(g) === sum(g)); }));
+    log('Day card: groups in time order (Morning, Evening, Night, OFF, Leave)', ranks.every((r, i) => !i || r >= ranks[i - 1]), JSON.stringify(panel.groups.map(g => g.g)));
     log('Day card: group labels carry their times', panel.groups.filter(g => RANK[g.g] <= 4).every(g => /\d(AM|PM)–\d/.test(g.label)) && panel.groups.some(g => g.g === 'Leave'));
     log('Day card: tapped header is marked', await p.isVisible(`table.rs-month th.rs-dh.sel[data-day="${T}"]`));
     const dims2 = await p.evaluate(() => ({ vw: window.innerWidth, doc: document.documentElement.scrollWidth }));
@@ -167,7 +177,7 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
     const emp = await pageFor(sessionOf('saudi'), { ...devices['iPhone 13'] });
     await openMonth(emp.page);
     const eLegend = await emp.page.$$eval('#rsLegend .rs-lg', els => els.map(e => e.textContent.trim()));
-    log('Employee: legend shows named shifts for their department', eLegend.includes('Evening 3PM–11PM') && eLegend.includes('Night 11PM–7AM (next day)'), JSON.stringify(eLegend));
+    log('Employee: legend shows named shifts for their department', eLegend.includes('3PM–11PM') && eLegend.includes('11PM–7AM (next day)'), JSON.stringify(eLegend));
     const eLeave = await emp.page.$$eval('table.rs-month td .rs-mc[data-code="LEAVE"]', els => els.map(e => e.textContent));
     log('Employee: a colleague\'s leave still reads "Leave" (reason stays private)', eLeave.length > 0 && eLeave.every(t => t === 'Leave'));
     await emp.page.click(`table.rs-month th.rs-dh[data-day="${T}"]`); await emp.page.waitForSelector('#rsDayPanel');

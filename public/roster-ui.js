@@ -38,7 +38,7 @@ const R_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'O
   const css = `
 .rs-chip{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:22px;padding:0 4px;border-radius:5px;font:600 10.5px/1 ui-monospace,Menlo,monospace;white-space:nowrap}
 .rs-M{background:#DCE9FF;color:#1B4C8F}.rs-E{background:#E7E1FA;color:#4A3A9C}.rs-N{background:#26304D;color:#E6EBFA}.rs-D{background:#DCF1E5;color:#1D6744}
-.rs-OFF{color:#6b7385;background:repeating-linear-gradient(135deg,#EEF0F4 0 4px,#E3E6EC 4px 8px);border:1px solid #d9dfea}
+.rs-OFF{color:#4B5563;background:#E5E7EB;border:1px solid #D1D5DB}
 .rs-LEAVE{background:#F4C46B;color:#4A2F00}.rs-none{color:#b5bccb}
 .rs-pend{outline:2px dashed #C77700;outline-offset:1px}
 .rs-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 -4px;padding:0 4px}
@@ -88,7 +88,9 @@ td.rs-ed .rs-chip{outline:2.5px solid #002E6D;outline-offset:1px;box-shadow:0 0 
 .c-ok{background:#DDF2E7;color:#1E7F52}.c-tight{background:#FCEBD0;color:#8a5200}.c-short{background:#FBE0DE;color:#B8322B;font-weight:700}
 .c-warn{background:#fff;color:#8a5200;box-shadow:inset 0 0 0 1.5px #E3A64A}.c-none{background:#eef1f7;color:#5b6478}.c-unknown{background:transparent;color:#c3c9d6}
 .c-pend{text-decoration:underline dotted}
-.rs-legend{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0 8px}
+.rs-legend{display:flex;flex-direction:column;gap:6px;margin:6px 0 8px}
+.rs-lgrp{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.rs-lgh{font-size:12px;color:#14213d;min-width:92px;margin-inline-end:2px}.rs-lgh small{font-weight:600;color:#6b7385}
+.rs-daysum{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px}.rs-daysum span{font-size:12px;font-weight:700;border-radius:999px;padding:3px 9px}
 .rs-lg{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:4px 9px;font-size:11.5px;font-weight:600;line-height:1.2;max-width:100%}
 .rs-lg.rs-OFF,.rs-lg.rs-LEAVE{font-weight:600}
 .rs-chip.rs-cust{background:#F4F5F8;color:#3b4252;box-shadow:inset 0 0 0 1px #c9cfdb}
@@ -137,24 +139,22 @@ function rChip(c, { times = false, pend = null } = {}){
   return '<span class="' + cls + '"' + title + '><span>' + lab + '</span><span style="font-weight:400">' + c.start + '→' + c.end + (c.overnight ? ' +1' : '') + '</span></span>';
 }
 /* ---------- Month view: readable shift names, 12-hour times and colours (display only) ---------- */
-const R_NAMES = { M: 'Morning', D: 'Day', E: 'Evening', N: 'Night' };
-const R_COLORS = { M: ['#DCE9FF', '#1B4C8F'], D: ['#DCF1E5', '#1D6744'], E: ['#E7E1FA', '#4A3A9C'], N: ['#26304D', '#E6EBFA'] };
-// Extra shades for shift types that are not one of the four built-in presets (one per type).
-// 2026-11: more shades, because every shift time on the schedule now gets its own colour.
-const R_EXTRA = {
-  M: [['#CDEFF5', '#0E5A6B'], ['#E1E6F2', '#2D3B5C'], ['#FFF1C2', '#6B5100'], ['#D3F5F0', '#0F5C52']],
-  D: [['#E9F3CF', '#4C5E12'], ['#D2F0EA', '#14614F'], ['#FFE1D6', '#8A3B12'], ['#EFE6D8', '#5E4520'], ['#F7EBB5', '#5C4A04'], ['#DDE7C7', '#3D4F17']],
-  E: [['#F6DDF0', '#7A2763'], ['#FDE0E6', '#8C2141'], ['#E4DDF0', '#4B3466'], ['#FFE6C4', '#844A06'], ['#D9E2FF', '#2B3F8C'], ['#FAD4C8', '#8F2D12']],
-  N: [['#3B2F5C', '#EDE7FF'], ['#1F4048', '#DDF3F7'], ['#4A2C3B', '#FBE6EF'], ['#2F3D22', '#EAF5D8']],
+// 2026-11: three groups by START time — Morning (4AM–11:59AM), Evening (12PM–5:59PM), Night (6PM–3:59AM).
+// The old "Day" name is gone: a 7AM–4PM shift is a Morning shift. Each group has its own colour family
+// (Morning warm yellow, Evening orange, Night dark navy); every shift time inside it gets its own shade.
+const R_NAMES = { M: 'Morning', D: 'Morning', E: 'Evening', N: 'Night' };
+const R_GROUPS = [['M', 'Morning', '☀️'], ['E', 'Evening', '🌆'], ['N', 'Night', '🌙']];
+const R_SHADES = {
+  M: [['#FFF1B8', '#5C4500'], ['#FFE59A', '#5A3F00'], ['#FCEBC4', '#6B4A0C'], ['#FFF6D5', '#6E5300'], ['#F7DF8F', '#4F3B00'], ['#FFE8B3', '#6B4400'], ['#F3E6B5', '#544210'], ['#FFF0A3', '#584600'], ['#F9E2A8', '#5E4206'], ['#FCF2C9', '#5F4B08']],
+  E: [['#FFDDC2', '#7F3410'], ['#FFCFAA', '#73300A'], ['#FDE3D2', '#8F2D12'], ['#FFC79E', '#6E2A04'], ['#FBD6BE', '#7E3F06'], ['#FFE8D6', '#8C3A14'], ['#F8C9AE', '#702810'], ['#FFD9B5', '#7F3B00'], ['#FCD0B8', '#7A2C0C'], ['#FFE1C9', '#84400E']],
+  N: [['#26304D', '#E6EBFA'], ['#1E2A44', '#DCE4F7'], ['#2E2A55', '#E8E4FF'], ['#1E3A4C', '#DDEFF7'], ['#352A4A', '#EFE6FF'], ['#22323D', '#E3EEF5'], ['#2B2F3F', '#E9ECF5'], ['#18304A', '#D9E8F8']],
 };
 function rMins(t){ return Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)); }
 function r12(t){ let h = Number(t.slice(0, 2)); const m = t.slice(3, 5); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12; return h + (m !== '00' ? ':' + m : '') + ap; }
 function rOrder(start){ return (rMins(start) - 240 + 1440) % 1440; } // the hotel day runs 04:00 → 03:59
-function rFamily(start, end){
-  const p = Object.keys(R_PRESETS).find(k => R_PRESETS[k][0] === start && R_PRESETS[k][1] === end); if(p) return p;
+function rFamily(start){
   const h = Number(start.slice(0, 2));
-  if(h >= 4 && h < 12) return (rMins(end) > 15 * 60 || rMins(end) <= rMins(start)) ? 'D' : 'M';
-  return h >= 12 && h < 20 ? 'E' : 'N';
+  return h >= 4 && h < 12 ? 'M' : h >= 12 && h < 18 ? 'E' : 'N';
 }
 // Every known shift definition (built-in presets + the server's shift types), keyed "start-end".
 function rDefs(){
@@ -164,9 +164,10 @@ function rDefs(){
   const add = (start, end, dept) => {
     const key = start + '-' + end;
     if(!map[key]){
-      const fam = rFamily(start, end), over = rMins(end) <= rMins(start);
+      const fam = rFamily(start), over = rMins(end) <= rMins(start);
+      const times = r12(start) + '–' + r12(end) + (over ? ' (next day)' : '');
       const short = R_NAMES[fam] + ' ' + r12(start) + '–' + r12(end);
-      map[key] = { key, start, end, fam, preset: !!Object.keys(R_PRESETS).find(k => R_PRESETS[k][0] === start && R_PRESETS[k][1] === end), name: R_NAMES[fam], short, label: short + (over ? ' (next day)' : ''), depts: {} };
+      map[key] = { key, start, end, fam, preset: !!Object.keys(R_PRESETS).find(k => R_PRESETS[k][0] === start && R_PRESETS[k][1] === end), name: R_NAMES[fam], short, times, label: short + (over ? ' (next day)' : ''), depts: {} };
     }
     if(dept) map[key].depts[dept] = true;
   };
@@ -176,17 +177,14 @@ function rDefs(){
   if(data && data.cells) Object.keys(data.cells).forEach(u => Object.values(data.cells[u] || {}).forEach(c => { if(c && c.kind === 'SHIFT' && c.start && c.end) add(c.start, c.end, null); }));
   const dur = (x) => (rMins(x.end) - rMins(x.start) + 1440) % 1440;
   const list = Object.values(map).sort((a, b) => rOrder(a.start) - rOrder(b.start) || dur(a) - dur(b));
-  const used = { M: 0, D: 0, E: 0, N: 0 };
-  list.forEach(x => {
-    const c = x.preset ? R_COLORS[x.fam] : R_EXTRA[x.fam][used[x.fam]++ % R_EXTRA[x.fam].length];
-    x.bg = c[0]; x.fg = c[1];
-  });
+  const used = { M: 0, E: 0, N: 0 };
+  list.forEach(x => { const c = R_SHADES[x.fam][used[x.fam]++ % R_SHADES[x.fam].length]; x.bg = c[0]; x.fg = c[1]; });
   RosterState._defs = { map, list }; RosterState._defsSrc = src; RosterState._defsData = data;
   return RosterState._defs;
 }
 function rDefOf(c){ return c && c.kind === 'SHIFT' ? rDefs().map[c.start + '-' + c.end] || null : null; }
 function rShiftShort(c){ const df = rDefOf(c); return df ? df.short : r12(c.start) + '–' + r12(c.end); }
-function rLegendChip(df){ return '<span class="rs-lg" data-shift="' + escapeHtml(df.name) + '" style="background:' + df.bg + ';color:' + df.fg + '">' + escapeHtml(df.label) + '</span>'; }
+function rLegendChip(df, timesOnly){ return '<span class="rs-lg" data-shift="' + escapeHtml(df.name) + '" title="' + escapeHtml(df.label) + '" style="background:' + df.bg + ';color:' + df.fg + '">' + escapeHtml(timesOnly ? df.times : df.label) + '</span>'; }
 function rMonthCell(c, pend){
   const k = rCode(c);
   const pc = pend ? ' rs-pend' : '';
@@ -215,12 +213,17 @@ function rMonthLegendHtml(days){
     if(c.kind === 'LEAVE') leave = true;
     else if(c.kind === 'SHIFT'){ const df = rDefOf(c); if(df) show[df.key] = true; else custom = true; }
   }));
+  // One row per group (Morning / Evening / Night): the group name once, then its shift times.
   let h = '<div class="rs-legend" id="rsLegend">';
-  defs.list.filter(x => show[x.key]).forEach(x => { h += rLegendChip(x); });
+  R_GROUPS.forEach(([fam, name, icon]) => {
+    const xs = defs.list.filter(x => show[x.key] && x.fam === fam); if(!xs.length) return;
+    h += '<div class="rs-lgrp" data-group="' + name + '"><b class="rs-lgh">' + icon + ' ' + name + ' <small>' + xs.length + '</small></b>' + xs.map(x => rLegendChip(x, true)).join('') + '</div>';
+  });
+  h += '<div class="rs-lgrp" data-group="Other">';
   if(custom) h += '<span class="rs-lg rs-cust" data-shift="Other" style="background:#F4F5F8;color:#3b4252;box-shadow:inset 0 0 0 1px #c9cfdb">Other times (shown in the box)</span>';
   h += '<span class="rs-lg rs-OFF" data-shift="OFF">OFF · day off</span>';
   if(leave) h += '<span class="rs-lg rs-LEAVE" data-shift="Leave">Leave</span>';
-  return h + '</div>';
+  return h + '</div></div>';
 }
 // Most common shift for one person in the visible days.
 function rUsualShift(userId, days){
@@ -271,6 +274,10 @@ function rDayPanelHtml(){
   const list = Object.values(groups).sort((a, b) => a.order - b.order);
   let h = '<div class="rs-card rs-day" id="rsDayPanel" data-day="' + day + '"><div class="rs-row" style="justify-content:space-between;flex-wrap:nowrap"><b style="font-size:14px">Who works on ' + rLabel(day) + (day === d.today ? ' · today' : '') + '</b><button class="rs-btn" aria-label="Close" onclick="App.rDayPanel(null)">✕</button></div>';
   if(!list.length) h += '<div class="rs-note">Nobody in this department.</div>';
+  // How many people per group that day.
+  const cnt = { M: 0, E: 0, N: 0, OFF: 0 };
+  list.forEach(g => { if(g.df) cnt[g.df.fam] += g.names.length; else if(g.cls === 'rs-OFF') cnt.OFF += g.names.length; });
+  if(list.length) h += '<div class="rs-daysum" id="rsDaySum">' + R_GROUPS.map(([f, name, icon]) => '<span data-group="' + name + '" style="background:' + R_SHADES[f][0][0] + ';color:' + R_SHADES[f][0][1] + '">' + icon + ' ' + name + ' ' + cnt[f] + '</span>').join('') + '<span class="rs-OFF" data-group="OFF">OFF ' + cnt.OFF + '</span></div>';
   list.forEach(g => {
     const chip = g.df ? rLegendChip(g.df) : '<span class="rs-lg ' + (g.cls || '') + '" data-shift="' + escapeHtml(g.label) + '"' + (g.style ? ' style="' + g.style + '"' : '') + '>' + escapeHtml(g.label) + '</span>';
     h += '<div class="rs-grp" data-group="' + escapeHtml(g.df ? g.df.name : g.label) + '">' + chip + '<span class="rs-who">' + g.names.map(escapeHtml).join(', ') + '</span></div>';
