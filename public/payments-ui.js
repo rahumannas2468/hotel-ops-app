@@ -36,7 +36,10 @@ function pyPillCls(l){ return l.status === 'PAID' && l.refundedAmount > 0 ? 'py-
 async function pyLoad(force){
   try{
     if(!PayState.status || force) PayState.status = await api('GET', '/api/payments/status');
-    if(PayState.view === 'list') PayState.data = await api('GET', '/api/payments?filter=' + PayState.filter);
+    if(PayState.view === 'list'){
+      PayState.data = await api('GET', '/api/payments?filter=' + PayState.filter);
+      try{ PayState.orders = await api('GET', '/api/guest-orders?filter=open'); }catch(e){ PayState.orders = null; }
+    }
     if(PayState.view === 'detail' && PayState.detail) PayState.detail = await api('GET', '/api/payments/links/' + PayState.detail.link.id);
     PayState.error = null;
   }catch(e){ PayState.error = e.message; }
@@ -59,6 +62,12 @@ function pyHtml(){
   const d = PayState.data;
   if(!d) return h + '<div class="empty-state">Loading…</div>';
   h += '<div class="py-kpis"><div class="py-k g"><b>' + pyEsc(d.kpis.paidTodayText) + '</b><span>Paid today · SAR</span></div><div class="py-k y"><b>' + d.kpis.waiting + '</b><span>Waiting</span></div><div class="py-k r"><b>' + d.kpis.expired + '</b><span>Expired (7 days)</span></div></div>';
+  // Guest Coffee Shop orders still to settle: room charges to post in Jaras, deliveries to collect (guestpay-ui.js).
+  const ord = PayState.orders;
+  if(ord && ord.orders && ord.orders.length && typeof gpayRowHtml === 'function'){
+    h += '<div class="gp-sec" id="pyCoffeeOrders">☕ Coffee orders to settle' + (ord.counts.toPost ? ' · ' + ord.counts.toPost + ' room charge' + (ord.counts.toPost > 1 ? 's' : '') + ' to post' : '') + (ord.counts.collect ? ' · ' + ord.counts.collect + ' to collect' : '') + '</div>';
+    h += ord.orders.map(o => gpayRowHtml(o, 'list')).join('');
+  }
   if(st.canCreate) h += '<button class="py-btn py-pri" id="pyNewBtn" ' + (st.connected ? '' : 'disabled') + ' onclick="App.payNew()">＋ New payment link</button>';
   h += '<div class="py-chips" style="margin-top:10px">' + [['ALL', 'All'], ['WAITING', 'Waiting'], ['PAID', 'Paid'], ['EXPIRED', 'Expired'], ['REFUNDED', 'Refunded']].map(([k, l]) => '<span class="py-chip' + (PayState.filter === k ? ' on' : '') + '" onclick="App.payFilter(\'' + k + '\')">' + l + '</span>').join('') + '</div>';
   if(!d.links.length) h += '<div class="empty-state">No payment links here yet.</div>';
@@ -134,7 +143,7 @@ Object.assign(App, {
       const r = await api('POST', '/api/payments/links', PayState.form);
       await pyShare(r.link, via);
       PayState.view = 'detail'; PayState.detail = { link: r.link }; showToast('Payment link created');
-    }catch(e){ PayState.error = e.message; }
+    }catch(e){ PayState.error = e.message; showToast(e.message); }
     PayState.busy = false; await pyLoad(); renderPaymentsScreen();
   },
   async payShare(id, via){ const l = PayState.detail && PayState.detail.link; if(l && l.id === id) await pyShare(l, via); await pyLoad(); renderPaymentsScreen(); },
