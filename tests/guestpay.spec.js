@@ -70,6 +70,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const taskOf = (ref) => { const r = reqByRef(ref); return r && r.task_id ? db.prepare('SELECT * FROM tasks WHERE id=?').get(r.task_id) : null; };
   const waitFor = async (pred, ms = 10000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (pred()) return true; await sleep(200); } return false; };
   const jsErrors = [];
+  // Tap a staff button; the screen refreshes itself every few seconds, so tap again if the first tap hit a re-drawn button.
+  const tapUntil = async (p, sel, done) => { for (let i = 0; i < 4 && !done(); i++) { await p.click(sel, { timeout: 4000 }).catch(() => {}); await waitFor(done, 4000); } return done(); };
   // Staff pages: the full-screen "new task / payment received" cards (tested in their own specs) are kept out of the way.
   const quiet = (p) => p.evaluate(() => { try{ Incoming.list = []; window.renderIncoming = () => {}; App.loadIncoming = async () => {}; }catch(e){} const o = document.getElementById('incomingOverlay'); if(o) o.remove(); });
   const pageFor = async (tokn, url = '/') => {
@@ -189,8 +191,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await R.p.waitForSelector('#splashScreen', { state: 'hidden', timeout: 10000 }).catch(() => {}); await quiet(R.p);
       await R.p.click('#navPayBtn'); await R.p.waitForSelector('#pyCoffeeOrders', { timeout: 8000 });
       log('UI: Payments tab shows "Coffee orders to settle" with the room charge', /1 room charge to post/.test(await R.p.textContent('#pyCoffeeOrders')) && await R.p.isVisible('#gpPost-' + rr.ref));
-      await R.p.click('#gpPost-' + rr.ref);
-      await waitFor(() => reqByRef(rr.ref).pay_status === 'POSTED', 6000);
+      // (the audit row is written just after the status — wait for both)
+      await tapUntil(R.p, '#gpPost-' + rr.ref, () => reqByRef(rr.ref).pay_status === 'POSTED' && !!db.prepare("SELECT 1 FROM audit_log WHERE action='guest_order.room_charge_posted'").get());
       log('UI: Reception taps "Posted in Jaras" → posted, by whom, audited', reqByRef(rr.ref).pay_status === 'POSTED' && reqByRef(rr.ref).pay_done_by === 'saudi' && !!db.prepare("SELECT 1 FROM audit_log WHERE action='guest_order.room_charge_posted'").get());
       log('Posting twice is refused (409)', (await call('POST', `/api/guest-orders/${rr.ref}/payment`, { action: 'posted' }, ACC)).status === 409);
       await R.ctx.close();
@@ -204,8 +206,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await C.p.evaluate(id => App.openTaskDetail(id), tid);
       await C.p.waitForSelector('#gpCash-' + dr.ref, { timeout: 8000 });
       log('UI: Coffee Shop task shows "Pay on delivery · 24.00 SAR" with cash / card buttons', /Pay on delivery · 24\.00 SAR/.test(await C.p.textContent('#gpay-' + tid)) && await C.p.isVisible('#gpCard-' + dr.ref));
-      await C.p.click('#gpCash-' + dr.ref);
-      await waitFor(() => reqByRef(dr.ref).pay_status === 'PAID_CASH', 6000);
+      await tapUntil(C.p, '#gpCash-' + dr.ref, () => reqByRef(dr.ref).pay_status === 'PAID_CASH' && !!db.prepare("SELECT 1 FROM audit_log WHERE action='guest_order.paid_on_delivery'").get());
       log('UI: barista taps "Paid – cash" → recorded and audited', reqByRef(dr.ref).pay_status === 'PAID_CASH' && reqByRef(dr.ref).pay_done_by === 'csbarista' && !!db.prepare("SELECT 1 FROM audit_log WHERE action='guest_order.paid_on_delivery'").get());
       await C.ctx.close();
     }
