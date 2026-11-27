@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS pay_webhooks (
   received_at INTEGER NOT NULL
 );
 `);
+// pay_links.source / source_id: who asked for the link ('guest-qr' = a guest's Coffee Shop
+// order paid online). Guarded ALTERs — existing rows stay staff-created links.
+for(const [col, type] of [['source', 'TEXT'], ['source_id', 'TEXT']]){
+  if(!db.prepare('PRAGMA table_info(pay_links)').all().some(c => c.name === col)) db.exec(`ALTER TABLE pay_links ADD COLUMN ${col} ${type}`);
+}
 
 const PURPOSES = {
   BOOKING: 'Booking', DEPOSIT: 'Booking deposit', LATE_CHECKOUT: 'Late checkout', EXTRA_BED: 'Extra bed',
@@ -82,7 +87,7 @@ const OPEN = ['ACTIVE'];
 
 /* ---------- config (env only) ---------- */
 function cfg(){
-  const base = String(process.env.LITE_API_BASE || 'https://api.lite.sa/api/v1').replace(/\/+$/, '');
+  const base = String(process.env.LITE_API_BASE || 'https://api.lite.sa').replace(/\/+$/, '');
   let okBase = false;
   try{ const u = new URL(base); okBase = u.protocol === 'https:' || (process.env.LITE_ALLOW_LOCAL_TEST === '1' && u.protocol === 'http:' && u.hostname === '127.0.0.1'); }catch(e){}
   const key = process.env.LITE_API_KEY || '';
@@ -135,11 +140,16 @@ function normPhone(raw, ccRaw){
 function linkObj(l, viewer){
   return { id: l.id, ref: l.ref, purpose: l.purpose, purposeLabel: PURPOSES[l.purpose] || l.purpose, guestName: l.guest_name,
     phone: l.phone ? '+' + l.phone_cc + l.phone : null, room: l.room, amount: l.amount, amountText: sar(l.amount), currency: l.currency,
-    description: l.description, hostedUrl: l.hosted_url, status: l.status, mode: l.mode, createdBy: l.created_by, createdByName: userName(l.created_by),
+    description: l.description, hostedUrl: l.hosted_url, status: l.status, mode: l.mode, createdBy: l.created_by, createdByName: l.source === 'guest-qr' ? 'Guest · room QR' : userName(l.created_by), source: l.source || null,
     createdAt: l.created_at, expiresAt: l.expires_at, paidAt: l.paid_at, method: l.method, refundedAmount: l.refunded_amount,
     canRefund: !!(viewer && PERMS.can(viewer, 'payments.refund') && l.status === 'PAID' && l.refunded_amount < l.amount) };
 }
 function liteStatus(d){ return String(pick(d, 'status') || '').toUpperCase(); }
+
+/* ---------- listeners: other modules (Guest QR orders) follow their own links ---------- */
+const listeners = [];
+function onLinkChange(fn){ listeners.push(fn); }
+async function emit(id){ const l = getLink(id); if(!l) return; for(const fn of listeners){ try{ await fn(l); }catch(e){ console.error('payments listener', e && e.message); } } }
 
 /* ---------- paid -> alert ---------- */
 function alertRecipients(l){
@@ -162,6 +172,7 @@ async function markPaid(l, { paidAt, paymentId, method } = {}){
     db.prepare('INSERT OR IGNORE INTO pay_alerts (link_id, user_id, created_at) VALUES (?,?,?)').run(l.id, uid, now);
     try{ await PUSH.sendToUser(uid, { title: `Payment received · ${sar(l.amount)} ${l.currency}`, body: `${l.guest_name} · ${PURPOSES[l.purpose] || l.purpose}${fresh.method ? ' · ' + fresh.method : ''}`, tag: 'pay-' + l.id, url: '/?pay=' + l.id }); }catch(e){}
   }
+  await emit(l.id);
   return true;
 }
 async function findPayment(l){
@@ -187,8 +198,35 @@ async function refresh(l){
     await markPaid(l, { paidAt: lp ? Date.parse(lp) || now : now, paymentId: pay && pay.id, method: pay && pay.method });
   } else if(l.status === 'ACTIVE' && ['EXPIRED', 'DISABLED', 'CANCELLED'].includes(st)){
     db.prepare('UPDATE pay_links SET status=? WHERE id=?').run(st, l.id); event(l.id, st.toLowerCase(), null, 'from Lite');
+    await emit(l.id);
   }
   return getLink(l.id);
+}
+
+/* ---------- links created by Ops itself (a guest's Coffee Shop order) ----------
+   No staff member and no guest mobile: the guest pays on Lite's page and comes
+   back to the room page (redirect URLs). Returns the stored link row. */
+async function createInternal({ purpose, amount, guestName, room, description, expiresHours, source, sourceId, redirectUrl }){
+  if(!isConnected()) throw new LiteError(503, 'Lite is not connected yet.');
+  if(!PURPOSES[purpose] || !Number.isInteger(amount) || amount < 100 || amount > 10000000) throw new LiteError(400, 'Invalid payment.');
+  const c = cfg(), ref = newRef(), now = Date.now();
+  const hours = EXPIRY_HOURS.includes(Number(expiresHours)) ? Number(expiresHours) : 1, expiresAt = now + hours * 3600000;
+  const desc = String(description || PURPOSES[purpose]).slice(0, 200);
+  const body = { mode: 'SINGLE_USE', amount, currency: 'SAR', merchant_reference_id: ref, description: desc,
+    metadata: { nas_ref: ref, purpose, room: room || null, source: source || null, source_id: sourceId || null }, expires_at: new Date(expiresAt).toISOString() };
+  if(redirectUrl && /^https:\/\//.test(redirectUrl)) body.redirect_urls = { success: redirectUrl, failure: redirectUrl };
+  if(c.channel) body.channel_id = c.channel;
+  const d = unwrap(await lite('POST', '/payment-links', body, { idem: ref }));
+  const liteId = pick(d, 'id'), url = pick(d, 'hostedUrl', 'hosted_url', 'url');
+  if(!liteId || !url) throw new LiteError(502, 'Lite did not return a payment link.');
+  const exp = pick(d, 'expiresAt', 'expires_at');
+  const info = db.prepare(`INSERT INTO pay_links (ref, lite_id, purpose, guest_name, phone_cc, phone, room, amount, currency, description, hosted_url, status, mode, created_by, created_at, expires_at, source, source_id)
+    VALUES (?,?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,?,?,?,?)`).run(ref, String(liteId), purpose, String(guestName || 'Guest').slice(0, 80), room ? String(room) : null, amount, 'SAR', desc, String(url), 'ACTIVE', c.mode,
+    source || 'system', now, exp ? (Date.parse(exp) || expiresAt) : expiresAt, source || null, sourceId != null ? String(sourceId) : null);
+  const id = Number(info.lastInsertRowid);
+  event(id, 'created', null, `${sar(amount)} SAR · ${source || 'system'}`);
+  AUDIT.logAudit(source || 'system', 'payments.create', 'pay_link', id, `${ref} ${sar(amount)} SAR ${purpose}`);
+  return getLink(id);
 }
 
 /* ---------- poller ---------- */
@@ -337,7 +375,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     const u = me(req, res); if(!u) return;
     if(!PERMS.can(u, 'payments.view')) return sendJSON(res, 200, { alerts: [] });
     const rows = db.prepare(`SELECT l.* FROM pay_alerts a JOIN pay_links l ON l.id=a.link_id WHERE a.user_id=? AND a.closed_at IS NULL AND a.created_at > ? ORDER BY a.created_at`).all(u.id, Date.now() - 12 * 3600000);
-    sendJSON(res, 200, { alerts: rows.map(l => ({ payId: l.id, amountText: sar(l.amount), currency: l.currency, guestName: l.guest_name, purposeLabel: PURPOSES[l.purpose] || l.purpose, method: l.method, createdByName: userName(l.created_by), paidAt: l.paid_at })) });
+    sendJSON(res, 200, { alerts: rows.map(l => ({ payId: l.id, amountText: sar(l.amount), currency: l.currency, guestName: l.guest_name, purposeLabel: PURPOSES[l.purpose] || l.purpose, method: l.method, createdByName: l.source === 'guest-qr' ? 'Guest · room QR' : userName(l.created_by), paidAt: l.paid_at })) });
   });
   route('POST', /^\/api\/payments\/alerts\/(\d+)\/ack$/, async (req, res, p) => {
     const u = me(req, res); if(!u) return;
@@ -363,4 +401,4 @@ function register({ route, authenticate, sendJSON, readBody }){
   });
 }
 
-module.exports = { register, start, pollOnce, refresh, isConnected, normPhone, verify, PURPOSES, _setFetch: f => { fetchImpl = f; } };
+module.exports = { register, start, pollOnce, refresh, isConnected, normPhone, verify, PURPOSES, createInternal, onLinkChange, getLink, sar, _setFetch: f => { fetchImpl = f; } };
