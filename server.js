@@ -78,6 +78,7 @@ const ESCALATION = require('./escalation');
 // See whatsapp.js for the trust model (Reception verification, no QR/OTP).
 const WHATSAPP = require('./whatsapp');
 const PUSH = require('./push'); // Lock-screen alerts / Web Push (2026-11) — inert until VAPID keys are set
+const PAYMENTS = require('./payments'); // Lite payment links (2026-11) — inert until LITE_API_KEY is set
 const PROFILE = require('./profile'); // My Profile (2026-11): own name, photo, birthday — additive users columns
 const ROSTER = require('./roster'); // 3-Month Staff Roster, Phase 1 (2026-10) — inert unless ROSTER_V2_ALLOWED=1 and the flag is on
 const LEAVE2 = require('./leave2'); // Employee self-service leave, Phase 3 (2026-10) — inert unless enabled (dev only)
@@ -2336,6 +2337,8 @@ SCHEDULER.startScheduler();
 PROFILE.register({ route, authenticate, sendJSON, readBody, requireAdmin });
 PUSH.register({ route, authenticate, sendJSON, readBody });
 PUSH.start();
+PAYMENTS.register({ route, authenticate, sendJSON, readBody });
+PAYMENTS.start();
 ROSTER.register({ route, authenticate, sendJSON, readBody });
 LEAVE2.register({ route, authenticate, sendJSON, readBody });
 GUESTQR.register({ route, authenticate, sendJSON, readBody, clientIp });
