@@ -40,7 +40,7 @@ const ALL = BUILTIN_ROLES;
 
 const GROUPS = ['Tasks', 'Staff', 'Room Status', 'Lost & Found', 'Guest Requests / Complaints', 'Guest QR & Menus', 'Transport',
   'Incidents, Emergency & Escalations', 'Announcements', 'Attendance & Handover', 'Documents', 'Reports & Logs', 'Task Types',
-  'WhatsApp Guest Services', 'Leave', 'Checklists'];
+  'WhatsApp Guest Services', 'Leave', 'Checklists', 'Payments'];
 
 const CATALOG = [
   // ---- Tasks
@@ -102,6 +102,10 @@ const CATALOG = [
   { key: 'leave.request', group: 'Leave', label: 'Submit leave requests', description: 'Request leave in the classic Leave tab (approvals keep their fixed Accounts → Manager → Owner chain; the Owner is never a requester).', defaults: on('Reception', 'Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry', 'Accounts'), adminValue: false },
   // ---- Checklists
   { key: 'checklist.templates_view', group: 'Checklists', label: 'View checklist templates', description: 'See the checkout inspection checklists (editing stays Admin-only).', defaults: on('Manager') },
+  // ---- Payments (Lite payment links, 2026-11)
+  { key: 'payments.view', group: 'Payments', label: 'View payments', description: 'Open the Payments tab: payment links, who paid, today’s totals, and the “payment received” alert.', defaults: on('Reception', 'Accounts', 'Manager') },
+  { key: 'payments.create', group: 'Payments', label: 'Create & send payment links', description: 'Create a Lite payment link for a guest, share it on WhatsApp, disable a waiting link.', defaults: on('Reception', 'Accounts') },
+  { key: 'payments.refund', group: 'Payments', label: 'Refund payments', description: 'Refund a paid link in full or in part (Owner by default).', defaults: on() },
 ];
 const KEYS = new Set(CATALOG.map(p => p.key));
 const BY_KEY = new Map(CATALOG.map(p => [p.key, p]));

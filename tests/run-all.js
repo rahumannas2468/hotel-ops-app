@@ -139,6 +139,10 @@ SPEC_ENV['task-alert.spec.js'] = (() => {
   return { VAPID_PUBLIC_KEY: b(c.getPublicKey()), VAPID_PRIVATE_KEY: b(c.getPrivateKey()), PUSH_ALLOW_LOCAL_TEST: '1', ALERT_REPEAT_MS: '2000', ALERT_MAX_SENDS: '3' };
 })();
 
+// Payments / Lite payment links (2026-11): points at the spec's FAKE Lite API with dummy test values (no real key).
+SPECS.push('payments.spec.js');
+SPEC_ENV['payments.spec.js'] = { LITE_API_KEY: 'sk_sandbox_ci_dummy', LITE_API_BASE: 'http://127.0.0.1:18761/api/v1', LITE_ALLOW_LOCAL_TEST: '1', LITE_WEBHOOK_SECRET: 'ci-webhook-secret', PAY_POLL_MS: '2000' };
+
 (async () => {
   let allPassed = true;
   // Optional: `node tests/run-all.js guestqr.spec.js` runs just the named spec(s).

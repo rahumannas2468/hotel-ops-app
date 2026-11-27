@@ -2055,6 +2055,7 @@ function renderMain(){
   if(heroEl) heroEl.style.display = (State.activeTab==='home') ? '' : 'none';
   document.getElementById('fabNewTask').style.display = canCreateTasks() ? 'flex' : 'none';
   document.getElementById('navReports').style.display = can('reports.view') ? 'flex' : 'none';
+  const navPay = document.getElementById('navPayBtn'); if(navPay) navPay.style.display = can('payments.view') ? 'flex' : 'none';
   // Housekeeping also gets the ADMIN tab — but only to reach Task Type
   // Management (see canManageTaskTypes() / renderAdminScreen()). Reports
   // stays Owner/Admin only.
@@ -2087,6 +2088,7 @@ function renderMain(){
   else if(State.activeTab==='admin') renderAdminScreen();
   else if(State.activeTab==='leave') renderLeaveScreen();
   else if(State.activeTab==='ops') renderOpsScreen();
+  else if(State.activeTab==='payments' && typeof renderPaymentsScreen === 'function') renderPaymentsScreen();
 }
 
 /* =========================================================
@@ -2230,7 +2232,9 @@ const Incoming = { enabled: false, list: [], ringTimer: null, tickTimer: null, b
 function incFmt(ms){ const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 async function loadIncoming(){
   if(!AUTH_TOKEN || !State.me){ Incoming.list = []; renderIncoming(); return; }
-  try{ const r = await api('GET', '/api/alerts/mine'); Incoming.enabled = !!r.enabled; Incoming.list = r.alerts || []; }catch(e){ return; }
+  let pays = []; // Payments (2026-11): "payment received" cards come first
+  if(can('payments.view')){ try{ pays = ((await api('GET', '/api/payments/alerts')).alerts || []).map(p => Object.assign({ kind: 'PAYMENT' }, p)); }catch(e){} }
+  try{ const r = await api('GET', '/api/alerts/mine'); Incoming.enabled = !!r.enabled; Incoming.list = pays.concat(r.alerts || []); }catch(e){ Incoming.list = pays; renderIncoming(); return; }
   if(Incoming.pending){ const p = Incoming.pending; Incoming.pending = null;
     if(p.do === 'accept') return App.alertAccept(p.taskId);
     if(p.do === 'ok') return App.alertOk(p.taskId); }
@@ -2241,9 +2245,18 @@ function renderIncoming(){
   const a = Incoming.list[0];
   if(!a){ if(el) el.remove(); stopIncomingRing(); return; }
   if(!el){ el = document.createElement('div'); el.id = 'incomingOverlay'; el.setAttribute('role', 'alertdialog'); document.body.appendChild(el); }
-  if(el.dataset.task === String(a.taskId) && el.dataset.n === String(Incoming.list.length)){ startIncomingRing(); return; } // already showing
+  const akey = a.kind === 'PAYMENT' ? 'p' + a.payId : String(a.taskId);
+  if(el.dataset.task === akey && el.dataset.n === String(Incoming.list.length)){ startIncomingRing(); return; } // already showing
   const accept = a.kind === 'POOL' || a.multi;
-  el.dataset.task = a.taskId; el.dataset.n = Incoming.list.length;
+  el.dataset.task = akey; el.dataset.n = Incoming.list.length;
+  if(a.kind === 'PAYMENT'){
+    el.innerHTML = '<div class="inc-card"><div class="inc-ring" style="background:#1E9D5B">✓</div><div class="inc-kicker">Payment received</div>'
+      + '<div class="inc-room">' + escapeHtml(a.amountText) + ' ' + escapeHtml(a.currency) + '</div><div class="inc-type">' + escapeHtml(a.guestName) + ' · ' + escapeHtml(a.purposeLabel) + '</div>'
+      + '<div class="inc-wait">' + (a.method ? escapeHtml(a.method) + ' · ' : '') + 'link sent by ' + escapeHtml(a.createdByName) + '</div>'
+      + '<div class="inc-btns"><button class="inc-accept" id="incPayOk" onclick="App.payAlertOk(' + a.payId + ')">👍 Got it</button><button class="inc-later" id="incPayOpen" onclick="App.payAlertOpen(' + a.payId + ')">Open payment</button></div>'
+      + (Incoming.list.length > 1 ? '<div class="inc-more">+' + (Incoming.list.length - 1) + ' more waiting</div>' : '') + '</div>';
+    startIncomingRing(); return;
+  }
   el.innerHTML = '<div class="inc-card"><div class="inc-ring">🔔</div><div class="inc-kicker">' + (a.kind === 'POOL' ? 'New task · ' + escapeHtml(a.dept) : 'New task for you') + '</div>'
     + '<div class="inc-room">Room ' + escapeHtml(String(a.room)) + '</div><div class="inc-type">' + escapeHtml(a.type) + '</div>'
     + (a.priority === 'Urgent' ? '<div class="inc-urgent">URGENT</div>' : '')
@@ -2257,7 +2270,7 @@ function renderIncoming(){
 }
 function startIncomingRing(){
   if(!Incoming.ringTimer){ const ring = () => { if(document.visibilityState === 'visible') playChime(); }; ring(); Incoming.ringTimer = setInterval(ring, 2500); }
-  if(!Incoming.tickTimer) Incoming.tickTimer = setInterval(() => { const a = Incoming.list[0], w = document.getElementById('incWait'); if(a && w) w.textContent = incFmt(Date.now() - a.createdAt); }, 1000);
+  if(!Incoming.tickTimer) Incoming.tickTimer = setInterval(() => { const a = Incoming.list[0], w = document.getElementById('incWait'); if(a && w && a.createdAt) w.textContent = incFmt(Date.now() - a.createdAt); }, 1000);
 }
 function stopIncomingRing(){ clearInterval(Incoming.ringTimer); clearInterval(Incoming.tickTimer); Incoming.ringTimer = Incoming.tickTimer = null; }
 async function closeTaskNotifications(taskId){
@@ -5001,7 +5014,9 @@ async function bootAppAfterAuth(){
   checkAppVersion(true); // remember which version this page loaded (2026-11)
   refreshPushState();
   try{ const qp = new URLSearchParams(location.search); const al = Number(qp.get('alert')); // opened from a task notification
-    if(al){ const d = qp.get('do'); Incoming.pending = (d === 'accept' || d === 'ok') ? { taskId: al, do: d } : null; history.replaceState(null, '', '/'); } }catch(e){}
+    if(al){ const d = qp.get('do'); Incoming.pending = (d === 'accept' || d === 'ok') ? { taskId: al, do: d } : null; history.replaceState(null, '', '/'); }
+    const pay = Number(qp.get('pay')); // opened from a "payment received" notification
+    if(pay && can('payments.view') && App.payOpen){ history.replaceState(null, '', '/'); App.switchTab('payments'); App.payOpen(pay); } }catch(e){}
   loadIncoming();
   App.leaveLoadNotifications(); // populates the LEAVE nav tab's badge count on boot, not just on first visit
   App.opsLoadBadge(); // populates the OPS nav tab's badge count on boot, not just on first visit

@@ -191,6 +191,11 @@ attendance.js/documents.js/complaints.js/qr.js and their server.js
 routes), so hiding a card here is not what makes any of it private.
 The badge mirrors #leaveBadge's pattern (Announcements unread +
 own-department unacknowledged Shift Handovers). -->
+<!-- Payments (Lite payment links, 2026-11): shown to roles with payments.view; server checks every call. -->
+<button class="nav-btn" data-tab="payments" id="navPayBtn" style="display:none" onclick="App.switchTab('payments')">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/></svg>
+PAY
+</button>
 <button class="nav-btn" data-tab="ops" id="navOpsBtn" onclick="App.switchTab('ops')">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
 OPS
@@ -215,6 +220,7 @@ OPS
 <script src="/guestmenu-admin.js"></script>
 <script src="/leave2-ui.js"></script>
 <script src="/permissions-ui.js"></script>
+<script src="/payments-ui.js"></script>
 <!-- Login/Splash redesign (2026-09): purely additive UI layer. Adds the
 splash-screen intro animation and a password show/hide toggle on the
 login form. Does NOT modify app.js, does NOT touch any auth/API call,
