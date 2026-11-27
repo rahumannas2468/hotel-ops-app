@@ -106,6 +106,8 @@ const CATALOG = [
   { key: 'payments.view', group: 'Payments', label: 'View payments', description: 'Open the Payments tab: payment links, who paid, today’s totals, and the “payment received” alert.', defaults: on('Reception', 'Accounts', 'Manager') },
   { key: 'payments.create', group: 'Payments', label: 'Create & send payment links', description: 'Create a Lite payment link for a guest, share it on WhatsApp, disable a waiting link.', defaults: on('Reception', 'Accounts') },
   { key: 'payments.refund', group: 'Payments', label: 'Refund payments', description: 'Refund a paid link in full or in part (Owner by default).', defaults: on() },
+  { key: 'payments.collect', group: 'Payments', label: 'Coffee orders: mark paid on delivery', description: 'Mark a guest’s Coffee Shop order as paid in cash or by card at the door.', defaults: on('Coffee Shop', 'Reception', 'Accounts', 'Manager') },
+  { key: 'payments.room_charge', group: 'Payments', label: 'Coffee orders: post room charges', description: 'See Coffee Shop orders the guest charged to the room and confirm each one is posted in Jaras.', defaults: on('Reception', 'Accounts') },
 ];
 const KEYS = new Set(CATALOG.map(p => p.key));
 const BY_KEY = new Map(CATALOG.map(p => [p.key, p]));

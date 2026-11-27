@@ -142,6 +142,9 @@ SPEC_ENV['task-alert.spec.js'] = (() => {
 // Payments / Lite payment links (2026-11): points at the spec's FAKE Lite API with dummy test values (no real key).
 SPECS.push('payments.spec.js');
 SPEC_ENV['payments.spec.js'] = { LITE_API_KEY: 'sk_sandbox_ci_dummy', LITE_API_BASE: 'http://127.0.0.1:18761/api/v1', LITE_ALLOW_LOCAL_TEST: '1', LITE_WEBHOOK_SECRET: 'ci-webhook-secret', PAY_POLL_MS: '2000' };
+// Coffee Shop menu + payment at checkout (2026-11): fake Lite on 127.0.0.1:18762, dummy key / secret (test only).
+SPECS.push('guestpay.spec.js');
+SPEC_ENV['guestpay.spec.js'] = { GUEST_QR_ENABLED: '1', GUEST_QR_BASE_URL: 'https://guest.test.local', LITE_API_KEY: 'sk_sandbox_ci_dummy', LITE_API_BASE: 'http://127.0.0.1:18762', LITE_ALLOW_LOCAL_TEST: '1', LITE_WEBHOOK_SECRET: 'ci-webhook-secret', PAY_POLL_MS: '2000' };
 
 (async () => {
   let allPassed = true;

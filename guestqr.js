@@ -30,6 +30,7 @@ const CONFIG = require('./config');
 const NOTIFY = require('./notify');
 const AUDIT = require('./audit');
 const PERMS = require('./permissions'); // role x permission matrix (2026-11)
+const PAYMENTS = require('./payments');   // Lite payment links (2026-11) — online payment of Coffee Shop orders
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS guest_qr (
@@ -99,6 +100,13 @@ CREATE TABLE IF NOT EXISTS guest_qr_scans (
   PRIMARY KEY (room, day)
 );
 `);
+
+// Coffee Shop order payment (2026-11), guarded ALTERs — older rows have none (confirm-by-phone orders).
+//   pay_method: ONLINE (Lite, paid before the order reaches the Coffee Shop) | ON_DELIVERY (cash / card at the door) | ROOM (charge to room)
+//   pay_status: ONLINE → AWAITING_PAYMENT, PAID, EXPIRED · ON_DELIVERY → COLLECT, PAID_CASH, PAID_CARD · ROOM → TO_POST, POSTED
+for(const [col, type] of [['pay_method', 'TEXT'], ['pay_status', 'TEXT'], ['pay_link_id', 'INTEGER'], ['pay_done_by', 'TEXT'], ['pay_done_at', 'INTEGER']]){
+  if(!db.prepare('PRAGMA table_info(guest_qr_requests)').all().some(c => c.name === col)) db.exec(`ALTER TABLE guest_qr_requests ADD COLUMN ${col} ${type}`);
+}
 
 const ACTOR = 'guest-qr';
 const clock = { offsetMs: 0, now(){ return Date.now() + this.offsetMs; } };
@@ -171,9 +179,86 @@ const DEPT_FALLBACK = { Housekeeping: 'Housekeeping', Maintenance: 'Maintenance'
    reaches production by itself.
    Prices are VAT-inclusive (Saudi VAT 15 %, to be confirmed by Accounts). */
 const VAT_RATE = 0.15;
+// The NAS Coffee Shop's own categories (as in the POS): Hot, Cold, Breakfast,
+// Sandwiches, Snacks. The older demo categories stay (4th field = legacy) so earlier rows and the WhatsApp
+// fallback items keep working; they are not offered for new items.
 const MENU_CATS = [
-  ['coffee', 'Coffee', 'القهوة'], ['tea', 'Tea', 'الشاي'], ['drinks', 'Drinks', 'المشروبات'], ['juice', 'Juice', 'العصائر'],
-  ['bakery', 'Bakery', 'المخبوزات'], ['sandwiches', 'Sandwiches', 'السندويشات'], ['snacks', 'Snacks', 'الوجبات الخفيفة'],
+  ['hot', 'Hot Drinks', 'المشروبات الساخنة'], ['cold', 'Cold Drinks', 'المشروبات الباردة'], ['breakfast', 'Breakfast', 'الإفطار'],
+  ['coffee', 'Coffee', 'القهوة', 1], ['tea', 'Tea', 'الشاي', 1], ['drinks', 'Drinks', 'المشروبات', 1], ['juice', 'Juice', 'العصائر', 1], ['bakery', 'Bakery', 'المخبوزات', 1],
+  ['sandwiches', 'Sandwiches', 'السندويشات'], ['snacks', 'Snacks', 'الوجبات الخفيفة'],
+];
+/* The real NAS Coffee Shop menu, exactly as in the hotel POS (Jaras · Coffee
+   Shop, Nov 2026): name and VAT-inclusive price. Loaded into the menu manager
+   only when the Owner presses "Load NAS Coffee Shop menu" (menuLoadPos) —
+   never automatically. Photos: public/guest/menu/<key>.jpg (Unsplash License,
+   see CREDITS.md there). */
+const POS_MENU = [
+  // key, cat, en, ar, price (SAR incl. VAT)
+  ['cfm_espresso', 'hot', 'Espresso', 'إسبريسو', 10],
+  ['cfm_americano', 'hot', 'Americano', 'أمريكانو', 12],
+  ['cfm_hot_v60', 'hot', 'Hot V60', 'في 60 حار', 16],
+  ['cfm_cappuccino', 'hot', 'Cappuccino', 'كابتشينو', 16],
+  ['cfm_latte', 'hot', 'Latte', 'لاتيه', 16],
+  ['cfm_spanish_latte', 'hot', 'Spanish Latte', 'سبانش لاتيه', 18],
+  ['cfm_flat_white', 'hot', 'Flat White', 'فلات وايت', 16],
+  ['cfm_macchiato', 'hot', 'Macchiato', 'ماكياتو', 12],
+  ['cfm_cortado', 'hot', 'Cortado', 'كورتادو', 12],
+  ['cfm_turkish_coffee', 'hot', 'Turkish Coffee', 'قهوة تركية', 10],
+  ['cfm_english_tea', 'hot', 'English Tea', 'شاي إنجليزي', 8],
+  ['cfm_green_tea', 'hot', 'Green Tea', 'شاي أخضر', 8],
+  ['cfm_ginger_tea', 'hot', 'Ginger Tea', 'شاي بالزنجبيل', 8],
+  ['cfm_hot_milk', 'hot', 'Hot Milk', 'حليب ساخن', 8],
+  ['cfm_tea_milk', 'hot', 'Tea with Milk', 'شاي بالحليب', 10],
+  ['cfm_english_tea_dallah', 'hot', 'English Tea Dallah', 'دلة شاي إنجليزي', 15],
+  ['cfm_saudi_coffee_dallah', 'hot', 'Saudi Coffee Dallah', 'دلة قهوة سعودية', 20],
+  ['cfm_large_saudi_coffee', 'hot', 'Large Saudi Coffee', 'قهوة سعودية كبيرة', 30],
+  ['cfm_iced_v60', 'cold', 'Iced V60', 'في 60 مثلج', 16],
+  ['cfm_iced_latte', 'cold', 'Iced Latte', 'آيس لاتيه', 16],
+  ['cfm_iced_spanish_latte', 'cold', 'Iced Spanish Latte', 'آيس سبانش لاتيه', 16],
+  ['cfm_iced_americano', 'cold', 'Iced Americano', 'آيس أمريكانو', 12],
+  ['cfm_iced_macchiato', 'cold', 'Iced Macchiato', 'آيس ماكياتو', 16],
+  ['cfm_iced_mocha', 'cold', 'Iced Mocha', 'آيس موكا', 18],
+  ['cfm_iced_chocolate', 'cold', 'Iced Chocolate', 'شوكولاتة مثلجة', 18],
+  ['cfm_iced_hibiscus', 'cold', 'Iced Hibiscus Tea', 'شاي الكركديه المثلج', 18],
+  ['cfm_mojito', 'cold', 'Mojito', 'موهيتو', 18],
+  ['cfm_orange_juice', 'cold', 'Orange Juice', 'عصير برتقال', 18],
+  ['cfm_red_bull', 'cold', 'Red Bull', 'ريد بُل', 15],
+  ['cfm_code_red', 'cold', 'Code Red', 'كود ريد', 10],
+  ['cfm_moussy', 'cold', 'Moussy', 'موسي', 8],
+  ['cfm_barbican', 'cold', 'Barbican', 'باربيكان', 8],
+  ['cfm_perrier', 'cold', 'Perrier Water', 'مياه بيرييه', 10],
+  ['cfm_pepsi', 'cold', 'Pepsi', 'بيبسي', 5],
+  ['cfm_7up', 'cold', '7 Up', 'سفن أب', 5],
+  ['cfm_mirinda', 'cold', 'Mirinda', 'ميرندا', 5],
+  ['cfm_iced_tea', 'cold', 'Iced Tea', 'شاي مثلج', 5],
+  ['cfm_nova_water', 'cold', 'Nova Water', 'مياه نوفا', 5],
+  ['cfm_small_water', 'cold', 'Small Water', 'مياه صغيرة', 2],
+  ['cfm_pancake', 'breakfast', 'Pancake', 'بان كيك', 8],
+  ['cfm_waffles', 'breakfast', 'Waffles', 'وافل', 8],
+  ['cfm_breakfast_package', 'breakfast', 'Breakfast Package', 'باقة الإفطار', 30],
+  ['cfm_corn_flakes', 'breakfast', 'Corn Flakes with Milk', 'كورن فليكس بالحليب', 15],
+  ['cfm_boiled_egg', 'breakfast', 'Boiled Egg', 'بيض مسلوق', 10],
+  ['cfm_tandoori_chicken', 'sandwiches', 'Tandoori Chicken Sandwich', 'ساندويتش دجاج تندوري', 16],
+  ['cfm_three_cheese', 'sandwiches', 'Three Cheese', 'ساندويتش ثلاثة أجبان', 16],
+  ['cfm_tuna', 'sandwiches', 'Tuna', 'ساندويتش تونة', 16],
+  ['cfm_halloumi', 'sandwiches', 'Halloumi', 'ساندويتش حلومي', 16],
+  ['cfm_smoked_turkey', 'sandwiches', 'Smoked Turkey', 'ساندويتش تيركي مدخن', 16],
+  ['cfm_mexican', 'sandwiches', 'Mexican', 'ساندويتش مكسيكي', 16],
+  ['cfm_chicken_shawarma', 'sandwiches', 'Chicken Shawarma', 'شاورما دجاج', 16],
+  ['cfm_falafel', 'sandwiches', 'Falafel', 'ساندويتش فلافل', 16],
+  ['cfm_pringles', 'snacks', 'Pringles', 'برينجلز', 8],
+  ['cfm_sunflower_seeds', 'snacks', 'Sunflower Seeds', 'بذور دوار الشمس', 12],
+  ['cfm_croissant', 'snacks', 'Croissant', 'كرواسون', 5],
+  ['cfm_cookies', 'snacks', 'Cookies', 'كوكيز', 8],
+  ['cfm_snickers', 'snacks', 'Snickers', 'سنيكرز', 4],
+  ['cfm_bounty', 'snacks', 'Bounty', 'باونتي', 5],
+  ['cfm_mms', 'snacks', 'M&M’s', 'إم آند إمز', 5],
+  ['cfm_kitkat', 'snacks', 'KitKat', 'كيت كات', 4],
+  ['cfm_maltesers', 'snacks', 'Maltesers', 'مالتيزرز', 4],
+  ['cfm_twix', 'snacks', 'Twix', 'تويكس', 4],
+  ['cfm_fitness_bar', 'snacks', 'Fitness Bar', 'فيتنس بار', 5],
+  ['cfm_baja_mix', 'snacks', 'Baja Mix', 'باجة مكس', 18],
+  ['cfm_mini_cookies', 'snacks', 'Mini Cookies', 'ميني كوكيز', 6],
 ];
 const DEMO_MENU = [
   // key, cat, en, ar, desc_en, desc_ar, price, available, photo
@@ -208,7 +293,7 @@ const DEMO_MENU = [
 const demoMenuOn = () => process.env.GUEST_QR_DEMO_MENU === '1';
 // Existing Hotel Ops coffee items (wa_catalog) mapped to a menu category.
 const WA_CAT = { cf_espresso: 'coffee', cf_latte: 'coffee', cf_cappuccino: 'coffee', cf_arabic: 'coffee', cf_tea: 'tea', cf_juice: 'juice', cf_croissant: 'bakery', cf_sandwich: 'sandwiches' };
-const PHOTO_KEYS = new Set(DEMO_MENU.filter(m => m[8]).map(m => m[0]));
+const PHOTO_KEYS = new Set(DEMO_MENU.filter(m => m[8]).map(m => m[0]).concat(POS_MENU.map(m => m[0])));
 
 /* ---------------------------------------------------------------- Laundry price list
    Same model as the Coffee Shop menu (guest_menu, shop='laundry'): Owner /
@@ -385,7 +470,11 @@ function photoBudgetOk(room, size, now){
 
 /* ---------------------------------------------------------------- status */
 function statusOf(r, task){
-  if(!task) return { code: 'SENT' };
+  if(!task){
+    if(r.pay_status === 'AWAITING_PAYMENT') return { code: 'AWAITING_PAYMENT' };
+    if(r.pay_status === 'EXPIRED' || r.pay_status === 'FAILED') return { code: 'CANCELLED' };
+    return { code: 'SENT' };
+  }
   if(task.status === 'COMPLETED') return { code: 'COMPLETED', at: task.completed_at };
   if(task.status === 'CANCELLED') return { code: 'CANCELLED' };
   if(task.status === 'IN_PROGRESS' || task.status === 'ACCEPTED') return { code: 'IN_PROGRESS', at: task.accepted_at || task.started_at };
@@ -403,8 +492,17 @@ function publicReq(r){
     needsConfirm: !!r.needs_confirm, status: s.code, createdAt: r.created_at,
     acceptedAt: task ? (task.accepted_at || task.started_at || null) : null, completedAt: task ? task.completed_at : null,
     rating: rt ? { stars: rt.stars, at: rt.created_at } : null,
-    canRate: !rt && s.code === 'COMPLETED' && clock.now() - r.created_at <= TRACK_DAYS * 86400000
+    canRate: !rt && s.code === 'COMPLETED' && clock.now() - r.created_at <= TRACK_DAYS * 86400000,
+    pay: payInfo(r)
   }, r.amount != null && ORDER_SHOP[r.kind] ? vatSplit(r.amount) : {});
+}
+// The guest's own view of how the order is paid. The Lite page link is only
+// given while the order is still waiting for payment.
+function payInfo(r){
+  if(!r.pay_method) return null;
+  const l = r.pay_link_id ? PAYMENTS.getLink(r.pay_link_id) : null;
+  return { method: r.pay_method, status: r.pay_status, paidAt: r.pay_status === 'PAID' || r.pay_status === 'PAID_CASH' || r.pay_status === 'PAID_CARD' || r.pay_status === 'POSTED' ? r.pay_done_at : null,
+    url: r.pay_status === 'AWAITING_PAYMENT' && l && l.status === 'ACTIVE' ? l.hosted_url : null, expiresAt: l && r.pay_status === 'AWAITING_PAYMENT' ? l.expires_at : null };
 }
 
 /* ---------------------------------------------------------------- ratings */
@@ -524,7 +622,7 @@ function createRequest(token, body, ip){
   if(again) return { request: publicReq(again), duplicate: true, replay: true };
 
   const cat = catalog();
-  let kind, dept, titleEn, titleAr, items = null, amount = null, taskTypeName, priority, needsConfirm = 0, complaintCategory = null;
+  let kind, dept, titleEn, titleAr, items = null, amount = null, taskTypeName, priority, needsConfirm = 0, complaintCategory = null, payMethod = null, payStatus = null;
   const note = cleanText(body.note, 500);
 
   const orderShop = ORDER_SHOP[body.kind];
@@ -547,6 +645,15 @@ function createRequest(token, body, ip){
     if(orderShop === 'laundry'){ titleEn = 'Laundry order'; titleAr = 'طلب غسيل'; }
     else { titleEn = 'Coffee Shop order'; titleAr = 'طلب من المقهى'; }
     taskTypeName = shopCfg.taskType; priority = 'Normal'; needsConfirm = 1;
+    // How the guest pays (Coffee Shop only, and only once the real menu is published):
+    // ONLINE (Lite) · ON_DELIVERY (cash / card) · ROOM (charge to room, posted in Jaras by Reception / Accounts).
+    if(orderShop === 'coffee' && body.payMethod !== undefined && body.payMethod !== null){
+      if(!menuPublished('coffee')) return fail(409, 'Payment options are not available yet. Please call the Coffee Shop.');
+      if(!PAY_METHODS.includes(body.payMethod)) return fail(400, 'Choose how you would like to pay.');
+      if(body.payMethod === 'ONLINE' && !onlinePayOk()) return fail(409, 'Online payment is not available right now. Please choose another option.', { payUnavailable: true });
+      payMethod = body.payMethod; payStatus = PAY_START[payMethod];
+      if(payMethod === 'ONLINE') needsConfirm = 0;   // prepaid: no phone call needed before preparing
+    }
   } else {
     const c = cat.find(x => x.key === body.kind && !x.shop);
     if(!c) return fail(400, 'Unknown service.');
@@ -580,42 +687,185 @@ function createRequest(token, body, ip){
   if(!typeRow) return fail(503, 'This service is not available right now. Please call Reception.');
 
   const trackKey = crypto.randomBytes(18).toString('base64url');
-  let id, taskId, ref;
+  let id, taskId = null, ref;
   db.exec('BEGIN');
   try{
-    id = Number(db.prepare(`INSERT INTO guest_qr_requests (room,qr_version,dept,kind,title_en,title_ar,items,amount,note,has_photo,needs_confirm,track_hash,client_key,ip_hash,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(room, qr.version, typeRow.category, kind, titleEn, titleAr, items ? JSON.stringify(items) : null, amount, note || null,
-      photo ? 1 : 0, needsConfirm, sha(trackKey), clientKey, ipHash, now).lastInsertRowid);
+    id = Number(db.prepare(`INSERT INTO guest_qr_requests (room,qr_version,dept,kind,title_en,title_ar,items,amount,note,has_photo,needs_confirm,track_hash,client_key,ip_hash,created_at,pay_method,pay_status)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(room, qr.version, typeRow.category, kind, titleEn, titleAr, items ? JSON.stringify(items) : null, amount, note || null,
+      photo ? 1 : 0, needsConfirm, sha(trackKey), clientKey, ipHash, now, payMethod, payStatus).lastInsertRowid);
     ref = `NAS-${room}-${String(id).padStart(4, '0')}`;
-    const lines = [`[Guest QR ${ref}] ${titleEn}`];
-    if(orderShop){
-      const catName = (k) => { const c = SHOPS[orderShop].cats.find(x => x[0] === k); return c ? c[1] : ''; };
-      items.forEach(l => lines.push(`${l.qty} × ${l.en}${orderShop === 'laundry' && l.cat ? ' (' + catName(l.cat) + ')' : ''}${l.price != null ? ' @ ' + l.price + ' = ' + l.line + ' SAR' : ''}`));
-      const v = vatSplit(amount);
-      lines.push(`Total ${v.total} SAR incl. VAT ${v.vat} SAR (subtotal ${v.subtotal} SAR)${menuPublished(orderShop) ? '' : (menuFromDb(orderShop) ? (orderShop === 'coffee' ? ' — DEMO MENU PRICES' : ' — DEMO PRICES') : (orderShop === 'coffee' ? ' — menu prices not yet confirmed' : ' — prices not yet confirmed'))}.`);
-      if(orderShop === 'laundry') lines.push(`STAFF: call Room ${room} to confirm, collect the laundry and count the pieces. No payment or room charge has been made.`);
-      else lines.push(`STAFF CONFIRMATION REQUIRED: call Room ${room} to confirm before preparing. No payment or room charge has been made.`);
-    }
-    if(items && items.time) lines.push(`Wake-up time: ${items.time}`);
-    if(note) lines.push(`Guest note: ${note}`);
-    if(photo) lines.push('Guest attached a photo (Guest QR request).');
-    lines.push('Source: room QR code — the guest identity is NOT verified.');
-    taskId = Number(db.prepare(`INSERT INTO tasks (room,type,dept,priority,description,status,created_by,created_at,guest_request_category)
-      VALUES (?,?,?,?,?,'NEW',?,?,?)`).run(room, typeRow.name, typeRow.category, priority === 'Urgent' ? 'Urgent' : 'Normal', lines.join('\n').slice(0, 2000), ACTOR, now, 'Guest QR').lastInsertRowid);
-    // Guest Complaint Log category (complaints.js) — column exists once that module has loaded.
-    if(complaintCategory){ try{ db.prepare('UPDATE tasks SET complaint_category=? WHERE id=?').run(complaintCategory, taskId); }catch(e){} }
-    db.prepare('UPDATE guest_qr_requests SET ref=?, task_id=? WHERE id=?').run(ref, taskId, id);
+    db.prepare('UPDATE guest_qr_requests SET ref=? WHERE id=?').run(ref, id);
+    // An order paid online reaches the Coffee Shop only once Lite says it is paid (onPayLink).
+    if(payMethod !== 'ONLINE') taskId = insertTask(reqById(id), typeRow, priority, complaintCategory, now);
     if(photo) db.prepare('INSERT INTO guest_qr_photos (request_id,mime,data_uri,created_at) VALUES (?,?,?,?)').run(id, photo.mime, photo.data, now);
     db.prepare(`INSERT INTO guest_qr_scans (room,day,scans,requests) VALUES (?,?,0,1) ON CONFLICT(room,day) DO UPDATE SET requests=requests+1`).run(room, dayRiyadh(now));
     db.exec('COMMIT');
   }catch(e){ db.exec('ROLLBACK'); throw e; }
-  NOTIFY.notifyRole(typeRow.category, 'guest_qr_request', `Guest QR ${ref}: ${titleEn} · Room ${room}${needsConfirm ? ' · confirm by phone' : ''}`,
-    { refType: 'task', refId: taskId, severity: priority === 'Urgent' ? 'high' : 'normal' });
-  if(isComplaint(kind)) NOTIFY.notifyRole('Owner / Admin', 'guest_qr_request', `Guest complaint ${ref} · Room ${room}`, { refType: 'task', refId: taskId, severity: 'high' });
-  try{ AUDIT.logAudit(ACTOR, 'guest_qr.request', 'task', String(taskId), `${ref} room ${room} ${kind}`); }catch(e){}
+  if(taskId) notifyTask(reqById(id), typeRow, taskId, priority);
   record('room:' + room); record('ip:' + ipHash);
-  const row = db.prepare('SELECT * FROM guest_qr_requests WHERE id=?').get(id);
+  const row = reqById(id);
   return { request: publicReq(row), trackKey };
+}
+const reqById = (id) => db.prepare('SELECT * FROM guest_qr_requests WHERE id=?').get(id);
+const PAY_METHODS = ['ONLINE', 'ON_DELIVERY', 'ROOM'];
+const PAY_START = { ONLINE: 'AWAITING_PAYMENT', ON_DELIVERY: 'COLLECT', ROOM: 'TO_POST' };
+// Online payment needs Lite connected; GUEST_PAY_ONLINE=0 switches only this option off.
+const onlinePayOk = () => PAYMENTS.isConnected() && process.env.GUEST_PAY_ONLINE !== '0';
+
+// The staff task text for a request (built from the stored row, so a task
+// created later — after an online payment — reads exactly the same).
+function taskLines(r, extra){
+  const orderShop = ORDER_SHOP[r.kind];
+  const items = r.items ? JSON.parse(r.items) : null;
+  const lines = [`[Guest QR ${r.ref}] ${r.title_en}`];
+  if(orderShop){
+    const catName = (k) => { const c = SHOPS[orderShop].cats.find(x => x[0] === k); return c ? c[1] : ''; };
+    items.forEach(l => lines.push(`${l.qty} × ${l.en}${orderShop === 'laundry' && l.cat ? ' (' + catName(l.cat) + ')' : ''}${l.price != null ? ' @ ' + l.price + ' = ' + l.line + ' SAR' : ''}`));
+    const v = vatSplit(r.amount);
+    lines.push(`Total ${v.total} SAR incl. VAT ${v.vat} SAR (subtotal ${v.subtotal} SAR)${menuPublished(orderShop) ? '' : (menuFromDb(orderShop) ? (orderShop === 'coffee' ? ' — DEMO MENU PRICES' : ' — DEMO PRICES') : (orderShop === 'coffee' ? ' — menu prices not yet confirmed' : ' — prices not yet confirmed'))}.`);
+    if(r.pay_method === 'ONLINE') lines.push(`PAID ONLINE ✓ ${v.total} SAR via Lite${extra && extra.linkRef ? ' (' + extra.linkRef + ')' : ''}. Prepare and deliver to Room ${r.room} — nothing to collect.`);
+    else if(r.pay_method === 'ON_DELIVERY') lines.push(`PAY ON DELIVERY: collect ${v.total} SAR (cash or card). Call Room ${r.room} to confirm before preparing, then tap "Paid – cash" or "Paid – card" in this task.`);
+    else if(r.pay_method === 'ROOM') lines.push(`CHARGE TO ROOM ${r.room}: call the room to confirm before preparing. Reception / Accounts post ${v.total} SAR to Room ${r.room} in Jaras and tap "Posted in Jaras".`);
+    else if(orderShop === 'laundry') lines.push(`STAFF: call Room ${r.room} to confirm, collect the laundry and count the pieces. No payment or room charge has been made.`);
+    else lines.push(`STAFF CONFIRMATION REQUIRED: call Room ${r.room} to confirm before preparing. No payment or room charge has been made.`);
+  }
+  if(items && items.time) lines.push(`Wake-up time: ${items.time}`);
+  if(r.note) lines.push(`Guest note: ${r.note}`);
+  if(r.has_photo) lines.push('Guest attached a photo (Guest QR request).');
+  lines.push('Source: room QR code — the guest identity is NOT verified.');
+  return lines;
+}
+// Inside the caller's transaction.
+function insertTask(r, typeRow, priority, complaintCategory, now, extra){
+  const taskId = Number(db.prepare(`INSERT INTO tasks (room,type,dept,priority,description,status,created_by,created_at,guest_request_category)
+    VALUES (?,?,?,?,?,'NEW',?,?,?)`).run(r.room, typeRow.name, typeRow.category, priority === 'Urgent' ? 'Urgent' : 'Normal', taskLines(r, extra).join('\n').slice(0, 2000), ACTOR, now, 'Guest QR').lastInsertRowid);
+  // Guest Complaint Log category (complaints.js) — column exists once that module has loaded.
+  if(complaintCategory){ try{ db.prepare('UPDATE tasks SET complaint_category=? WHERE id=?').run(complaintCategory, taskId); }catch(e){} }
+  db.prepare('UPDATE guest_qr_requests SET task_id=? WHERE id=?').run(taskId, r.id);
+  return taskId;
+}
+function notifyTask(r, typeRow, taskId, priority){
+  NOTIFY.notifyRole(typeRow.category, 'guest_qr_request', `Guest QR ${r.ref}: ${r.title_en} · Room ${r.room}${r.pay_method === 'ONLINE' ? ' · PAID online' : r.needs_confirm ? ' · confirm by phone' : ''}`,
+    { refType: 'task', refId: taskId, severity: priority === 'Urgent' ? 'high' : 'normal' });
+  if(isComplaint(r.kind)) NOTIFY.notifyRole('Owner / Admin', 'guest_qr_request', `Guest complaint ${r.ref} · Room ${r.room}`, { refType: 'task', refId: taskId, severity: 'high' });
+  if(r.pay_method === 'ROOM') for(const role of PERMS.rolesWith('payments.room_charge')) if(role !== 'Owner / Admin')
+    NOTIFY.notifyRole(role, 'guest_room_charge', `Room charge to post in Jaras: ${r.ref} · Room ${r.room} · ${vatSplit(r.amount).total} SAR`, { refType: 'task', refId: taskId, severity: 'normal' });
+  try{ AUDIT.logAudit(ACTOR, 'guest_qr.request', 'task', String(taskId), `${r.ref} room ${r.room} ${r.kind}${r.pay_method ? ' ' + r.pay_method : ''}`); }catch(e){}
+}
+
+/* ---------------------------------------------------------------- online payment (Lite)
+   createOrder: the HTTP route's wrapper — an ONLINE order also gets its Lite
+   payment link (1 hour). Ops never takes the guest's word for "paid": the
+   Payments module asks Lite, then onPayLink() sends the order to the Coffee
+   Shop. If Lite cannot be reached the order is cancelled and the guest is
+   asked to pick another option (its clientKey is freed so a retry is new). */
+async function createOrder(token, body, ip, baseUrl){
+  const r = createRequest(token, body, ip);
+  if(r.error || r.replay) return r;
+  const row = db.prepare('SELECT * FROM guest_qr_requests WHERE ref=?').get(r.request.ref);
+  if(!row || row.pay_method !== 'ONLINE') return r;
+  try{
+    const link = await PAYMENTS.createInternal({ purpose: 'COFFEE_SHOP', amount: Math.round(row.amount * 100), guestName: `Room ${row.room} · Guest QR`, room: row.room,
+      description: `NAS Coffee Shop · ${row.ref}`, expiresHours: 1, source: 'guest-qr', sourceId: row.id, redirectUrl: baseUrl ? baseUrl.replace(/\/+$/, '') + '/g/' + token : null });
+    db.prepare('UPDATE guest_qr_requests SET pay_link_id=? WHERE id=?').run(link.id, row.id);
+    return { request: publicReq(reqById(row.id)), trackKey: r.trackKey, payUrl: link.hosted_url };
+  }catch(e){
+    db.prepare(`UPDATE guest_qr_requests SET pay_status='FAILED', client_key=NULL WHERE id=?`).run(row.id);
+    return fail(502, 'Online payment is not available right now. Please choose "Pay on delivery" or "Charge to my room".', { payUnavailable: true });
+  }
+}
+async function onPayLink(l){
+  if(!l || l.source !== 'guest-qr' || !l.source_id) return;
+  const r = reqById(Number(l.source_id));
+  if(!r || r.pay_method !== 'ONLINE' || r.pay_status !== 'AWAITING_PAYMENT' || r.pay_link_id !== l.id) return;
+  const now = clock.now();
+  if(l.status === 'PAID'){
+    const typeRow = CONFIG.findEnabledTaskType(SHOPS.coffee.taskType) || CONFIG.findEnabledTaskType(DEPT_FALLBACK['Coffee Shop']) || { name: SHOPS.coffee.taskType, category: 'Coffee Shop' };
+    let taskId = null;
+    db.exec('BEGIN');
+    try{
+      if(db.prepare(`UPDATE guest_qr_requests SET pay_status='PAID', pay_done_at=? WHERE id=? AND pay_status='AWAITING_PAYMENT'`).run(l.paid_at || now, r.id).changes)
+        taskId = insertTask(reqById(r.id), typeRow, 'Normal', null, now, { linkRef: l.ref });
+      db.exec('COMMIT');
+    }catch(e){ db.exec('ROLLBACK'); throw e; }
+    if(taskId) notifyTask(reqById(r.id), typeRow, taskId, 'Normal');
+  } else if(['EXPIRED', 'DISABLED', 'CANCELLED'].includes(l.status)){
+    db.prepare(`UPDATE guest_qr_requests SET pay_status='EXPIRED', pay_done_at=? WHERE id=? AND pay_status='AWAITING_PAYMENT'`).run(now, r.id);
+  }
+}
+PAYMENTS.onLinkChange(onPayLink);
+// When the guest comes back from Lite's page, ask Lite at once (at most every 8 s per link).
+async function refreshPending(token, list){
+  const r0 = resolve(token); if(r0.error || !Array.isArray(list)) return;
+  for(const x of list.slice(0, 30)){
+    if(!x || typeof x.ref !== 'string' || typeof x.key !== 'string') continue;
+    const r = db.prepare('SELECT * FROM guest_qr_requests WHERE ref=? AND room=?').get(x.ref, r0.qr.room);
+    if(!r || r.track_hash !== sha(x.key) || r.pay_status !== 'AWAITING_PAYMENT' || !r.pay_link_id) continue;
+    const l = PAYMENTS.getLink(r.pay_link_id);
+    if(l && l.status === 'ACTIVE' && clock.now() - (l.last_checked_at || 0) > 8000){ try{ await PAYMENTS.refresh(l); }catch(e){} }
+  }
+}
+
+/* ---------------------------------------------------------------- staff: how guest orders are paid
+   Coffee Shop staff (payments.collect) mark cash / card taken at the door;
+   Reception / Accounts (payments.room_charge) mark a room charge as posted in
+   Jaras. Owner / Admin can do both. Every step is audited. */
+const PAY_LABEL = { AWAITING_PAYMENT: 'Waiting for online payment', PAID: 'Paid online', EXPIRED: 'Online payment not completed', FAILED: 'Online payment failed',
+  COLLECT: 'Collect on delivery', PAID_CASH: 'Paid – cash', PAID_CARD: 'Paid – card', TO_POST: 'Post to room in Jaras', POSTED: 'Posted in Jaras' };
+const METHOD_LABEL = { ONLINE: 'Paid online (Lite)', ON_DELIVERY: 'Pay on delivery', ROOM: 'Charge to room' };
+const canCollectPay = (u) => PERMS.can(u, 'payments.collect');
+const canPostRoom = (u) => PERMS.can(u, 'payments.room_charge');
+const canSeeOrders = (u) => canCollectPay(u) || canPostRoom(u) || PERMS.can(u, 'payments.view');
+function isAssignee(u, taskId){
+  if(!taskId) return false;
+  const t = db.prepare('SELECT assigned_id FROM tasks WHERE id=?').get(taskId);
+  if(t && t.assigned_id === u.id) return true;
+  try{ return !!db.prepare('SELECT 1 FROM task_assignees WHERE task_id=? AND user_id=?').get(taskId, u.id); }catch(e){ return false; }
+}
+function staffOrder(r, u){
+  const task = r.task_id ? db.prepare('SELECT status, assigned_id FROM tasks WHERE id=?').get(r.task_id) : null;
+  const l = r.pay_link_id ? PAYMENTS.getLink(r.pay_link_id) : null;
+  const by = r.pay_done_by ? db.prepare('SELECT name FROM users WHERE id=?').get(r.pay_done_by) : null;
+  const items = r.items ? JSON.parse(r.items) : [];
+  return { ref: r.ref, room: r.room, amount: r.amount, amountText: vatSplit(r.amount).total.toFixed(2), items: items.map(i => `${i.qty} × ${i.en}`).join(', '),
+    method: r.pay_method, methodLabel: METHOD_LABEL[r.pay_method] || r.pay_method, status: r.pay_status, statusLabel: PAY_LABEL[r.pay_status] || r.pay_status,
+    createdAt: r.created_at, taskId: r.task_id, taskStatus: task ? task.status : null, doneBy: by ? by.name : (r.pay_done_by || null), doneAt: r.pay_done_at,
+    payLinkId: l ? l.id : null, payRef: l ? l.ref : null,
+    canCollect: r.pay_status === 'COLLECT' && (canCollectPay(u) || isAssignee(u, r.task_id)), canPost: r.pay_status === 'TO_POST' && canPostRoom(u) };
+}
+function staffOrders(u, filter){
+  if(!canSeeOrders(u)) return fail(403, 'Guest order payments are for Coffee Shop, Reception, Accounts and management.');
+  const now = clock.now();
+  const rows = filter === 'open'
+    ? db.prepare(`SELECT * FROM guest_qr_requests WHERE kind='coffee_order' AND pay_status IN ('COLLECT','TO_POST') AND created_at > ? ORDER BY id DESC LIMIT 200`).all(now - 14 * 86400000)
+    : db.prepare(`SELECT * FROM guest_qr_requests WHERE kind='coffee_order' AND pay_method IS NOT NULL AND pay_status != 'FAILED' AND created_at > ? ORDER BY id DESC LIMIT 200`).all(now - 3 * 86400000);
+  const all = rows.map(r => staffOrder(r, u));
+  return { orders: all, counts: { toPost: all.filter(o => o.status === 'TO_POST').length, collect: all.filter(o => o.status === 'COLLECT').length }, canPost: canPostRoom(u), canCollect: canCollectPay(u) };
+}
+function staffOrderForTask(u, taskId){
+  const r = db.prepare(`SELECT * FROM guest_qr_requests WHERE task_id=? AND kind='coffee_order'`).get(Number(taskId));
+  if(!r || !r.pay_method) return { order: null };
+  if(!canSeeOrders(u) && !isAssignee(u, r.task_id) && u.department !== 'Coffee Shop') return { order: null };
+  return { order: staffOrder(r, u) };
+}
+function staffMarkPaid(u, ref, action){
+  const r = db.prepare(`SELECT * FROM guest_qr_requests WHERE ref=? AND kind='coffee_order'`).get(String(ref || ''));
+  if(!r || !r.pay_method) return fail(404, 'Order not found.');
+  const now = clock.now();
+  let to;
+  if(action === 'cash' || action === 'card'){
+    if(!(canCollectPay(u) || isAssignee(u, r.task_id))) return fail(403, 'Only Coffee Shop, Reception or Accounts staff can mark a delivery payment.');
+    if(r.pay_status !== 'COLLECT') return fail(409, 'This order is not waiting for payment on delivery.');
+    to = action === 'cash' ? 'PAID_CASH' : 'PAID_CARD';
+  } else if(action === 'posted'){
+    if(!canPostRoom(u)) return fail(403, 'Only Reception or Accounts can confirm a room charge.');
+    if(r.pay_status !== 'TO_POST') return fail(409, 'This order is not waiting to be posted to the room.');
+    to = 'POSTED';
+  } else return fail(400, 'Unknown action.');
+  const ch = db.prepare('UPDATE guest_qr_requests SET pay_status=?, pay_done_by=?, pay_done_at=? WHERE id=? AND pay_status=?').run(to, u.id, now, r.id, r.pay_status).changes;
+  if(!ch) return fail(409, 'Already updated by someone else.');
+  try{ AUDIT.logAudit(u.id, to === 'POSTED' ? 'guest_order.room_charge_posted' : 'guest_order.paid_on_delivery', 'guest_order', r.ref, `${vatSplit(r.amount).total} SAR · Room ${r.room} · ${PAY_LABEL[to]}`); }catch(e){}
+  return { order: staffOrder(reqById(r.id), u) };
 }
 
 function track(token, list){
@@ -645,6 +895,7 @@ function session(token, ip){
     return o;
   });
   const shopInfo = (shop) => ({ demo: !menuPublished(shop), vatRate: VAT_RATE, pricesIncludeVat: true,
+    payMethods: shop === 'coffee' && menuPublished('coffee') ? PAY_METHODS.filter(m => m !== 'ONLINE' || onlinePayOk()) : [],
     categories: SHOPS[shop].cats.filter(m => cat.some(c => c.shop === shop && c.cat === m[0])).map(m => ({ key: m[0], en: m[1], ar: m[2] })) });
   return { room: r0.qr.room, catalog: cat, menu: shopInfo('coffee'), laundry: shopInfo('laundry'), info: hotelInfo(), hotel: { en: 'NAS Hotel', ar: 'فندق ناس', by: 'Defaf Hospitality' } };
 }
@@ -671,10 +922,11 @@ function menuAdminList(user, shop = 'coffee'){
   shop = shopOf(shop); const cfg = SHOPS[shop];
   if(!canOpenMenu(user, shop)) return fail(403, shop === 'coffee' ? 'Coffee Shop menu is for Owner / Admin, Manager and Coffee Shop staff.' : 'The Laundry price list is for Owner / Admin, Manager and Laundry staff.');
   const pk = cfg.pub;
-  return { shop, published: menuPublished(shop), publishedAt: Number(getSetting(pk + '_at')) || null, publishedBy: getSetting(pk + '_by'),
-    demoPreview: demoMenuOn(), vatRate: VAT_RATE, categories: cfg.cats.map(m => ({ key: m[0], en: m[1], ar: m[2] })),
+  const rows = db.prepare('SELECT * FROM guest_menu WHERE shop=? ORDER BY sort_order, key').all(shop);
+  return { shop, published: menuPublished(shop), posMenu: shop === 'coffee' ? { items: POS_MENU.length, loaded: POS_MENU.every(m => rows.some(r => r.key === m[0])) } : undefined, publishedAt: Number(getSetting(pk + '_at')) || null, publishedBy: getSetting(pk + '_by'),
+    demoPreview: demoMenuOn(), vatRate: VAT_RATE, categories: cfg.cats.filter(m => !m[3] || rows.some(r => r.cat === m[0] && r.active)).map(m => ({ key: m[0], en: m[1], ar: m[2] })),
     canEdit: canEditMenu(user, shop), canPublish: canPublishMenu(user, shop), canToggle: canToggleMenu(user, shop),
-    items: db.prepare('SELECT * FROM guest_menu WHERE shop=? ORDER BY sort_order, key').all(shop).map(r => menuRow(r, true)) };
+    items: rows.map(r => menuRow(r, true)) };
 }
 function validItem(b, partial, shop){
   const out = {};
@@ -760,6 +1012,28 @@ function menuPublish(user, on, confirm, shop = 'coffee'){
   try{ AUDIT.logAudit(user.id, on ? 'guest_menu.publish' : 'guest_menu.unpublish', 'guest_menu', shop === 'coffee' ? 'menu' : shop, null); }catch(e){}
   return { ok: true, published: menuPublished(shop) };
 }
+// "Load NAS Coffee Shop menu" (Owner / Admin, typed confirmation): adds the 65
+// POS items (POS_MENU) with their prices and photos. While the menu is not yet
+// published, every other Coffee Shop item is hidden from guests (active=0 —
+// nothing is deleted; it can be shown again). On a published menu the new
+// items are added hidden, so nothing changes for guests until the Owner shows
+// them. Running it again adds only missing items and never overwrites edits.
+function menuLoadPos(user, confirm){
+  if(!canEditMenu(user, 'coffee') || !canPublishMenu(user, 'coffee')) return fail(403, 'Only Owner / Admin can load the NAS Coffee Shop menu.');
+  if(confirm !== 'LOAD') return fail(400, `Type LOAD to add the ${POS_MENU.length} NAS Coffee Shop items.`);
+  const published = menuPublished('coffee'), now = clock.now();
+  const ins = db.prepare(`INSERT OR IGNORE INTO guest_menu (key,cat,title_en,title_ar,desc_en,desc_ar,price,available,active,sort_order,demo,updated_at,updated_by,shop)
+    VALUES (?,?,?,?,'','',?,1,?,?,0,?,?,'coffee')`);
+  let added = 0, hidden = 0;
+  db.exec('BEGIN');
+  try{
+    POS_MENU.forEach((m, i) => { added += ins.run(m[0], m[1], m[2], m[3], m[4], published ? 0 : 1, 1000 + i * 10, now, user.id).changes; });
+    if(!published) hidden = db.prepare(`UPDATE guest_menu SET active=0, updated_at=?, updated_by=? WHERE shop='coffee' AND active=1 AND substr(key,1,4) != 'cfm_'`).run(now, user.id).changes;
+    db.exec('COMMIT');
+  }catch(e){ db.exec('ROLLBACK'); throw e; }
+  try{ AUDIT.logAudit(user.id, 'guest_menu.load_pos', 'guest_menu', 'menu', `${added} added, ${hidden} hidden${published ? ' (menu published: new items hidden)' : ''}`); }catch(e){}
+  return { ok: true, added, hidden, published };
+}
 function menuPhotoFile(token, key){
   const r0 = resolve(token); if(r0.error) return r0;
   const r = db.prepare('SELECT photo_mime, photo_data, shop FROM guest_menu WHERE key=? AND active=1').get(key);
@@ -828,6 +1102,8 @@ function register({ route, authenticate, sendJSON, readBody, clientIp: serverCli
   const send = (res, r, ok = 200) => r.error ? sendJSON(res, r.code || 400, r) : sendJSON(res, ok, r);
   const noStore = (res) => { try{ res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer'); }catch(e){} };
 
+  // Where Lite sends the guest back after paying: the room page itself.
+  const guestBase = (req) => process.env.GUEST_QR_BASE_URL || (process.env.GUEST_HOST ? 'https://' + process.env.GUEST_HOST : ((req.headers['x-forwarded-proto'] || 'http') + '://' + req.headers.host));
   route('GET', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/session$/, async (req, res, p) => {
     if(!enabled()) return off(res);
     noStore(res); send(res, session(p[0], clientIp(req)));
@@ -835,7 +1111,7 @@ function register({ route, authenticate, sendJSON, readBody, clientIp: serverCli
   route('POST', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/requests$/, async (req, res, p) => {
     if(!enabled()) return off(res);
     noStore(res);
-    const r = createRequest(p[0], await readBody(req), clientIp(req));
+    const r = await createOrder(p[0], await readBody(req), clientIp(req), guestBase(req));
     send(res, r, r.replay ? 200 : 201);
   });
   route('POST', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/track$/, async (req, res, p) => {
@@ -843,6 +1119,7 @@ function register({ route, authenticate, sendJSON, readBody, clientIp: serverCli
     noStore(res);
     if(limited('track:' + sha('ip:' + clientIp(req)).slice(0, 24), 120, 10 * 60000)) return sendJSON(res, 429, { error: 'Please wait a moment.' });
     const b = await readBody(req);
+    await refreshPending(p[0], b.requests);
     send(res, track(p[0], b.requests));
   });
 
@@ -868,6 +1145,11 @@ function register({ route, authenticate, sendJSON, readBody, clientIp: serverCli
   route('PUT', /^\/api\/admin\/guest-menu\/items\/([a-z0-9_]{2,40})$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; send(res, menuSave(u, p[0], await readBody(req))); });
   route('POST', /^\/api\/admin\/guest-menu\/items\/([a-z0-9_]{2,40})\/availability$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuAvailability(u, p[0], !!b.available)); });
   route('POST', /^\/api\/admin\/guest-menu\/items\/([a-z0-9_]{2,40})\/photo$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuPhoto(u, p[0], b.remove ? null : b.photo)); });
+  // ---- Guest order payments (Coffee Shop): collect on delivery / room charge posted
+  route('GET', /^\/api\/guest-orders$/, async (req, res) => { const u = staff(req, res); if(!u) return; noStore(res); send(res, staffOrders(u, new URL(req.url, 'http://x').searchParams.get('filter') || 'all')); });
+  route('GET', /^\/api\/guest-orders\/by-task\/(\d+)$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; noStore(res); send(res, staffOrderForTask(u, p[0])); });
+  route('POST', /^\/api\/guest-orders\/(NAS-\d+-\d{4,})\/payment$/, async (req, res, p) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, staffMarkPaid(u, p[0], b.action)); });
+  route('POST', /^\/api\/admin\/guest-menu\/load-pos$/, async (req, res) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuLoadPos(u, b.confirm)); });
   route('POST', /^\/api\/admin\/guest-menu\/publish$/, async (req, res) => { const u = staff(req, res); if(!u) return; const b = await readBody(req); send(res, menuPublish(u, !!b.publish, b.confirm, b.shop || 'coffee')); });
 
   // ---- Guest feedback: Owner / Admin and Manager only (enforced again in feedback()).
@@ -908,4 +1190,4 @@ function register({ route, authenticate, sendJSON, readBody, clientIp: serverCli
   });
 }
 
-module.exports = { menuAdminList, menuSave, menuAdd, menuAvailability, menuPhoto, menuPublish, register, enabled, resolve, createRequest, track, session, catalog, rate, feedback, ackRating, vatSplit, VAT_RATE, adminList, adminRegenerate, adminSetEnabled, clock, LIMITS, hits, sweepHits, PHOTO_CAPS, canSeeTaskPhoto, guestIpFrom };
+module.exports = { menuLoadPos, POS_MENU, createOrder, onPayLink, staffOrders, staffMarkPaid, staffOrderForTask, PAY_METHODS, menuAdminList, menuSave, menuAdd, menuAvailability, menuPhoto, menuPublish, register, enabled, resolve, createRequest, track, session, catalog, rate, feedback, ackRating, vatSplit, VAT_RATE, adminList, adminRegenerate, adminSetEnabled, clock, LIMITS, hits, sweepHits, PHOTO_CAPS, canSeeTaskPhoto, guestIpFrom };

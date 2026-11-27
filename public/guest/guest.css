@@ -250,3 +250,8 @@ button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .pickup .pk{width:42px;height:42px;border-radius:12px;background:var(--nas-crepe);display:grid;place-items:center;color:var(--navy)}
 .pickup .pk svg{width:24px;height:24px}.pickup .go{width:18px;height:18px;color:var(--muted)}
 [dir=rtl] .pickup .go{transform:scaleX(-1)}
+/* Coffee Shop payment choice (2026-11) */
+#payOpts .opt .pk{width:42px;height:42px;border-radius:12px;background:var(--nas-crepe);display:grid;place-items:center;color:var(--navy);flex:none}
+#payOpts .opt .pk svg{width:24px;height:24px}
+#payOpts .opt>span:nth-child(2){display:flex;flex-direction:column;gap:2px}
+a.cta{text-decoration:none;box-sizing:border-box}
