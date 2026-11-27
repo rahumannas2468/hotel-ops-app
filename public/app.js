@@ -705,6 +705,8 @@ function renderTaskDetailBody(id){
   html += '<div class="task-meta-row"><span class="task-dept">'+t.dept+'</span></div>';
 
   if(t.description){ html += '<div class="note-box"><div class="k">Description</div>'+escapeHtml(t.description)+'</div>'; }
+  // Guest QR Coffee Shop order: how it is paid + "Paid – cash / card" (guestpay-ui.js)
+  if(typeof gpayBlock === 'function') html += gpayBlock(t);
 
   if(isMulti){
     html += '<div class="field-label">Assigned Staff ('+t.assignees.length+')</div>';
