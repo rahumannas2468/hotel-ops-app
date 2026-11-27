@@ -33,6 +33,8 @@
     iron: '<path d="M3 17h15.5a2.5 2.5 0 0 0 2.5-2.5V9h-9.5A8.5 8.5 0 0 0 3 17zM8.5 6H18v3M7 13.5h.01M10 13.5h.01"/>',
     drop: '<path d="M12 3.5c3 4 6 7.2 6 10.8a6 6 0 0 1-12 0c0-3.6 3-6.8 6-10.8zM9.5 15a2.5 2.5 0 0 0 2.5 2.5"/>',
     bag: '<path d="M5 8.5h14l-1.2 11.5H6.2zM9 8.5V7a3 3 0 0 1 6 0v1.5"/>',
+    card: '<rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/>',
+    cash: '<rect x="3" y="6.5" width="18" height="11" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6.5 9.5v5M17.5 9.5v5"/>',
     check: '<path d="M5 12l5 5L19 8"/>', plus: '<path d="M12 5v14M5 12h14"/>', cam: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'
   };
   const svg = (k, cls) => `<svg class="${cls || ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${I[k]}</svg>`;
@@ -72,7 +74,19 @@
       none: 'No requests from this phone yet.', privacy: 'Only requests made on this phone are shown here.',
       callT: 'Call Reception', callP: 'From your room phone, dial', callExt: '0', callOr: 'Or we can call you:', callMe: 'Please call my room',
       err: 'Something went wrong. Please try again or call Reception.', bad: 'This QR code is not active.', badS: 'Please contact Reception.',
-      demo: 'Demo · sample data · nothing is sent to staff', status: { SENT: 'Sent', AWAITING_CONFIRMATION: 'Awaiting confirmation', IN_PROGRESS: 'In progress', COMPLETED: 'Completed', CANCELLED: 'Cancelled' }
+      payTitle: 'How would you like to pay?', payChoose: 'Please choose how you would like to pay.',
+      payONLINE: 'Pay now', payONLINES: 'Apple Pay · mada · Visa · Mastercard — secure Lite page',
+      payON_DELIVERY: 'Pay on delivery', payON_DELIVERYS: 'Cash or card when we bring your order',
+      payROOM: 'Charge to my room', payROOMS: 'Added to your room bill',
+      noteONLINE: 'You pay on Lite’s secure payment page. Your order goes to the Coffee Shop as soon as the payment is received.',
+      noteON_DELIVERY: 'Our Coffee Shop team will call your room to confirm, then bring your order. Please pay on delivery (cash or card).',
+      noteROOM: 'Our team will call your room to confirm. The amount is added to your room bill.',
+      orderPay: 'Place order & pay', confirmPay: 'Place this order and pay now?', confirmCfPay: 'Place this order?', payment: 'Payment',
+      awaitPay: 'Waiting for payment', awaitPayD: 'Complete the payment to send your order to the Coffee Shop.', payNow: 'Pay now',
+      paidOnline: 'Paid online', paidOnlineD: 'Thank you — your payment was received.', payExpired: 'The payment was not completed, so this order was cancelled. You can order again any time.',
+      payLeaving: 'Opening the secure payment page…', payWhen: 'Pay {t} SAR on delivery', payRoomLbl: 'Charged to Room {r}',
+      paySt: { AWAITING_PAYMENT: 'Waiting for payment', PAID: 'Paid online', EXPIRED: 'Not paid', FAILED: 'Not paid', COLLECT: 'Pay on delivery', PAID_CASH: 'Paid on delivery', PAID_CARD: 'Paid on delivery', TO_POST: 'Charge to room', POSTED: 'Charged to room' },
+      demo: 'Demo · sample data · nothing is sent to staff', status: { SENT: 'Sent', AWAITING_CONFIRMATION: 'Awaiting confirmation', AWAITING_PAYMENT: 'Waiting for payment', IN_PROGRESS: 'In progress', COMPLETED: 'Completed', CANCELLED: 'Cancelled' }
     },
     ar: {
       welcome: 'أهلاً بك في', welcome2: 'أهلاً وسهلاً', hotel: 'فندق ناس', by: 'ضفاف للضيافة', detected: 'تم التعرف على الغرفة {r} من رمز QR',
@@ -108,12 +122,24 @@
       none: 'لا توجد طلبات من هذا الهاتف بعد.', privacy: 'تظهر هنا فقط الطلبات المرسلة من هذا الهاتف.',
       callT: 'الاتصال بالاستقبال', callP: 'من هاتف الغرفة اطلب الرقم', callExt: '0', callOr: 'أو نتصل بك نحن:', callMe: 'يرجى الاتصال بغرفتي',
       err: 'حدث خطأ. حاول مرة أخرى أو اتصل بالاستقبال.', bad: 'رمز QR هذا غير مفعّل.', badS: 'يرجى التواصل مع الاستقبال.',
-      demo: 'نسخة تجريبية · بيانات تجريبية · لا يُرسل شيء للموظفين', status: { SENT: 'تم الإرسال', AWAITING_CONFIRMATION: 'بانتظار التأكيد', IN_PROGRESS: 'قيد التنفيذ', COMPLETED: 'مكتمل', CANCELLED: 'ملغى' }
+      payTitle: 'كيف تود الدفع؟', payChoose: 'يرجى اختيار طريقة الدفع.',
+      payONLINE: 'ادفع الآن', payONLINES: 'Apple Pay · مدى · فيزا · ماستركارد — صفحة دفع آمنة من لايت',
+      payON_DELIVERY: 'الدفع عند الاستلام', payON_DELIVERYS: 'نقداً أو بالبطاقة عند توصيل طلبك',
+      payROOM: 'أضفه على فاتورة غرفتي', payROOMS: 'يُضاف المبلغ إلى فاتورة غرفتك',
+      noteONLINE: 'تدفع عبر صفحة الدفع الآمنة من لايت. يصل طلبك إلى المقهى فور استلام الدفعة.',
+      noteON_DELIVERY: 'سيتصل فريق المقهى بغرفتك للتأكيد ثم يوصل طلبك. يرجى الدفع عند الاستلام (نقداً أو بالبطاقة).',
+      noteROOM: 'سيتصل فريقنا بغرفتك للتأكيد. يُضاف المبلغ إلى فاتورة غرفتك.',
+      orderPay: 'أرسل الطلب وادفع', confirmPay: 'إرسال الطلب والدفع الآن؟', confirmCfPay: 'إرسال هذا الطلب؟', payment: 'الدفع',
+      awaitPay: 'بانتظار الدفع', awaitPayD: 'أكمل الدفع ليصل طلبك إلى المقهى.', payNow: 'ادفع الآن',
+      paidOnline: 'تم الدفع إلكترونياً', paidOnlineD: 'شكراً لك — تم استلام دفعتك.', payExpired: 'لم تكتمل عملية الدفع، لذلك أُلغي هذا الطلب. يمكنك الطلب مرة أخرى في أي وقت.',
+      payLeaving: 'جارٍ فتح صفحة الدفع الآمنة…', payWhen: 'ادفع {t} ريال عند الاستلام', payRoomLbl: 'أضيف على الغرفة {r}',
+      paySt: { AWAITING_PAYMENT: 'بانتظار الدفع', PAID: 'مدفوع إلكترونياً', EXPIRED: 'لم يُدفع', FAILED: 'لم يُدفع', COLLECT: 'الدفع عند الاستلام', PAID_CASH: 'دُفع عند الاستلام', PAID_CARD: 'دُفع عند الاستلام', TO_POST: 'على فاتورة الغرفة', POSTED: 'أضيف على الغرفة' },
+      demo: 'نسخة تجريبية · بيانات تجريبية · لا يُرسل شيء للموظفين', status: { SENT: 'تم الإرسال', AWAITING_CONFIRMATION: 'بانتظار التأكيد', AWAITING_PAYMENT: 'بانتظار الدفع', IN_PROGRESS: 'قيد التنفيذ', COMPLETED: 'مكتمل', CANCELLED: 'ملغى' }
     }
   };
 
   const token = (location.pathname.match(/\/g\/([A-Za-z0-9_-]{16,64})/) || [])[1] || new URLSearchParams(location.search).get('t') || (window.GUEST_DEMO_TOKEN || '');
-  const S = { lang: 'en', view: 'welcome', session: null, dept: null, pick: null, note: '', cfNote: '', time: '07:00', photo: null, cart: {}, cfCat: 'all', shop: 'coffee', catSel: { coffee: 'all', laundry: 'all' }, shopNote: { coffee: '', laundry: '' }, busy: false, error: null, dup: null, current: null, mine: [], sheet: null, rate: {} };
+  const S = { lang: 'en', view: 'welcome', session: null, dept: null, pick: null, note: '', cfNote: '', time: '07:00', photo: null, cart: {}, cfCat: 'all', shop: 'coffee', catSel: { coffee: 'all', laundry: 'all' }, shopNote: { coffee: '', laundry: '' }, payMethod: null, busy: false, error: null, dup: null, current: null, mine: [], sheet: null, rate: {} };
   const store = {
     key: 'nasgqr:' + token,
     get(){ try{ return JSON.parse(localStorage.getItem(this.key) || '{}'); }catch(e){ return {}; } },
@@ -207,7 +233,7 @@
      photo shows a branded category placeholder; a photo that fails to load
      swaps to the same placeholder (no broken-image icons). Prices are
      VAT-inclusive; the server recomputes every total. */
-  const CAT_ICON = { coffee: 'cup', tea: 'tea', drinks: 'glass', juice: 'juice', bakery: 'bread', sandwiches: 'sandwich', snacks: 'snack', wash_iron: 'shirt', iron: 'iron', dry_clean: 'drop' };
+  const CAT_ICON = { hot: 'cup', cold: 'glass', breakfast: 'bread', coffee: 'cup', tea: 'tea', drinks: 'glass', juice: 'juice', bakery: 'bread', sandwiches: 'sandwich', snacks: 'snack', wash_iron: 'shirt', iron: 'iron', dry_clean: 'drop' };
   // Two price lists share one model: the Coffee Shop menu and the Laundry price list.
   const SHOP = {
     coffee: { dept: 'Coffee Shop', icon: 'cup', title: 'cfTitle', sub: 'cfSub', note: 'cfNote', notePh: 'cfNotePh', noteLbl: 'orderNote', demo: 'demoMenu', kind: 'coffee_order', confirm: 'confirmCf', info: () => S.session.menu },
@@ -233,6 +259,9 @@
     const r = menu(shop).vatRate, vat = Math.round(total * r / (1 + r) * 100) / 100;
     return { lines, total, vat, subtotal: Math.round((total - vat) * 100) / 100, count: lines.reduce((s, l) => s + l.qty, 0) };
   }
+  // Payment choice (Coffee Shop, once the real menu is published): the server lists what is on offer.
+  const payMethods = (shop = S.shop) => shop === 'coffee' ? ((menu(shop).payMethods) || []) : [];
+  const PAY_ICON = { ONLINE: 'card', ON_DELIVERY: 'cash', ROOM: 'bed' };
   function saveCart(){ const st = store.get(); st.cart = S.cart; store.set(st); }
   const stepper = (i, q) => `<span class="step"><button data-qty="-1" data-key="${esc(i.key)}" aria-label="${esc(t('less'))} ${esc(nm(i))}" id="minus-${esc(i.key)}">−</button><span id="qty-${esc(i.key)}" aria-live="polite">${q}</span><button data-qty="1" data-key="${esc(i.key)}" aria-label="${esc(t('more'))} ${esc(nm(i))}" id="plus-${esc(i.key)}"${q >= 10 ? ' disabled' : ''}>+</button></span>`;
   function productCard(i){
@@ -298,18 +327,26 @@
     h += `<div class="field"><label for="cfNoteIn">${esc(t(cfg.noteLbl))}</label><textarea id="cfNoteIn" maxlength="500" placeholder="${esc(t(cfg.notePh))}">${esc(S.shopNote[shop])}</textarea></div>
       <div class="sum" id="cartSum"><span>${esc(t('subtotal'))}</span><b id="subOut">${money(c.subtotal)} ${esc(t('sar'))}</b>
       <span>${esc(t('vat', { p: pct() }))}</span><b id="vatOut">${money(c.vat)} ${esc(t('sar'))}</b>
-      <span class="tot">${esc(t('total'))}</span><b class="tot" id="totOut">${money(c.total)} ${esc(t('sar'))}</b></div>
-      <div class="warn">${esc(t(cfg.note))}</div>`;
+      <span class="tot">${esc(t('total'))}</span><b class="tot" id="totOut">${money(c.total)} ${esc(t('sar'))}</b></div>`;
+    const pm = payMethods(shop);
+    if(pm.length){
+      if(S.payMethod && !pm.includes(S.payMethod)) S.payMethod = null;
+      h += `<div class="field"><label>${esc(t('payTitle'))}</label><div class="opts" id="payOpts" role="radiogroup">` + pm.map(m =>
+        `<button class="opt ${S.payMethod === m ? 'on' : ''}" data-pay="${m}" id="pay-${m}" role="radio" aria-checked="${S.payMethod === m}"><span class="pk">${svg(PAY_ICON[m])}</span><span><b>${esc(t('pay' + m))}</b><small>${esc(t('pay' + m + 'S'))}</small></span><span class="radio"></span></button>`).join('') + `</div></div>`;
+      if(S.payMethod) h += `<div class="warn" id="payNote">${esc(t('note' + S.payMethod))}</div>`;
+    } else h += `<div class="warn">${esc(t(cfg.note))}</div>`;
     if(menu(shop).demo) h += `<div class="demo-tag">${svg('info')}<span>${esc(t(cfg.demo))}</span></div>`;
     if(S.error) h += `<div class="err" id="err">${esc(S.error)}</div>`;
-    h += `<button class="cta" id="orderBtn" ${c.count && !S.busy ? '' : 'disabled'}>${esc(S.busy ? t('sending') : t('order'))}</button></main>`;
+    const ready = c.count && !S.busy && (!pm.length || S.payMethod);
+    h += `<button class="cta" id="orderBtn" ${ready ? '' : 'disabled'}>${esc(S.busy ? (S.leaving ? t('payLeaving') : t('sending')) : (S.payMethod === 'ONLINE' && pm.length ? t('orderPay') : t('order')))}</button></main>`;
     return h;
   }
 
   /* ---------------- tracking + rating */
   function timeline(r){
-    const s = r.status, st = [], cf = r.kind === 'coffee_order';
-    if(r.needsConfirm) st.push(['sWait', 'sWaitD', s === 'AWAITING_CONFIRMATION' ? 'now' : 'done', r.createdAt]);
+    const s = r.status, st = [], cf = r.kind === 'coffee_order', online = r.pay && r.pay.method === 'ONLINE';
+    if(online) st.push(s === 'AWAITING_PAYMENT' ? ['awaitPay', 'awaitPayD', 'now', r.createdAt] : r.pay.status === 'PAID' ? ['paidOnline', 'paidOnlineD', 'done', r.pay.paidAt] : ['awaitPay', 'payExpired', '', r.createdAt]);
+    else if(r.needsConfirm) st.push(['sWait', 'sWaitD', s === 'AWAITING_CONFIRMATION' ? 'now' : 'done', r.createdAt]);
     else st.push(['sSent', 'sSentD', 'done', r.createdAt]);
     const accepted = s === 'IN_PROGRESS' || s === 'COMPLETED';
     st.push([cf ? 'cAcc' : 'sAcc', cf ? 'cAccD' : 'sAccD', accepted ? 'done' : '', r.acceptedAt]);
@@ -339,12 +376,18 @@
     let items = '';
     if(r.items && Array.isArray(r.items)) items = `<div class="kv" style="margin-top:8px" id="orderLines">${r.items.map(l => `<span>${l.qty} ×</span><b>${esc(S.lang === 'ar' ? l.ar : l.en)}${l.cat && r.kind === 'laundry_order' ? ' <small>(' + esc(catName('laundry', l.cat)) + ')</small>' : ''} <small class="lt">${money(l.line != null ? l.line : l.price * l.qty)} ${esc(t('sar'))}</small></b>`).join('')}
       ${r.subtotal != null ? `<span>${esc(t('subtotal'))}</span><b>${money(r.subtotal)} ${esc(t('sar'))}</b><span>${esc(t('vat', { p: pct() }))}</span><b>${money(r.vat)} ${esc(t('sar'))}</b>` : ''}
-      <span>${esc(t('total'))}</span><b id="orderTotal">${money(r.amount)} ${esc(t('sar'))}</b></div>`;
+      <span>${esc(t('total'))}</span><b id="orderTotal">${money(r.amount)} ${esc(t('sar'))}</b>
+      ${r.pay ? `<span>${esc(t('payment'))}</span><b id="payStatus">${esc(T[S.lang].paySt[r.pay.status] || r.pay.status)}</b>` : ''}</div>`;
+    let payBox = '';
+    if(r.pay && r.pay.status === 'AWAITING_PAYMENT') payBox = `<div class="warn" id="payBox"><b>${esc(t('awaitPay'))}</b><br>${esc(t('awaitPayD'))}</div>` + (r.pay.url ? `<a class="cta" id="payNowBtn" href="${esc(r.pay.url)}" rel="noopener noreferrer">${svg('card')}${esc(t('payNow'))} · ${money(r.amount)} ${esc(t('sar'))}</a>` : '');
+    else if(r.pay && (r.pay.status === 'EXPIRED' || r.pay.status === 'FAILED')) payBox = `<div class="warn" id="payBox">${esc(t('payExpired'))}</div>`;
+    else if(r.pay && r.pay.status === 'COLLECT') payBox = `<div class="info-note" id="payBox">${svg('cash')}<span>${esc(t('payWhen', { t: money(r.amount) }))}</span></div>`;
+    else if(r.pay && (r.pay.status === 'TO_POST' || r.pay.status === 'POSTED')) payBox = `<div class="info-note" id="payBox">${svg('bed')}<span>${esc(t('payRoomLbl', { r: r.room }))}</span></div>`;
     return header() + backBtn() + `<main class="page"><div class="card">
       <div class="head"><div class="badge">${svg(icon)}</div><div><h2>${esc(deptName)}</h2><p style="font-size:17px;color:var(--navy)">${esc(title)}</p></div></div>
       <div class="kv" style="margin-top:12px"><span>${esc(t('reqId'))}</span><b id="refOut">${esc(r.ref)}</b><span>${esc(t('roomN'))}</span><b>${esc(t('room', { r: r.room }))}</b><span>${esc(t('requested'))}</span><b>${esc(fmtTime(r.createdAt))}</b></div>
-      ${items}${timeline(r)}
-      ${r.status === 'COMPLETED' ? '' : `<div class="ok">${svg('check')}<span><b>${esc(t('okBox'))}</b><br>${esc(r.needsConfirm && r.status === 'AWAITING_CONFIRMATION' ? t(r.kind === 'laundry_order' ? 'ldNote' : 'cfNote') : t('okBoxS'))}</span></div>`}</div>
+      ${items}${payBox}${timeline(r)}
+      ${r.status === 'COMPLETED' || r.status === 'AWAITING_PAYMENT' || r.status === 'CANCELLED' ? '' : `<div class="ok">${svg('check')}<span><b>${esc(t('okBox'))}</b><br>${esc(r.needsConfirm && r.status === 'AWAITING_CONFIRMATION' ? (r.pay ? t('note' + r.pay.method) : t(r.kind === 'laundry_order' ? 'ldNote' : 'cfNote')) : t('okBoxS'))}</span></div>`}</div>
       ${rateCard(r)}
       <button class="cta" data-go="dash" id="newReqBtn">${svg('plus')}${esc(t('newReq'))}</button>
       <button class="cta ghost" data-go="dash">${svg('back')}${esc(t('back'))}</button></main>`;
@@ -371,7 +414,8 @@
   }
   function vSheet(){
     if(!S.sheet) return '';
-    return `<div class="sheet-bg" data-sheet="no"></div><div class="sheet" role="dialog" aria-modal="true"><h3>${esc(S.sheet.coffee ? t(SHOP[S.sheet.shop || 'coffee'].confirm) : t('confirmT'))}</h3>
+    const title = S.sheet.pay ? t(S.sheet.pay === 'ONLINE' ? 'confirmPay' : 'confirmCfPay') : S.sheet.coffee ? t(SHOP[S.sheet.shop || 'coffee'].confirm) : t('confirmT');
+    return `<div class="sheet-bg" data-sheet="no"></div><div class="sheet" role="dialog" aria-modal="true"><h3>${esc(title)}</h3>
       <p style="margin:0;color:var(--muted)">${esc(S.sheet.summary)}</p>
       <button class="cta" id="yesBtn">${esc(t('yes'))}</button><button class="cta ghost" data-sheet="no">${esc(t('cancel'))}</button></div>`;
   }
@@ -420,9 +464,18 @@
     try{
       const r = await API.create(token, body);
       if(r.trackKey) remember(r.request.ref, r.trackKey);
+      if(r.payUrl && /^https?:\/\//.test(r.payUrl)){
+        // Online payment: keep the order for tracking, then go to Lite's secure page; Lite sends the guest back here.
+        const st = store.get(); st.payRef = r.request.ref; store.set(st);
+        for(const i of shopItems('coffee')) delete S.cart[i.key]; S.shopNote.coffee = ''; S.payMethod = null; saveCart();
+        if(!S.mine.some(x => x.ref === r.request.ref)) S.mine.push(r.request);
+        S.pendingKey = null; S.leaving = true; render();
+        window.location.assign(r.payUrl);
+        return;
+      }
       S.pendingKey = null; S.note = ''; S.photo = null; S.pick = null;
       const doneShop = body.kind === 'coffee_order' ? 'coffee' : body.kind === 'laundry_order' ? 'laundry' : null;
-      if(doneShop){ for(const i of shopItems(doneShop)) delete S.cart[i.key]; S.shopNote[doneShop] = ''; saveCart(); }
+      if(doneShop){ for(const i of shopItems(doneShop)) delete S.cart[i.key]; S.shopNote[doneShop] = ''; if(doneShop === 'coffee') S.payMethod = null; saveCart(); }
       if(body.kind === 'hk_laundry') S.shopNote.laundry = '';
       if(!S.mine.some(x => x.ref === r.request.ref)) S.mine.push(r.request);
       S.busy = false; go('track', { current: r.request.ref });
@@ -463,6 +516,7 @@
       return go('svc', { dept: d, pick: null, note: '', photo: null });
     }
     if(b.dataset.pick){ S.pick = b.dataset.pick; S.error = null; S.dup = null; return render(); }
+    if(b.dataset.pay){ S.payMethod = b.dataset.pay; S.error = null; return render(); }
     if(b.dataset.cat){ S.catSel[S.shop] = b.dataset.cat; S.cfCat = S.catSel.coffee; render(); const c = $('#cat-' + S.cfCat); if(c && c.scrollIntoView) c.scrollIntoView({ block: 'nearest', inline: 'center' }); return; }
     if(b.dataset.add){ S.cart[b.dataset.add] = 1; saveCart(); return S.view === 'coffee' || S.view === 'laundry' ? updCoffee(b.dataset.add) : render(); }
     if(b.dataset.remove){ delete S.cart[b.dataset.remove]; saveCart(); return render(); }
@@ -478,9 +532,10 @@
       return render();
     }
     if(b.id === 'orderBtn'){
-      const shop = S.shop, c = cartTotals(shop);
-      S.sheet = { coffee: true, shop, summary: c.lines.map(l => l.qty + ' × ' + nm(l.c) + (shop === 'laundry' && l.c.cat ? ' (' + catName('laundry', l.c.cat) + ')' : '')).join(', ') + ' · ' + t('total') + ' ' + money(c.total) + ' ' + t('sar'),
-        body: { kind: SHOP[shop].kind, items: c.lines.map(l => ({ key: l.c.key, qty: l.qty })), note: S.shopNote[shop] } };
+      const shop = S.shop, c = cartTotals(shop), pm = payMethods(shop);
+      if(pm.length && !pm.includes(S.payMethod)){ S.error = t('payChoose'); return render(); }
+      S.sheet = { coffee: true, shop, pay: pm.length ? S.payMethod : null, summary: c.lines.map(l => l.qty + ' × ' + nm(l.c) + (shop === 'laundry' && l.c.cat ? ' (' + catName('laundry', l.c.cat) + ')' : '')).join(', ') + ' · ' + t('total') + ' ' + money(c.total) + ' ' + t('sar') + (pm.length ? ' · ' + t('pay' + S.payMethod) : ''),
+        body: Object.assign({ kind: SHOP[shop].kind, items: c.lines.map(l => ({ key: l.c.key, qty: l.qty })), note: S.shopNote[shop] }, pm.length ? { payMethod: S.payMethod } : {}) };
       return render();
     }
     if(b.dataset.pickup){ const p = pickupItem(); if(p){ S.sheet = { summary: nm(p), body: { kind: p.key, note: '' } }; return render(); } }
@@ -516,6 +571,8 @@
       const st = store.get();
       if(st.lang){ setLang(st.lang); S.view = 'dash'; } else setLang('en');
       if(st.cart && typeof st.cart === 'object') for(const [k, q] of Object.entries(st.cart)){ const c = S.session.catalog.find(x => x.key === k && shopOfItem(x) && x.available !== false); if(c && Number.isInteger(q) && q > 0 && q <= 10) S.cart[k] = q; }
+      // Back from Lite's payment page: show that order (its status updates as soon as Lite confirms).
+      if(st.payRef && (st.reqs || []).some(x => x.ref === st.payRef)){ S.view = 'track'; S.current = st.payRef; delete st.payRef; store.set(st); }
       render(); refresh();
       setInterval(() => { if(document.visibilityState === 'visible' && !S.busy) refresh(); }, 10000);
     }catch(e){ S.view = 'error'; S.fatal = e.data && e.data.error; render(); }
