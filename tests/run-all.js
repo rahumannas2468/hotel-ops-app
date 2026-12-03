@@ -64,7 +64,7 @@ async function runSpec(specName, index) {
   const logFd = fs.openSync(logPath, 'a');
   const server = spawn(process.execPath, ['server.js'], {
     cwd: REPO_ROOT,
-    env: { ...process.env, HOTEL_DB_PATH: dbPath, PORT: String(PORT), ADMIN_DESKTOP: '0', ...(SPEC_ENV[specName] || {}) },
+    env: { ...process.env, HOTEL_DB_PATH: dbPath, PORT: String(PORT), ...(SPEC_ENV[specName] || {}) },
     stdio: ['ignore', logFd, logFd],
     detached: true,
   });
@@ -145,9 +145,6 @@ SPEC_ENV['payments.spec.js'] = { LITE_API_KEY: 'sk_sandbox_ci_dummy', LITE_API_B
 // Coffee Shop menu + payment at checkout (2026-11): fake Lite on 127.0.0.1:18762, dummy key / secret (test only).
 SPECS.push('guestpay.spec.js');
 SPEC_ENV['guestpay.spec.js'] = { GUEST_QR_ENABLED: '1', GUEST_QR_BASE_URL: 'https://guest.test.local', LITE_API_KEY: 'sk_sandbox_ci_dummy', LITE_API_BASE: 'http://127.0.0.1:18762', LITE_ALLOW_LOCAL_TEST: '1', LITE_WEBHOOK_SECRET: 'ci-webhook-secret', PAY_POLL_MS: '2000' };
-// Owner / Admin desktop layout (2026-11): own line.
-SPECS.push('admin-desktop.spec.js');
-SPEC_ENV['admin-desktop.spec.js'] = { ADMIN_DESKTOP: '1' };
 
 (async () => {
   let allPassed = true;

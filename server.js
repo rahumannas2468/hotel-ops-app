@@ -167,10 +167,6 @@ function meObj(r){
     // Permission keys this user's role has (permissions.js) — the client
     // mirrors the server's can() checks with these to show / hide things.
     permissions: PERMS.permissionsFor(r),
-    // Owner / Admin desktop layout (2026-11, display only): on by default;
-    // ADMIN_DESKTOP=0 turns it off (the test runner does this for the older
-    // specs, which drive the phone layout in a desktop-sized browser).
-    desktopLayout: r.role === 'Owner / Admin' && process.env.ADMIN_DESKTOP !== '0',
   };
 }
 function taskObj(r){
