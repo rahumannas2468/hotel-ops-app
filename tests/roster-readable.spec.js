@@ -84,7 +84,12 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
     const legendAboveGrid = await p.evaluate(() => document.getElementById('rsLegend').getBoundingClientRect().top < document.querySelector('table.rs-month').getBoundingClientRect().top);
     log('Legend: sits above the grid', legendAboveGrid);
     const colours = await p.$$eval('#rsLegend .rs-lg[style]', els => els.map(e => getComputedStyle(e).backgroundColor));
-    log('Legend: one distinct colour per shift type', colours.length >= 4 && new Set(colours).size === colours.length, JSON.stringify(colours));
+    // 2026-12 (Owner): one colour for every Morning shift, one colour for every Evening shift.
+    const grpCol = await p.$$eval('#rsLegend .rs-lgrp[data-group]', els => els.map(e => ({ g: e.dataset.group, c: [...e.querySelectorAll('.rs-lg[style]')].map(x => getComputedStyle(x).backgroundColor) })));
+    const colOf = (g) => (grpCol.find(x => x.g === g) || { c: [] }).c;
+    log('Legend: every Morning shift has the same colour (the first Morning shade)', colOf('Morning').length >= 2 && new Set(colOf('Morning')).size === 1 && colOf('Morning')[0] === 'rgb(255, 241, 184)', JSON.stringify(colOf('Morning')));
+    log('Legend: every Evening shift has the same colour (the second Evening shade)', colOf('Evening').length >= 1 && new Set(colOf('Evening')).size === 1 && colOf('Evening')[0] === 'rgb(255, 207, 170)', JSON.stringify(colOf('Evening')));
+    log('Legend: Morning, Evening and Night colours differ', colours.length >= 4 && colOf('Morning')[0] !== colOf('Evening')[0] && !colOf('Night').includes(colOf('Morning')[0]) && !colOf('Night').includes(colOf('Evening')[0]), JSON.stringify(grpCol));
     const nightBg = await p.$eval('#rsLegend .rs-lg[data-shift="Night"]', e => getComputedStyle(e).backgroundColor);
     const dark = (rgb) => { const m = rgb.match(/\d+/g).map(Number); return (m[0] * 299 + m[1] * 587 + m[2] * 114) / 1000 < 90; };
     log('Legend: Night is dark', dark(nightBg), nightBg);
@@ -102,6 +107,8 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
     log('Cells: a custom-time shift is coloured too and shows its own times', cells.some(c => !c.cust && c.parts.join('|') === '8:30AM|12:30PM' && c.bg !== 'rgb(255, 255, 255)'));
     const plain = cells.filter(c => !['OFF', 'LEAVE', 'none'].includes(c.code) && (c.cust || c.bg === 'rgb(255, 255, 255)' || c.bg === 'rgba(0, 0, 0, 0)'));
     log('Cells: every shift box has a colour (no plain white boxes)', plain.length === 0, JSON.stringify(plain.slice(0, 3)));
+    const bgOf = (codes) => [...new Set(shifts.filter(c => codes.includes(c.code)).map(c => c.bg))];
+    log('Cells: every Morning box has the same colour, every Evening box has the same colour', bgOf(['M', 'D']).length === 1 && bgOf(['E']).length === 1 && bgOf(['M', 'D'])[0] !== bgOf(['E'])[0], JSON.stringify({ M: bgOf(['M', 'D']), E: bgOf(['E']) }));
 
     // 3. Today's column highlighted
     const today = await p.evaluate(() => {
