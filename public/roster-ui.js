@@ -149,6 +149,10 @@ const R_SHADES = {
   E: [['#FFDDC2', '#7F3410'], ['#FFCFAA', '#73300A'], ['#FDE3D2', '#8F2D12'], ['#FFC79E', '#6E2A04'], ['#FBD6BE', '#7E3F06'], ['#FFE8D6', '#8C3A14'], ['#F8C9AE', '#702810'], ['#FFD9B5', '#7F3B00'], ['#FCD0B8', '#7A2C0C'], ['#FFE1C9', '#84400E']],
   N: [['#26304D', '#E6EBFA'], ['#1E2A44', '#DCE4F7'], ['#2E2A55', '#E8E4FF'], ['#1E3A4C', '#DDEFF7'], ['#352A4A', '#EFE6FF'], ['#22323D', '#E3EEF5'], ['#2B2F3F', '#E9ECF5'], ['#18304A', '#D9E8F8']],
 };
+// 2026-12 (Owner): every Morning shift uses ONE colour (the first Morning shade) and every
+// Evening shift uses ONE colour (the second Evening shade), so a group reads as one colour.
+// Night keeps its navy shades.
+const R_ONE = { M: R_SHADES.M[0], E: R_SHADES.E[1] };
 function rMins(t){ return Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)); }
 function r12(t){ let h = Number(t.slice(0, 2)); const m = t.slice(3, 5); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12; return h + (m !== '00' ? ':' + m : '') + ap; }
 function rOrder(start){ return (rMins(start) - 240 + 1440) % 1440; } // the hotel day runs 04:00 → 03:59
@@ -178,7 +182,7 @@ function rDefs(){
   const dur = (x) => (rMins(x.end) - rMins(x.start) + 1440) % 1440;
   const list = Object.values(map).sort((a, b) => rOrder(a.start) - rOrder(b.start) || dur(a) - dur(b));
   const used = { M: 0, E: 0, N: 0 };
-  list.forEach(x => { const c = R_SHADES[x.fam][used[x.fam]++ % R_SHADES[x.fam].length]; x.bg = c[0]; x.fg = c[1]; });
+  list.forEach(x => { const c = R_ONE[x.fam] || R_SHADES[x.fam][used[x.fam]++ % R_SHADES[x.fam].length]; x.bg = c[0]; x.fg = c[1]; });
   RosterState._defs = { map, list }; RosterState._defsSrc = src; RosterState._defsData = data;
   return RosterState._defs;
 }
@@ -277,7 +281,7 @@ function rDayPanelHtml(){
   // How many people per group that day.
   const cnt = { M: 0, E: 0, N: 0, OFF: 0 };
   list.forEach(g => { if(g.df) cnt[g.df.fam] += g.names.length; else if(g.cls === 'rs-OFF') cnt.OFF += g.names.length; });
-  if(list.length) h += '<div class="rs-daysum" id="rsDaySum">' + R_GROUPS.map(([f, name, icon]) => '<span data-group="' + name + '" style="background:' + R_SHADES[f][0][0] + ';color:' + R_SHADES[f][0][1] + '">' + icon + ' ' + name + ' ' + cnt[f] + '</span>').join('') + '<span class="rs-OFF" data-group="OFF">OFF ' + cnt.OFF + '</span></div>';
+  if(list.length) h += '<div class="rs-daysum" id="rsDaySum">' + R_GROUPS.map(([f, name, icon]) => '<span data-group="' + name + '" style="background:' + (R_ONE[f] || R_SHADES[f][0])[0] + ';color:' + (R_ONE[f] || R_SHADES[f][0])[1] + '">' + icon + ' ' + name + ' ' + cnt[f] + '</span>').join('') + '<span class="rs-OFF" data-group="OFF">OFF ' + cnt.OFF + '</span></div>';
   list.forEach(g => {
     const chip = g.df ? rLegendChip(g.df) : '<span class="rs-lg ' + (g.cls || '') + '" data-shift="' + escapeHtml(g.label) + '"' + (g.style ? ' style="' + g.style + '"' : '') + '>' + escapeHtml(g.label) + '</span>';
     h += '<div class="rs-grp" data-group="' + escapeHtml(g.df ? g.df.name : g.label) + '">' + chip + '<span class="rs-who">' + g.names.map(escapeHtml).join(', ') + '</span></div>';
