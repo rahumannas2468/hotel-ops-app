@@ -40,7 +40,7 @@ const ALL = BUILTIN_ROLES;
 
 const GROUPS = ['Tasks', 'Staff', 'Room Status', 'Lost & Found', 'Guest Requests / Complaints', 'Guest QR & Menus', 'Transport',
   'Incidents, Emergency & Escalations', 'Announcements', 'Attendance & Handover', 'Documents', 'Reports & Logs', 'Task Types',
-  'WhatsApp Guest Services', 'Leave', 'Checklists', 'Payments'];
+  'WhatsApp Guest Services', 'Leave', 'Checklists', 'Payments', 'Management Dashboard'];
 
 const CATALOG = [
   // ---- Tasks
@@ -108,6 +108,12 @@ const CATALOG = [
   { key: 'payments.refund', group: 'Payments', label: 'Refund payments', description: 'Refund a paid link in full or in part (Owner by default).', defaults: on() },
   { key: 'payments.collect', group: 'Payments', label: 'Coffee orders: mark paid on delivery', description: 'Mark a guest’s Coffee Shop order as paid in cash or by card at the door.', defaults: on('Coffee Shop', 'Reception', 'Accounts', 'Manager') },
   { key: 'payments.room_charge', group: 'Payments', label: 'Coffee orders: post room charges', description: 'See Coffee Shop orders the guest charged to the room and confirm each one is posted in Jaras.', defaults: on('Reception', 'Accounts') },
+  // ---- Management Dashboard (2026-12): a separate page (/management) for management only.
+  { key: 'mgmt.view', group: 'Management Dashboard', label: 'Open the Management Dashboard', description: 'Open the Management Dashboard window: overview, tasks, competitor rates and integrations status.', defaults: on('Manager') },
+  { key: 'mgmt.revenue', group: 'Management Dashboard', label: 'See and enter hotel revenue', description: 'See revenue, occupancy, ADR and RevPAR, and enter the Night Audit figures by hand until Jaras is connected.', defaults: on('Manager') },
+  { key: 'mgmt.competitors', group: 'Management Dashboard', label: 'Manage competitor rates', description: 'Add or remove competitor hotels and enter the rates seen for them and for NAS Hotel.', defaults: on('Manager') },
+  { key: 'payments.reports', group: 'Management Dashboard', label: 'Payment reports', description: 'See daily / monthly online payment collections in the Management Dashboard and download them as CSV.', defaults: on('Manager', 'Accounts') },
+  { key: 'integrations.manage', group: 'Management Dashboard', label: 'Manage integrations', description: 'See integration settings (connection status, last sync, errors). Secret keys are never shown.', defaults: on() },
 ];
 const KEYS = new Set(CATALOG.map(p => p.key));
 const BY_KEY = new Map(CATALOG.map(p => [p.key, p]));

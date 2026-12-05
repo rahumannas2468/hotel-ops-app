@@ -1585,6 +1585,7 @@ function renderAdminScreen(){
 
   let html = '<div class="section-title" style="margin-top:4px;">Admin</div>';
   html += '<div class="admin-hub-list">';
+  if(can('mgmt.view')) html += adminHubCardHtml('📈','Management Dashboard','Revenue, payments, competitor rates · opens in a new window','App.openMgmt()');
   html += adminHubCardHtml('👤','User Management','Add, disable, reset password, change role','App.adminGoSection(\'users\')');
   html += adminHubCardHtml('🔑','Password Reset Requests','Review pending staff reset requests','App.adminGoSection(\'resets\')', resetCount||null);
   html += adminHubCardHtml('📊','Reports','Daily / Weekly / Monthly / Yearly / Custom','App.switchTab(\'reports\')');
@@ -2416,6 +2417,8 @@ const App = {
     App.switchTab('tasks');
   },
   closeModal(){ hideModal(); },
+  // Management Dashboard (2026-12): a separate page; a new window/tab so OPS stays open behind it.
+  openMgmt(){ const w = window.open('/management', '_blank'); if(!w) location.href = '/management'; },
 
   // ---- REPORTS (Owner/Admin only) ----
   async loadReport(){
@@ -3858,6 +3861,8 @@ function renderOpsScreen(){
 function renderOpsHub(){
   let html = '<div class="section-title" style="margin-top:4px;">Ops</div>';
   html += '<div class="admin-hub-list">';
+  // Management Dashboard (2026-12): opens in its own window; phone or desktop layout by screen size.
+  if(can('mgmt.view')) html += adminHubCardHtml('📈','Management Dashboard','Revenue, payments, competitor rates · opens in a new window','App.openMgmt()');
   html += adminHubCardHtml('🕒','Attendance','Check in / check out','App.opsOpenAttendance()');
   html += adminHubCardHtml('📣','Announcements','Notice board for the whole property','App.opsOpenAnnouncements()', OpsState.announcements.unread||null);
   html += adminHubCardHtml('🔄','Shift Handover','Notes for the next shift in your department','App.opsOpenHandover()', OpsState.handover.unacknowledgedCount||null);
