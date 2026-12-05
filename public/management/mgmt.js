@@ -91,10 +91,11 @@ function vOverview(){
   // Revenue
   if(r){
     const cur = r.current;
-    h += '<div class="k" id="kRevenue" onclick="go(\'revenue\')">' + badge(cur ? 'man' : '', cur ? 'MANUAL' : 'NOT CONNECTED') + '<div class="l">Revenue</div>'
+    const srcLbl = r.source === 'upload' ? 'UPLOADED' : 'MANUAL';
+    h += '<div class="k" id="kRevenue" onclick="go(\'revenue\')">' + badge(cur ? 'man' : '', cur ? srcLbl : 'NOT CONNECTED') + '<div class="l">Revenue</div>'
       + (cur ? '<div class="v">' + sarW(cur.totalRevenueText) + ' <small>SAR</small></div><div class="d">' + (r.previous ? cmp(cur.totalRevenue, r.previous.totalRevenue, w) : 'Room ' + sarW(cur.roomRevenueText) + ' SAR') + '</div>'
         : '<div class="v">—</div><div class="d">Jaras not connected · enter Night Audit figures</div>') + '</div>';
-    h += '<div class="k" id="kOcc" onclick="go(\'revenue\')">' + badge(cur ? 'man' : '', cur ? 'MANUAL' : 'NOT CONNECTED') + '<div class="l">Occupancy</div>'
+    h += '<div class="k" id="kOcc" onclick="go(\'revenue\')">' + badge(cur ? 'man' : '', cur ? srcLbl : 'NOT CONNECTED') + '<div class="l">Occupancy</div>'
       + (cur && cur.occupancy != null ? '<div class="v">' + cur.occupancy + '<small>%</small></div><div class="d">ADR ' + sarW(cur.adrText) + ' · RevPAR ' + sarW(cur.revparText) + ' SAR</div>'
         : '<div class="v">—</div><div class="d">ADR · RevPAR after Night Audit</div>') + '</div>';
   }
@@ -136,6 +137,12 @@ function vRevenue(){
     + '<div class="k"><div class="l">Occupancy</div><div class="v">' + (cur && cur.occupancy != null ? cur.occupancy + '<small>%</small>' : '—') + '</div><div class="d">' + (cur ? cur.occupied + ' room-nights of ' + cur.available : '') + '</div></div>'
     + '<div class="k"><div class="l">ADR</div><div class="v">' + (cur && cur.adrText ? sarW(cur.adrText) + ' <small>SAR</small>' : '—') + '</div><div class="d">room revenue ÷ occupied rooms</div></div>'
     + '<div class="k"><div class="l">RevPAR</div><div class="v">' + (cur && cur.revparText ? sarW(cur.revparText) + ' <small>SAR</small>' : '—') + '</div><div class="d">room revenue ÷ available rooms</div></div></div>';
+  const yday = new Date(Date.now() + 3 * 3600000 - 86400000).toISOString().slice(0, 10);
+  h += '<div class="cd" id="upCard"><div class="ch">Upload the Night Audit report<span class="r"><a href="#" onclick="downloadTemplate();return false">CSV template</a></span></div><div class="form">'
+    + '<label class="full">Night Audit file from Jaras (.csv or .xlsx)<input type="file" id="fFile" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>'
+    + '<label>Business date (if the file has none)<input type="date" id="fFileDate" value="' + yday + '" max="' + todayYmd() + '"></label>'
+    + '<div style="display:flex;align-items:flex-end"><button class="btn" id="fRead" onclick="readNightAudit()">Read file</button></div></div>'
+    + '<div id="upPreview"></div><div class="note">Nothing is saved until you check the figures and press Save. A day that is already entered is replaced.</div></div>';
   h += '<div class="cd" id="revForm"><div class="ch">Enter Night Audit figures<span class="r">Saving the same date again replaces it</span></div><div class="form">'
     + '<label>Business date<input type="date" id="fDate" value="' + todayYmd() + '" max="' + todayYmd() + '"></label>'
     + '<label>Total rooms<input type="number" id="fRt" min="1" inputmode="numeric"></label>'
@@ -151,6 +158,31 @@ function vRevenue(){
     + '</table></div>' : '<div class="empty">No days entered for this period.</div>') + '</div>';
   return h;
 }
+S.up = null;
+const fileB64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(new Error('Could not read the file.')); r.readAsDataURL(f); });
+window.readNightAudit = async () => {
+  const f = $('fFile').files[0]; if(!f) return toast('Choose the Night Audit file first.');
+  if(f.size > 5 * 1024 * 1024) return toast('The file is larger than 5 MB.');
+  try{
+    S.up = { filename: f.name, data: await fileB64(f), date: $('fFileDate').value };
+    const r = await api('POST', '/api/mgmt/revenue/import', S.up);
+    const good = r.rows.filter(x => x.ok).length;
+    $('upPreview').innerHTML = '<div class="tblwrap"><table class="tbl" id="upTable"><tr><th>Date</th><th>Rooms</th><th>Occupied</th><th>OOO</th><th>Room revenue</th><th>Total revenue</th><th>Arr / Dep</th><th>Check</th></tr>'
+      + r.rows.map(x => '<tr><td>' + esc(x.date || '—') + '</td><td>' + (x.roomsTotal ?? '—') + '</td><td>' + (x.roomsOccupied ?? '—') + '</td><td>' + x.roomsOoo + '</td><td>' + sar2(x.roomRevenue) + '</td><td>' + sar2(x.totalRevenue) + (x.totalFromFile ? '' : ' <small style="color:var(--dim)">(= room)</small>') + '</td><td>' + x.arrivals + ' / ' + x.departures + '</td><td>'
+        + (x.ok ? '<span class="pill ok">' + (x.exists ? 'OK · replaces' : 'OK') + '</span>' : '<span class="pill warn">' + esc(x.errors.join(' ')) + '</span>') + '</td></tr>').join('')
+      + '</table></div><div class="form"><div class="full"><button class="btn" id="fCommit" ' + (good ? '' : 'disabled') + ' onclick="saveNightAudit()">Save ' + good + ' day' + (good === 1 ? '' : 's') + '</button></div></div>';
+  }catch(e){ $('upPreview').innerHTML = '<div class="empty" id="upError">' + esc(e.message) + '</div>'; }
+};
+window.saveNightAudit = async () => {
+  if(!S.up || S.busy) return; S.busy = true;
+  try{ const r = await api('POST', '/api/mgmt/revenue/import', Object.assign({ commit: true }, S.up)); toast(r.saved + ' day' + (r.saved === 1 ? '' : 's') + ' saved from the Night Audit file'); S.up = null; S.ov = null; await load(); }
+  catch(e){ toast(e.message); }
+  S.busy = false;
+};
+window.downloadTemplate = () => {
+  const csv = '\ufeffBusiness Date,Total Rooms,Occupied Rooms,Out of Order,Room Revenue,Total Revenue,Arrivals,Departures\r\n' + new Date(Date.now() + 3 * 3600000 - 86400000).toISOString().slice(0, 10) + ',60,45,0,13500.00,15000.00,12,9\r\n';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'night-audit-template.csv'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+};
 window.saveRevenue = async () => {
   if(S.busy) return; S.busy = true;
   const v = id => $(id).value;
