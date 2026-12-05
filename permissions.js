@@ -112,6 +112,7 @@ const CATALOG = [
   { key: 'mgmt.view', group: 'Management Dashboard', label: 'Open the Management Dashboard', description: 'Open the Management Dashboard window: overview, tasks, competitor rates and integrations status.', defaults: on('Manager') },
   { key: 'mgmt.revenue', group: 'Management Dashboard', label: 'See and enter hotel revenue', description: 'See revenue, occupancy, ADR and RevPAR, and enter the Night Audit figures by hand until Jaras is connected.', defaults: on('Manager') },
   { key: 'mgmt.competitors', group: 'Management Dashboard', label: 'Manage competitor rates', description: 'Add or remove competitor hotels and enter the rates seen for them and for NAS Hotel.', defaults: on('Manager') },
+  { key: 'mgmt.reviews', group: 'Management Dashboard', label: 'Guest reviews: reply, import, create tasks', description: 'Reply to Google / OTA reviews, upload OTA review exports, correct categories and create an OPS task from a review.', defaults: on('Manager') },
   { key: 'payments.reports', group: 'Management Dashboard', label: 'Payment reports', description: 'See daily / monthly online payment collections in the Management Dashboard and download them as CSV.', defaults: on('Manager', 'Accounts') },
   { key: 'integrations.manage', group: 'Management Dashboard', label: 'Manage integrations', description: 'See integration settings (connection status, last sync, errors). Secret keys are never shown.', defaults: on() },
 ];
