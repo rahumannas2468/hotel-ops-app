@@ -137,8 +137,8 @@ const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/logi
     const deptPreview = await pageA.textContent('#mainArea');
     log('Add-employee form previews the auto department before creating', /will be set to.*Maintenance/i.test(deptPreview));
     await pageA.click('button:has-text("CREATE LOGIN")');
-    await pageA.waitForTimeout(500);
-    const newTempVisible = await pageA.locator('.temp-pass-box .v').isVisible().catch(() => false);
+    // Wait for the temp-password box itself (a fixed 0.5 s was too short on a slow CI runner).
+    const newTempVisible = await pageA.locator('.temp-pass-box .v').waitFor({ state: 'visible', timeout: 8000 }).then(() => true).catch(() => false);
     log('New employee login is created with a one-time temp password', newTempVisible);
     await pageA.click('button:has-text("DONE")');
     await pageA.waitForTimeout(400);
