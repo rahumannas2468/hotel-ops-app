@@ -21,6 +21,7 @@ const { db } = require('./db');
 const PERMS = require('./permissions');
 const AUDIT = require('./audit');
 const SHARED = require('./shared-data');
+const REVIEWS = require('./mgmt-reviews'); // Google + OTA guest reviews (2026-12)
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS mgmt_daily_stats (
@@ -157,7 +158,10 @@ function integrationsList(liteConnected){
   return [
     { key: 'lite', name: 'Lite payments', status: liteConnected ? 'connected' : 'not_connected', note: liteConnected ? 'Payment links and webhook' : 'Set LITE_API_KEY in Railway' },
     { key: 'jaras', name: 'Jaras PMS', status: 'not_connected', note: 'Phase 2 · Night Audit figures are entered by hand until then' },
-    { key: 'google', name: 'Google reviews', status: 'not_connected', note: 'Phase 3 · needs Google Business Profile API approval' },
+    (() => { const g = REVIEWS.gstate; const on = REVIEWS.googleConnected();
+      return { key: 'google', name: 'Google reviews', status: on ? (g.lastError ? 'error' : 'connected') : 'not_connected',
+        note: on ? (g.lastError ? 'Last sync failed: ' + g.lastError : g.lastSync ? 'Last sync ' + new Date(g.lastSync + RIYADH).toISOString().slice(0, 16).replace('T', ' ') : 'Connected · first sync pending') : 'Needs Google Business Profile API approval (Railway variables GOOGLE_*)' }; })(),
+    { key: 'ota', name: 'OTA reviews', status: 'not_connected', note: 'Booking.com, Agoda, Expedia, Trip.com: upload each extranet export (CSV / .xlsx)' },
     { key: 'rates', name: 'Competitor rates', status: 'not_connected', note: 'Phase 4 · rates are entered by hand until a provider is chosen' },
     { key: 'social', name: 'Social media', status: 'not_connected', note: 'Phase 4 · Meta, YouTube and others' },
   ];
@@ -340,6 +344,7 @@ function register({ route, authenticate, sendJSON, readBody, liteConnected }){
       payments: PERMS.can(u, 'payments.reports') ? paymentsBlock(r, lite()) : null,
       tasks: tasksBlock(r),
       competitors: competitorBlock(),
+      reviews: REVIEWS.summary(30),
       integrations: integrationsList(lite()),
     });
   });
@@ -461,6 +466,10 @@ function register({ route, authenticate, sendJSON, readBody, liteConnected }){
     sendJSON(res, 200, { period: r.period, summary: paymentsBlock(r, lite()),
       rows: rows.slice(0, 300).map(x => ({ ref: x.ref, purpose: x.purpose, guest: x.guest_name, room: x.room, amountText: sar(x.amount), refundedText: sar(x.refunded_amount), status: x.status, createdAt: x.created_at, paidAt: x.paid_at, method: x.method })) });
   });
+
+  // Guest reviews (Google + OTAs) — routes live in mgmt-reviews.js, same sign-in and permission check.
+  REVIEWS.register({ route, sendJSON, readBody, me, parseCsv, parseXlsx });
+  REVIEWS.start();
 
   route('GET', /^\/api\/mgmt\/integrations$/, async (req, res) => {
     const u = me(req, res); if(!u) return;
