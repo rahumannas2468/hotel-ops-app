@@ -25,9 +25,10 @@ const I = {
   tasks: '<path d="M9 11l3 3 8-8M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>',
   integrations: '<path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/>',
   reviews: '<path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
+  social: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>',
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
 };
-const VIEWS = [['overview', 'Overview'], ['revenue', 'Revenue'], ['rates', 'Competitor rates'], ['reviews', 'Guest reviews'], ['payments', 'Payments'], ['tasks', 'Tasks'], ['integrations', 'Integrations']];
+const VIEWS = [['overview', 'Overview'], ['revenue', 'Revenue'], ['rates', 'Competitor rates'], ['reviews', 'Guest reviews'], ['social', 'Social media'], ['payments', 'Payments'], ['tasks', 'Tasks'], ['integrations', 'Integrations']];
 const NAV_PHONE = [['overview', 'Overview'], ['revenue', 'Revenue'], ['rates', 'Rates'], ['reviews', 'Reviews'], ['more', 'More']];
 
 async function api(method, path, body){
@@ -55,7 +56,7 @@ function renderShell(){
   side.innerHTML = '<div class="br"><img src="/logo.png" alt=""><div><b>NAS Management</b><small>' + esc(S.ov ? S.ov.user.role : '') + '</small></div></div>'
     + VIEWS.map(([k, l]) => '<button id="side-' + k + '" class="' + (S.view === k ? 'on' : '') + '" onclick="go(\'' + k + '\')">' + ic(I[k]) + esc(l) + '</button>').join('')
     + '<a class="ft" href="/">← Back to OPS app</a>';
-  const isMore = ['payments', 'tasks', 'integrations', 'more'].includes(S.view);
+  const isMore = ['social', 'payments', 'tasks', 'integrations', 'more'].includes(S.view);
   $('nav').innerHTML = NAV_PHONE.map(([k, l]) => '<button id="nav-' + k + '" class="' + (S.view === k || (k === 'more' && isMore) ? 'on' : '') + '" onclick="go(\'' + k + '\')">' + ic(I[k]) + esc(l) + '</button>').join('');
   const showPer = ['overview', 'revenue', 'payments', 'tasks'].includes(S.view);
   const per = showPer ? PERIODS.map(([k, l]) => '<button class="chip' + (S.period === k ? ' on' : '') + '" data-period="' + k + '" onclick="setPeriod(\'' + k + '\')">' + l + '</button>').join('') : '';
@@ -76,6 +77,7 @@ async function load(){
     if(S.view === 'tasks' && S.ov.period !== S.period) S.ov = await api('GET', '/api/mgmt/overview?period=' + S.period);
     if(S.view === 'integrations') S.ints = await api('GET', '/api/mgmt/integrations');
     if(S.view === 'reviews') S.rev2 = await api('GET', '/api/mgmt/reviews' + (S.rvq || ''));
+    if(S.view === 'social') S.soc = await api('GET', '/api/mgmt/social');
   }catch(e){
     if(e.status === 401) return lock('Please sign in to the OPS app first, then open the dashboard again.');
     if(e.status === 403 && !S.ov) return lock('Your account does not have access to the Management Dashboard.');
@@ -83,7 +85,7 @@ async function load(){
     main.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return;
   }
   renderShell();
-  main.innerHTML = ({ overview: vOverview, revenue: vRevenue, rates: vRates, reviews: vReviews, payments: vPayments, tasks: vTasks, integrations: vIntegrations, more: vMore }[S.view] || vOverview)();
+  main.innerHTML = ({ overview: vOverview, revenue: vRevenue, rates: vRates, reviews: vReviews, social: vSocial, payments: vPayments, tasks: vTasks, integrations: vIntegrations, more: vMore }[S.view] || vOverview)();
 }
 
 /* ---------- views ---------- */
@@ -116,6 +118,7 @@ function vOverview(){
   h += '<div class="cd" id="cDepts"><div class="ch">Open tasks by department<span class="r">OPS · live</span></div>'
     + (t.byDept.length ? t.byDept.map(d => '<div class="row"><span class="dot" style="background:' + deptColor(d.dept) + '"></span>' + esc(d.dept) + '<span class="r">' + d.open + '</span></div>').join('') : '<div class="empty">No open tasks.</div>') + '</div>';
   if(o.reviews) h += reviewsCard(o.reviews);
+  if(o.social) h += socialCard(o.social);
   h += intsCard(o.integrations);
   return h + '</div></div>';
 }
@@ -129,7 +132,7 @@ function ratesCard(c, short){
 }
 const pillOf = st => '<span class="pill ' + (st === 'connected' ? 'ok' : st === 'error' ? 'warn' : 'no') + '">' + (st === 'connected' ? 'Connected' : st === 'error' ? 'Sync error' : 'Not connected') + '</span>';
 function intsCard(list){
-  return '<div class="cd" id="cInts"><div class="ch">Integrations</div>' + list.map(i => '<div class="row" data-int="' + i.key + '">' + esc(i.name) + '<span class="r"><span class="pill ' + (i.status === 'connected' ? 'ok' : 'no') + '">' + (i.status === 'connected' ? 'Connected' : 'Not connected') + '</span></span></div>').join('') + '</div>';
+  return '<div class="cd" id="cInts"><div class="ch">Integrations</div>' + list.map(i => '<div class="row" data-int="' + i.key + '">' + esc(i.name) + '<span class="r">' + pillOf(i.status) + '</span></div>').join('') + '</div>';
 }
 
 function vRevenue(){
@@ -269,10 +272,10 @@ function vTasks(){
 function vIntegrations(){
   const L = S.ints.integrations;
   return '<h1>Integrations</h1><div class="sub">Connection status for each outside service. Secret keys are kept on the server (Railway) and are never shown here.</div>'
-    + '<div class="cd">' + L.map(i => '<div class="row" data-int="' + i.key + '"><div><b>' + esc(i.name) + '</b><div style="font-size:11.5px;color:var(--dim);margin-top:2px">' + esc(i.note) + '</div></div><span class="r"><span class="pill ' + (i.status === 'connected' ? 'ok' : 'no') + '">' + (i.status === 'connected' ? 'Connected' : 'Not connected') + '</span></span></div>').join('') + '</div>';
+    + '<div class="cd">' + L.map(i => '<div class="row" data-int="' + i.key + '"><div><b>' + esc(i.name) + '</b><div style="font-size:11.5px;color:var(--dim);margin-top:2px">' + esc(i.note) + '</div></div><span class="r">' + pillOf(i.status) + '</span></div>').join('') + '</div>';
 }
 function vMore(){
-  return '<h1>More</h1><div class="cd more"><a onclick="go(\'payments\')">Payments</a><a onclick="go(\'tasks\')">Tasks</a><a onclick="go(\'integrations\')">Integrations</a><a href="/">Back to OPS app</a></div>';
+  return '<h1>More</h1><div class="cd more"><a onclick="go(\'social\')">Social media</a><a onclick="go(\'payments\')">Payments</a><a onclick="go(\'tasks\')">Tasks</a><a onclick="go(\'integrations\')">Integrations</a><a href="/">Back to OPS app</a></div>';
 }
 
 
@@ -360,6 +363,46 @@ window.rvImport = async commit => {
 };
 window.rvAdd = async () => { try{ await api('POST', '/api/mgmt/reviews', { source: $('raSrc').value, rating: $('raRating').value, scale: $('raScale').value, date: $('raDate').value, author: $('raAuthor').value, body: $('raBody').value }); toast('Review added'); load(); }catch(e){ toast(e.message); } };
 window.rvSync = async () => { try{ const r = await api('POST', '/api/mgmt/reviews/sync'); toast((r.added || 0) + ' new Google review' + (r.added === 1 ? '' : 's')); load(); }catch(e){ toast(e.message); } };
+
+/* ---------- social media ---------- */
+const nf = n => n == null ? '—' : Number(n).toLocaleString('en-US');
+const chg = n => n == null ? '' : '<span class="' + (n >= 0 ? 'up' : 'dn') + '">' + (n >= 0 ? '▲ ' : '▼ ') + nf(Math.abs(n)) + '</span> in 30 days';
+function socialCard(Sx){
+  let h = '<div class="cd" id="cSocial"><div class="ch">Social media<span class="r">' + (Sx.meta.connected ? 'Meta connected' : 'Meta not connected') + '</span></div>';
+  if(!Sx.platforms.length) return h + '<div class="empty">No figures yet. <a href="#" onclick="go(\'social\');return false">Add social media figures</a></div></div>';
+  h += '<div class="row"><b style="font-size:20px">' + nf(Sx.totalFollowers) + '</b> followers<span class="r" style="font-weight:600">' + chg(Sx.change30) + '</span></div>';
+  return h + Sx.platforms.map(p => '<div class="row">' + esc(p.label) + (p.mode === 'manual' ? ' <span class="pill warn">typed in</span>' : '') + '<span class="r">' + nf(p.followers) + '</span></div>').join('') + '</div>';
+}
+function vSocial(){
+  const D = S.soc, Sx = D.summary;
+  let h = '<h1>Social media</h1><div class="sub">Instagram and Facebook come in daily once the Meta Graph API is connected. TikTok, Snapchat, X and YouTube figures are typed in from each app\'s insights. OPS never posts to any account.</div>';
+  h += '<div class="kp">'
+    + '<div class="k"><div class="l">Total followers</div><div class="v">' + nf(Sx.totalFollowers) + '</div><div class="d">' + (chg(Sx.change30) || 'all accounts') + '</div></div>'
+    + Sx.platforms.slice(0, 3).map(p => '<div class="k"><div class="l">' + esc(p.label) + '</div>' + (p.mode === 'manual' ? badge('man', 'MANUAL') : badge('live', 'LIVE')) + '<div class="v">' + nf(p.followers) + '</div><div class="d">' + (chg(p.change30) || 'as of ' + esc(p.date)) + '</div></div>').join('')
+    + '</div>';
+  h += '<div class="grid"><div>';
+  h += '<div class="cd" id="socTable"><div class="ch">Accounts<span class="r">' + (Sx.meta.connected ? (Sx.meta.lastError ? '<span class="dn">Meta sync error</span>' : 'Meta synced ' + esc(when(Sx.meta.lastSync))) : 'Meta not connected') + '</span></div>'
+    + (Sx.platforms.length ? '<div class="tblwrap"><table class="tbl"><tr><th>Platform</th><th>Followers</th><th>30 days</th><th>Posts</th><th>Reach</th><th>Engagement</th><th>As of</th></tr>'
+      + Sx.platforms.map(p => '<tr data-plat="' + p.platform + '"><td><b>' + esc(p.label) + '</b></td><td>' + nf(p.followers) + '</td><td>' + (p.change30 == null ? '—' : chg(p.change30).replace(' in 30 days', '')) + '</td><td>' + nf(p.posts) + '</td><td>' + nf(p.reach) + '</td><td>' + nf(p.engagement) + '</td><td>' + esc(p.date) + (p.mode === 'manual' ? ' · typed in' : ' · Meta') + '</td></tr>').join('') + '</table></div>'
+      : '<div class="empty">No figures yet.</div>') + '</div>';
+  for(const p of Sx.platforms.filter(p => p.history.length > 1)) h += '<div class="cd"><div class="ch">' + esc(p.label) + ' followers<span class="r">last 90 days</span></div>' + bars(p.history.slice(-14), 'followers', 'date') + '</div>';
+  h += '</div><div>';
+  if(D.canEdit){
+    h += '<div class="cd" id="socAdd"><div class="ch">Type in figures</div><div class="form">'
+      + '<label>Platform<select id="soPlat">' + Object.entries(D.platforms).map(([k, l]) => '<option value="' + k + '">' + esc(l) + '</option>').join('') + '</select></label>'
+      + '<label>Date<input type="date" id="soDate" value="' + todayYmd() + '" max="' + todayYmd() + '"></label>'
+      + '<label>Followers<input id="soFol" inputmode="numeric"></label>'
+      + '<label>Posts<input id="soPosts" inputmode="numeric"></label>'
+      + '<label>Reach<input id="soReach" inputmode="numeric"></label>'
+      + '<label>Engagement<input id="soEng" inputmode="numeric"></label>'
+      + '<div class="full"><button class="btn" id="soSave" onclick="socSave()">Save</button></div></div><div class="note">Saving the same platform and date again replaces that day\'s figures.</div></div>';
+    if(Sx.meta.connected) h += '<div class="cd"><div class="row">Meta<span class="r"><button class="btn sec sm" id="soSync" onclick="socSync()">Check Meta now</button></span></div></div>';
+  }
+  h += '<div class="cd"><div class="ch">Recent entries</div>' + (D.recent.length ? D.recent.slice(0, 12).map(r => '<div class="row">' + esc(r.label) + ' · ' + esc(r.date) + '<span class="r">' + nf(r.followers) + '</span></div>').join('') : '<div class="empty">None yet.</div>') + '</div>';
+  return h + '</div></div>';
+}
+window.socSave = async () => { try{ await api('POST', '/api/mgmt/social', { platform: $('soPlat').value, date: $('soDate').value, followers: $('soFol').value, posts: $('soPosts').value, reach: $('soReach').value, engagement: $('soEng').value }); toast('Figures saved'); load(); }catch(e){ toast(e.message); } };
+window.socSync = async () => { try{ const r = await api('POST', '/api/mgmt/social/sync'); toast('Meta checked: ' + (r.saved || []).join(', ')); load(); }catch(e){ toast(e.message); } };
 
 if(!TOKEN) lock('Please sign in to the OPS app first, then open the dashboard again.');
 else load();

@@ -151,6 +151,9 @@ SPECS.push('mgmt-import.spec.js');
 // Guest reviews (2026-12): fake Google Business Profile API on 127.0.0.1:18763, dummy OAuth values (test only).
 SPECS.push('mgmt-reviews.spec.js');
 SPEC_ENV['mgmt-reviews.spec.js'] = { GOOGLE_CLIENT_ID: 'ci-client', GOOGLE_CLIENT_SECRET: 'ci-secret', GOOGLE_REFRESH_TOKEN: 'ci-refresh', GOOGLE_ACCOUNT_ID: 'acc1', GOOGLE_LOCATION_ID: 'loc1', GOOGLE_API_BASE: 'http://127.0.0.1:18763/v4', GOOGLE_TOKEN_URL: 'http://127.0.0.1:18763/token', GOOGLE_ALLOW_LOCAL_TEST: '1' };
+// Social media (2026-12): fake Meta Graph API on 127.0.0.1:18764, dummy token (test only).
+SPECS.push('mgmt-social.spec.js');
+SPEC_ENV['mgmt-social.spec.js'] = { META_ACCESS_TOKEN: 'ci-meta-token', META_IG_USER_ID: 'ig1', META_PAGE_ID: 'pg1', META_API_BASE: 'http://127.0.0.1:18764/v21.0', META_ALLOW_LOCAL_TEST: '1' };
 
 (async () => {
   let allPassed = true;

@@ -22,6 +22,7 @@ const PERMS = require('./permissions');
 const AUDIT = require('./audit');
 const SHARED = require('./shared-data');
 const REVIEWS = require('./mgmt-reviews'); // Google + OTA guest reviews (2026-12)
+const SOCIAL = require('./mgmt-social');   // social media followers (2026-12)
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS mgmt_daily_stats (
@@ -163,7 +164,9 @@ function integrationsList(liteConnected){
         note: on ? (g.lastError ? 'Last sync failed: ' + g.lastError : g.lastSync ? 'Last sync ' + new Date(g.lastSync + RIYADH).toISOString().slice(0, 16).replace('T', ' ') : 'Connected · first sync pending') : 'Needs Google Business Profile API approval (Railway variables GOOGLE_*)' }; })(),
     { key: 'ota', name: 'OTA reviews', status: 'not_connected', note: 'Booking.com, Agoda, Expedia, Trip.com: upload each extranet export (CSV / .xlsx)' },
     { key: 'rates', name: 'Competitor rates', status: 'not_connected', note: 'Phase 4 · rates are entered by hand until a provider is chosen' },
-    { key: 'social', name: 'Social media', status: 'not_connected', note: 'Phase 4 · Meta, YouTube and others' },
+    (() => { const m = SOCIAL.mstate; const on = SOCIAL.metaConnected();
+      return { key: 'social', name: 'Social media (Instagram / Facebook)', status: on ? (m.lastError ? 'error' : 'connected') : 'not_connected',
+        note: on ? (m.lastError ? 'Last sync failed: ' + m.lastError : m.lastSync ? 'Last sync ' + new Date(m.lastSync + RIYADH).toISOString().slice(0, 16).replace('T', ' ') : 'Connected · first sync pending') : 'Needs a Meta Graph API token (Railway variables META_*). TikTok, Snapchat, X, YouTube: typed in' }; })(),
   ];
 }
 
@@ -345,6 +348,7 @@ function register({ route, authenticate, sendJSON, readBody, liteConnected }){
       tasks: tasksBlock(r),
       competitors: competitorBlock(),
       reviews: REVIEWS.summary(30),
+      social: SOCIAL.summary(),
       integrations: integrationsList(lite()),
     });
   });
@@ -470,6 +474,8 @@ function register({ route, authenticate, sendJSON, readBody, liteConnected }){
   // Guest reviews (Google + OTAs) — routes live in mgmt-reviews.js, same sign-in and permission check.
   REVIEWS.register({ route, sendJSON, readBody, me, parseCsv, parseXlsx });
   REVIEWS.start();
+  SOCIAL.register({ route, sendJSON, readBody, me });
+  SOCIAL.start();
 
   route('GET', /^\/api\/mgmt\/integrations$/, async (req, res) => {
     const u = me(req, res); if(!u) return;
