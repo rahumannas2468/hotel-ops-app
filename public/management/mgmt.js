@@ -24,10 +24,11 @@ const I = {
   payments: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18"/>',
   tasks: '<path d="M9 11l3 3 8-8M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>',
   integrations: '<path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/>',
+  reviews: '<path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
 };
-const VIEWS = [['overview', 'Overview'], ['revenue', 'Revenue'], ['rates', 'Competitor rates'], ['payments', 'Payments'], ['tasks', 'Tasks'], ['integrations', 'Integrations']];
-const NAV_PHONE = [['overview', 'Overview'], ['revenue', 'Revenue'], ['rates', 'Rates'], ['payments', 'Payments'], ['more', 'More']];
+const VIEWS = [['overview', 'Overview'], ['revenue', 'Revenue'], ['rates', 'Competitor rates'], ['reviews', 'Guest reviews'], ['payments', 'Payments'], ['tasks', 'Tasks'], ['integrations', 'Integrations']];
+const NAV_PHONE = [['overview', 'Overview'], ['revenue', 'Revenue'], ['rates', 'Rates'], ['reviews', 'Reviews'], ['more', 'More']];
 
 async function api(method, path, body){
   const r = await fetch(path, { method, headers: Object.assign({ 'Content-Type': 'application/json' }, TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {}), body: body ? JSON.stringify(body) : undefined });
@@ -54,7 +55,7 @@ function renderShell(){
   side.innerHTML = '<div class="br"><img src="/logo.png" alt=""><div><b>NAS Management</b><small>' + esc(S.ov ? S.ov.user.role : '') + '</small></div></div>'
     + VIEWS.map(([k, l]) => '<button id="side-' + k + '" class="' + (S.view === k ? 'on' : '') + '" onclick="go(\'' + k + '\')">' + ic(I[k]) + esc(l) + '</button>').join('')
     + '<a class="ft" href="/">← Back to OPS app</a>';
-  const isMore = ['tasks', 'integrations', 'more'].includes(S.view);
+  const isMore = ['payments', 'tasks', 'integrations', 'more'].includes(S.view);
   $('nav').innerHTML = NAV_PHONE.map(([k, l]) => '<button id="nav-' + k + '" class="' + (S.view === k || (k === 'more' && isMore) ? 'on' : '') + '" onclick="go(\'' + k + '\')">' + ic(I[k]) + esc(l) + '</button>').join('');
   const showPer = ['overview', 'revenue', 'payments', 'tasks'].includes(S.view);
   const per = showPer ? PERIODS.map(([k, l]) => '<button class="chip' + (S.period === k ? ' on' : '') + '" data-period="' + k + '" onclick="setPeriod(\'' + k + '\')">' + l + '</button>').join('') : '';
@@ -74,6 +75,7 @@ async function load(){
     if(S.view === 'payments') S.pay = await api('GET', '/api/mgmt/payments?period=' + S.period);
     if(S.view === 'tasks' && S.ov.period !== S.period) S.ov = await api('GET', '/api/mgmt/overview?period=' + S.period);
     if(S.view === 'integrations') S.ints = await api('GET', '/api/mgmt/integrations');
+    if(S.view === 'reviews') S.rev2 = await api('GET', '/api/mgmt/reviews' + (S.rvq || ''));
   }catch(e){
     if(e.status === 401) return lock('Please sign in to the OPS app first, then open the dashboard again.');
     if(e.status === 403 && !S.ov) return lock('Your account does not have access to the Management Dashboard.');
@@ -81,7 +83,7 @@ async function load(){
     main.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return;
   }
   renderShell();
-  main.innerHTML = ({ overview: vOverview, revenue: vRevenue, rates: vRates, payments: vPayments, tasks: vTasks, integrations: vIntegrations, more: vMore }[S.view] || vOverview)();
+  main.innerHTML = ({ overview: vOverview, revenue: vRevenue, rates: vRates, reviews: vReviews, payments: vPayments, tasks: vTasks, integrations: vIntegrations, more: vMore }[S.view] || vOverview)();
 }
 
 /* ---------- views ---------- */
@@ -113,6 +115,7 @@ function vOverview(){
   h += '</div><div>';
   h += '<div class="cd" id="cDepts"><div class="ch">Open tasks by department<span class="r">OPS · live</span></div>'
     + (t.byDept.length ? t.byDept.map(d => '<div class="row"><span class="dot" style="background:' + deptColor(d.dept) + '"></span>' + esc(d.dept) + '<span class="r">' + d.open + '</span></div>').join('') : '<div class="empty">No open tasks.</div>') + '</div>';
+  if(o.reviews) h += reviewsCard(o.reviews);
   h += intsCard(o.integrations);
   return h + '</div></div>';
 }
@@ -124,6 +127,7 @@ function ratesCard(c, short){
   if(c.avgText) h += '<div class="row"><span style="color:var(--dim)">Market: low ' + sarW(c.minText) + ' · average ' + sarW(c.avgText) + ' · high ' + sarW(c.maxText) + ' SAR</span></div>';
   return h + '</div>';
 }
+const pillOf = st => '<span class="pill ' + (st === 'connected' ? 'ok' : st === 'error' ? 'warn' : 'no') + '">' + (st === 'connected' ? 'Connected' : st === 'error' ? 'Sync error' : 'Not connected') + '</span>';
 function intsCard(list){
   return '<div class="cd" id="cInts"><div class="ch">Integrations</div>' + list.map(i => '<div class="row" data-int="' + i.key + '">' + esc(i.name) + '<span class="r"><span class="pill ' + (i.status === 'connected' ? 'ok' : 'no') + '">' + (i.status === 'connected' ? 'Connected' : 'Not connected') + '</span></span></div>').join('') + '</div>';
 }
@@ -268,8 +272,94 @@ function vIntegrations(){
     + '<div class="cd">' + L.map(i => '<div class="row" data-int="' + i.key + '"><div><b>' + esc(i.name) + '</b><div style="font-size:11.5px;color:var(--dim);margin-top:2px">' + esc(i.note) + '</div></div><span class="r"><span class="pill ' + (i.status === 'connected' ? 'ok' : 'no') + '">' + (i.status === 'connected' ? 'Connected' : 'Not connected') + '</span></span></div>').join('') + '</div>';
 }
 function vMore(){
-  return '<h1>More</h1><div class="cd more"><a onclick="go(\'tasks\')">Tasks</a><a onclick="go(\'integrations\')">Integrations</a><a href="/">Back to OPS app</a></div>';
+  return '<h1>More</h1><div class="cd more"><a onclick="go(\'payments\')">Payments</a><a onclick="go(\'tasks\')">Tasks</a><a onclick="go(\'integrations\')">Integrations</a><a href="/">Back to OPS app</a></div>';
 }
+
+
+/* ---------- guest reviews (Google + OTAs) ---------- */
+const stars = v => v == null ? '—' : '★'.repeat(Math.round(v)) + '<span style="color:#CBD5E1">' + '★'.repeat(5 - Math.round(v)) + '</span>';
+function reviewsCard(R){
+  let h = '<div class="cd" id="cReviews"><div class="ch">Guest reviews<span class="r">' + (R.google.connected ? 'Google connected' : 'Google not connected') + '</span></div>';
+  if(!R.total) return h + '<div class="empty">No reviews yet. <a href="#" onclick="go(\'reviews\');return false">Add or upload reviews</a></div></div>';
+  h += '<div class="row"><b style="font-size:20px">' + R.average + '</b><span style="color:#F59E0B">' + stars(R.average) + '</span><span class="r" style="font-weight:600;color:var(--dim)">' + R.total + ' reviews · ' + R.unanswered + ' unanswered</span></div>';
+  h += R.latest.map(x => '<div class="row" style="align-items:flex-start"><span class="pill ' + (x.sentiment === 'negative' ? 'warn' : x.sentiment === 'positive' ? 'ok' : 'no') + '">' + esc(x.sourceLabel) + '</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc((x.title ? x.title + ' — ' : '') + x.body) + '</span><span class="r">' + (x.stars5 ?? '—') + '★</span></div>').join('');
+  return h + '</div>';
+}
+function vReviews(){
+  const D = S.rev2, R = D.summary, filt = (new URLSearchParams(S.rvq || '')).get('filter') || '', src = (new URLSearchParams(S.rvq || '')).get('source') || '';
+  let h = '<h1>Guest reviews</h1><div class="sub">Google reviews come in automatically once the Google Business Profile API is connected. OTA reviews (Booking.com, Agoda, Expedia, Trip.com) are uploaded from each extranet export.</div>';
+  h += '<div class="kp five">'
+    + '<div class="k"><div class="l">Average rating</div><div class="v">' + (R.average ?? '—') + ' <small>/ 5</small></div><div class="d" style="color:#F59E0B">' + stars(R.average) + '</div></div>'
+    + '<div class="k"><div class="l">Google rating</div><div class="v">' + (R.googleAverage ?? '—') + ' <small>/ 5</small></div><div class="d">' + (R.google.connected ? (R.google.lastError ? '<span class="dn">Sync error</span>' : 'synced ' + esc(when(R.google.lastSync))) : 'Google not connected') + '</div></div>'
+    + '<div class="k"><div class="l">New (30 days)</div><div class="v">' + R.newCount + '</div><div class="d"><span class="up">' + R.positive + ' positive</span> · <span class="dn">' + R.negative + ' negative</span></div></div>'
+    + '<div class="k"><div class="l">Unanswered</div><div class="v ' + (R.unanswered ? 'dn' : '') + '">' + R.unanswered + '</div><div class="d">of ' + R.total + ' reviews</div></div>'
+    + '<div class="k"><div class="l">By source</div><div class="d" style="margin-top:8px">' + (R.bySource.map(x => esc(x.label) + ' ' + (x.average ?? '—') + '★ (' + x.count + ')').join('<br>') || '—') + '</div></div></div>';
+  h += '<div class="grid"><div>';
+  // list
+  h += '<div class="cd"><div class="ch">Reviews<span class="r">'
+    + [['', 'All'], ['unanswered', 'Unanswered'], ['negative', 'Negative']].map(([k, l]) => '<button class="chip' + (filt === k ? ' on' : '') + '" data-rf="' + k + '" onclick="rvFilter(\'' + k + '\')">' + l + '</button>').join(' ')
+    + ' <select id="rvSrc" onchange="rvFilter(null,this.value)" style="border:1px solid var(--line);border-radius:8px;padding:5px"><option value="">All sources</option>' + Object.entries(D.sources).map(([k, l]) => '<option value="' + k + '"' + (src === k ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></span></div>';
+  if(!D.reviews.length) h += '<div class="empty">No reviews here yet.</div>';
+  h += D.reviews.map(x => '<div class="row rv" id="rv-' + x.id + '" style="display:block">'
+    + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="pill ' + (x.sentiment === 'negative' ? 'warn' : x.sentiment === 'positive' ? 'ok' : 'no') + '">' + esc(x.sourceLabel) + '</span><b>' + esc(x.author) + '</b><span style="color:#F59E0B">' + stars(x.stars5) + '</span>'
+    + (x.scale === 10 && x.rating != null ? '<small style="color:var(--dim)">' + x.rating + '/10</small>' : '') + '<span class="r" style="font-weight:500;color:var(--dim)">' + esc(x.date) + '</span></div>'
+    + (x.title ? '<div style="font-weight:700;margin-top:6px">' + esc(x.title) + '</div>' : '') + '<div style="margin-top:4px;white-space:pre-wrap">' + esc(x.body) + '</div>'
+    + '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">' + x.categories.map(c => '<span class="pill no">' + esc(c.label) + '</span>').join('') + (D.canEdit ? '<a href="#" onclick="rvEditCats(' + x.id + ');return false" style="font-size:11.5px">edit categories</a>' : '') + '</div>'
+    + (x.reply ? '<div style="margin-top:8px;padding:8px 10px;background:#F3F7FF;border-radius:8px;font-size:12.5px"><b>Our reply</b> · ' + (x.replyStatus === 'posted' ? 'posted' : 'saved — post it on the ' + esc(x.sourceLabel) + ' extranet') + '<div style="white-space:pre-wrap;margin-top:3px">' + esc(x.reply) + '</div></div>' : '')
+    + (D.canEdit ? '<div id="rvAct-' + x.id + '" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">'
+      + (!x.reply ? '<button class="btn sec sm" onclick="rvReplyOpen(' + x.id + ')">Reply</button>' : '')
+      + (x.taskId ? '<span class="pill ok">Task #' + x.taskId + '</span>' : '<button class="btn sec sm" onclick="rvTaskOpen(' + x.id + ')">Create task</button>') + '</div>' : '')
+    + '</div>').join('');
+  h += '</div></div><div>';
+  // distribution, complaints, trend
+  const mx = Math.max(1, ...R.distribution.map(d => d.count));
+  h += '<div class="cd" id="rvDist"><div class="ch">Star distribution</div>' + R.distribution.map(d => '<div class="row"><span style="width:28px">' + d.stars + '★</span><span style="flex:1;background:#EEF1F6;border-radius:5px;height:10px"><span style="display:block;height:10px;border-radius:5px;background:' + (d.stars >= 4 ? '#15803D' : d.stars === 3 ? '#F59E0B' : '#B91C1C') + ';width:' + Math.round(d.count / mx * 100) + '%"></span></span><span class="r" style="width:30px">' + d.count + '</span></div>').join('') + '</div>';
+  h += '<div class="cd" id="rvCats"><div class="ch">Complaint topics (30 days)<span class="r">neutral + negative reviews</span></div>' + (R.complaints.length ? R.complaints.map(c => '<div class="row">' + esc(c.label) + '<span class="r">' + c.count + '</span></div>').join('') : '<div class="empty">No complaints in the last 30 days.</div>') + '</div>';
+  h += '<div class="cd"><div class="ch">Average rating by month</div>' + bars(R.months.map(m => ({ label: m.month, total: m.avg || 0 })), 'total', 'label') + '</div>';
+  if(D.canEdit){
+    h += '<div class="cd" id="rvImport"><div class="ch">Upload OTA reviews</div><div class="form">'
+      + '<label>Source<select id="riSrc">' + Object.entries(D.sources).filter(([k]) => k !== 'google').map(([k, l]) => '<option value="' + k + '">' + esc(l) + '</option>').join('') + '</select></label>'
+      + '<label>Export file (.csv / .xlsx)<input type="file" id="riFile" accept=".csv,.xlsx"></label>'
+      + '<div class="full"><button class="btn" id="riRead" onclick="rvImport(false)">Read file</button></div></div><div id="riOut"></div></div>';
+    h += '<div class="cd" id="rvAdd"><div class="ch">Type in a review</div><div class="form">'
+      + '<label>Source<select id="raSrc">' + Object.entries(D.sources).filter(([k]) => k !== 'google').map(([k, l]) => '<option value="' + k + '">' + esc(l) + '</option>').join('') + '</select></label>'
+      + '<label>Rating<input type="number" id="raRating" min="1" max="10" step="0.1"></label>'
+      + '<label>Out of<select id="raScale"><option value="5">5</option><option value="10">10</option></select></label>'
+      + '<label>Date<input type="date" id="raDate" value="' + todayYmd() + '"></label>'
+      + '<label>Guest name<input id="raAuthor" maxlength="80"></label>'
+      + '<label class="full">Review<input id="raBody" maxlength="4000"></label>'
+      + '<div class="full"><button class="btn" id="raSave" onclick="rvAdd()">Add review</button></div></div></div>';
+    if(R.google.connected) h += '<div class="cd"><div class="row">Google<span class="r"><button class="btn sec sm" onclick="rvSync()">Check Google now</button></span></div></div>';
+  }
+  return h + '</div></div>';
+}
+window.rvFilter = (f, src) => { const q = new URLSearchParams(S.rvq || ''); if(f !== null) (f ? q.set('filter', f) : q.delete('filter')); if(src !== undefined) (src ? q.set('source', src) : q.delete('source')); S.rvq = q.toString() ? '?' + q.toString() : ''; load(); };
+window.rvReplyOpen = id => { const x = S.rev2.reviews.find(r => r.id === id); $('rvAct-' + id).innerHTML = '<textarea id="rvTxt-' + id + '" rows="3" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit" placeholder="Write the reply"></textarea><button class="btn sm" id="rvSend-' + id + '" onclick="rvReply(' + id + ')">' + (x.source === 'google' ? 'Post reply to Google' : 'Save reply') + '</button>'; };
+window.rvReply = async id => { try{ const r = await api('POST', '/api/mgmt/reviews/' + id + '/reply', { text: $('rvTxt-' + id).value }); toast(r.status === 'posted' ? 'Reply posted' : 'Reply saved — post it on the OTA extranet'); load(); }catch(e){ toast(e.message); } };
+window.rvTaskOpen = id => {
+  const x = S.rev2.reviews.find(r => r.id === id), cat = S.rev2.categories.find(c => x.categories.some(k => k.key === c.key));
+  $('rvAct-' + id).innerHTML = '<input id="rtRoom-' + id + '" placeholder="Room no." inputmode="numeric" style="width:90px;border:1px solid var(--line);border-radius:8px;padding:6px">'
+    + '<select id="rtDept-' + id + '" style="border:1px solid var(--line);border-radius:8px;padding:6px">' + S.rev2.departments.map(d => '<option' + (cat && cat.dept === d ? ' selected' : '') + '>' + d + '</option>').join('') + '</select>'
+    + '<button class="btn sm" id="rtSave-' + id + '" onclick="rvTask(' + id + ')">Create task</button>';
+};
+window.rvTask = async id => { try{ const r = await api('POST', '/api/mgmt/reviews/' + id + '/task', { room: $('rtRoom-' + id).value, dept: $('rtDept-' + id).value }); toast('Task #' + r.taskId + ' created in OPS'); load(); }catch(e){ toast(e.message); } };
+window.rvEditCats = id => {
+  const x = S.rev2.reviews.find(r => r.id === id), on = new Set(x.categories.map(c => c.key));
+  $('rvAct-' + id).innerHTML = S.rev2.categories.map(c => '<label style="font-size:12px;display:inline-flex;gap:4px;align-items:center;margin-right:8px"><input type="checkbox" value="' + c.key + '"' + (on.has(c.key) ? ' checked' : '') + '>' + esc(c.label) + '</label>').join('') + '<button class="btn sm" onclick="rvSaveCats(' + id + ')">Save</button>';
+};
+window.rvSaveCats = async id => { const list = [...document.querySelectorAll('#rvAct-' + id + ' input:checked')].map(i => i.value); try{ await api('POST', '/api/mgmt/reviews/' + id + '/categories', { categories: list }); toast('Categories saved'); load(); }catch(e){ toast(e.message); } };
+window.rvImport = async commit => {
+  const f = $('riFile').files[0]; if(!f) return toast('Choose the export file first.');
+  try{
+    if(!commit) S.ri = { filename: f.name, data: await fileB64(f), source: $('riSrc').value };
+    const r = await api('POST', '/api/mgmt/reviews/import', Object.assign({ commit }, S.ri));
+    if(commit){ toast(r.added + ' new review' + (r.added === 1 ? '' : 's') + ' added'); S.ri = null; return load(); }
+    $('riOut').innerHTML = '<div class="tblwrap"><table class="tbl" id="riTable"><tr><th>Source</th><th>Date</th><th>Guest</th><th>Rating</th><th>Review</th></tr>' + r.preview.map(x => '<tr><td>' + esc(x.source) + '</td><td>' + esc(x.date) + '</td><td>' + esc(x.author) + '</td><td>' + (x.rating ?? '—') + '/' + x.scale + '</td><td>' + esc(x.text) + '</td></tr>').join('') + '</table></div>'
+      + '<div class="form"><div class="full"><button class="btn" id="riSave" onclick="rvImport(true)">Save ' + r.count + ' review' + (r.count === 1 ? '' : 's') + '</button></div></div>';
+  }catch(e){ $('riOut').innerHTML = '<div class="empty" id="riError">' + esc(e.message) + '</div>'; }
+};
+window.rvAdd = async () => { try{ await api('POST', '/api/mgmt/reviews', { source: $('raSrc').value, rating: $('raRating').value, scale: $('raScale').value, date: $('raDate').value, author: $('raAuthor').value, body: $('raBody').value }); toast('Review added'); load(); }catch(e){ toast(e.message); } };
+window.rvSync = async () => { try{ const r = await api('POST', '/api/mgmt/reviews/sync'); toast((r.added || 0) + ' new Google review' + (r.added === 1 ? '' : 's')); load(); }catch(e){ toast(e.message); } };
 
 if(!TOKEN) lock('Please sign in to the OPS app first, then open the dashboard again.');
 else load();
