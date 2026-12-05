@@ -1,0 +1,305 @@
+'use strict';
+/* =========================================================
+   Management Dashboard — Phase 1 (2026-12)
+
+   A separate page (/management) for the Owner / Manager: today's key numbers
+   from data OPS already has (tasks, Lite payments), plus figures management
+   types in by hand until the outside sources are connected:
+   - Night Audit figures (revenue, rooms, arrivals) — later from Jaras PMS;
+   - competitor hotel rates — later from a licensed rate-shopping service
+     (never read from Booking.com / Agoda pages: their terms forbid it).
+
+   - Read-only for everything that already exists: tasks and pay_links are
+     only SELECTed here. New tables only (mgmt_daily_stats, comp_hotels,
+     comp_rates); nothing existing is changed or deleted.
+   - Every route checks its own permission on the server (permissions.js:
+     mgmt.view, mgmt.revenue, mgmt.competitors, payments.reports).
+   - MGMT_DASHBOARD=0 switches the whole module off (routes answer 404).
+   - Money is stored in halalas (SAR x 100), like pay_links.
+========================================================= */
+const { db } = require('./db');
+const PERMS = require('./permissions');
+const AUDIT = require('./audit');
+const SHARED = require('./shared-data');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS mgmt_daily_stats (
+  business_date TEXT PRIMARY KEY,
+  rooms_total INTEGER,
+  rooms_occupied INTEGER,
+  rooms_ooo INTEGER,
+  room_revenue INTEGER,
+  total_revenue INTEGER,
+  arrivals INTEGER,
+  departures INTEGER,
+  audit_done_at INTEGER,
+  source TEXT NOT NULL,
+  entered_by TEXT,
+  entered_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS comp_hotels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS comp_rates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  hotel_id INTEGER,
+  own INTEGER NOT NULL DEFAULT 0,
+  stay_date TEXT NOT NULL,
+  source TEXT NOT NULL,
+  room_type TEXT,
+  meal_plan TEXT,
+  refundable INTEGER,
+  price INTEGER NOT NULL,
+  entered_by TEXT,
+  entered_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_comp_rates_stay ON comp_rates(stay_date);
+`);
+
+const enabled = () => process.env.MGMT_DASHBOARD !== '0';
+const RIYADH = 3 * 3600000, DAY = 86400000;
+const sar = n => (n / 100).toFixed(2);
+const ymd = ms => new Date(ms + RIYADH).toISOString().slice(0, 10);          // Riyadh calendar day
+const dayStart = ms => Date.parse(ymd(ms) + 'T00:00:00Z') - RIYADH;          // Riyadh midnight
+const SOURCES = ['Booking.com', 'Agoda', 'Expedia', 'Trip.com', 'Almosafer', 'Google Hotels', 'Hotel website', 'Phone call', 'Other'];
+const MEALS = ['Room only', 'Breakfast', 'Half board', 'Full board'];
+
+// Period → [from, to) in ms, plus the previous period of the same length.
+function range(period, now = Date.now()){
+  const today = dayStart(now), end = today + DAY;
+  const d = new Date(now + RIYADH);
+  let from;
+  if(period === 'week') from = today - 6 * DAY;
+  else if(period === 'month') from = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - RIYADH;
+  else if(period === 'year') from = Date.UTC(d.getUTCFullYear(), 0, 1) - RIYADH;
+  else { period = 'today'; from = today; }
+  const len = end - from;
+  return { period, from, to: end, prevFrom: from - len, prevTo: from, days: Math.round(len / DAY) };
+}
+
+function revenueBlock(r){
+  const sum = (a, b) => db.prepare(`SELECT COUNT(*) days, SUM(rooms_total) rt, SUM(rooms_occupied) ro, SUM(rooms_ooo) rooo, SUM(room_revenue) rr, SUM(total_revenue) tr, SUM(arrivals) arr, SUM(departures) dep, MAX(audit_done_at) audit
+    FROM mgmt_daily_stats WHERE business_date >= ? AND business_date < ?`).get(ymd(a), ymd(b));
+  const shape = s => {
+    if(!s || !s.days) return null;
+    const avail = (s.rt || 0) - (s.rooo || 0);
+    return { days: s.days, roomRevenue: s.rr || 0, totalRevenue: s.tr || 0, roomRevenueText: sar(s.rr || 0), totalRevenueText: sar(s.tr || 0),
+      occupancy: avail > 0 ? Math.round((s.ro || 0) / avail * 1000) / 10 : null,
+      adrText: s.ro ? sar(Math.round((s.rr || 0) / s.ro)) : null,
+      revparText: avail > 0 ? sar(Math.round((s.rr || 0) / avail)) : null,
+      occupied: s.ro || 0, available: avail, ooo: s.rooo || 0, arrivals: s.arr || 0, departures: s.dep || 0, auditDoneAt: s.audit || null };
+  };
+  const last = db.prepare('SELECT business_date, source, entered_at FROM mgmt_daily_stats ORDER BY business_date DESC LIMIT 1').get();
+  return { connected: false, source: last ? last.source : 'none', lastDate: last ? last.business_date : null, lastEnteredAt: last ? last.entered_at : null,
+    current: shape(sum(r.from, r.to)), previous: shape(sum(r.prevFrom, r.prevTo)) };
+}
+
+function paymentsBlock(r, liteConnected){
+  const tot = (a, b) => db.prepare(`SELECT COALESCE(SUM(amount - refunded_amount),0) n, COUNT(*) c FROM pay_links WHERE status='PAID' AND paid_at >= ? AND paid_at < ?`).get(a, b);
+  const cur = tot(r.from, r.to), prev = tot(r.prevFrom, r.prevTo);
+  // Bars: one per day (up to 31 days), else one per month.
+  const bars = [];
+  if(r.days <= 31){
+    const n = Math.max(r.days, 7), start = r.to - n * DAY;
+    for(let i = 0; i < n; i++){ const a = start + i * DAY; bars.push({ label: ymd(a), total: tot(a, a + DAY).n }); }
+  } else {
+    const d = new Date(r.from + RIYADH);
+    for(let m = 0; m < 12; m++){
+      const a = Date.UTC(d.getUTCFullYear(), m, 1) - RIYADH, b = Date.UTC(d.getUTCFullYear(), m + 1, 1) - RIYADH;
+      if(a >= r.to) break;
+      bars.push({ label: ymd(a).slice(0, 7), total: tot(a, b).n });
+    }
+  }
+  bars.forEach(b => { b.totalText = sar(b.total); });
+  return { connected: liteConnected, total: cur.n, totalText: sar(cur.n), count: cur.c, prevTotal: prev.n, prevTotalText: sar(prev.n),
+    waiting: db.prepare(`SELECT COUNT(*) n FROM pay_links WHERE status='ACTIVE'`).get().n, bars };
+}
+
+function tasksBlock(r, now = Date.now()){
+  const open = db.prepare(`SELECT t.id, t.dept, t.priority, t.created_at, t.assigned_id, t.due_at,
+      (SELECT COUNT(*) FROM task_assignees a WHERE a.task_id = t.id) AS team
+    FROM tasks t WHERE t.status NOT IN ('COMPLETED','CANCELLED')`).all();
+  const late = t => t.due_at ? now > t.due_at : (now - t.created_at) > (SHARED.SLA_MIN[t.priority] || SHARED.SLA_MIN.Normal) * 60000;
+  const byDept = {};
+  open.forEach(t => { byDept[t.dept] = (byDept[t.dept] || 0) + 1; });
+  const done = (a, b) => db.prepare(`SELECT COUNT(*) n, AVG(completed_at - created_at) avg FROM tasks WHERE status='COMPLETED' AND completed_at >= ? AND completed_at < ?`).get(a, b);
+  const cur = done(r.from, r.to), prev = done(r.prevFrom, r.prevTo);
+  return { open: open.length, overdue: open.filter(late).length, unassigned: open.filter(t => !t.assigned_id && !t.team).length,
+    completed: cur.n, prevCompleted: prev.n, avgMinutes: cur.avg ? Math.round(cur.avg / 60000) : null,
+    byDept: Object.entries(byDept).sort((a, b) => b[1] - a[1]).map(([dept, n]) => ({ dept, open: n })) };
+}
+
+function rateObj(x){
+  return { id: x.id, hotelId: x.hotel_id, own: !!x.own, hotel: x.own ? 'NAS Hotel' : (x.hotel_name || '—'), stayDate: x.stay_date, source: x.source,
+    roomType: x.room_type || '', mealPlan: x.meal_plan || '', refundable: x.refundable == null ? null : !!x.refundable,
+    price: x.price, priceText: sar(x.price), enteredAt: x.entered_at };
+}
+// Latest rate per hotel (and NAS) for one stay date.
+function competitorBlock(stayDate){
+  const date = stayDate || (db.prepare('SELECT stay_date FROM comp_rates WHERE stay_date >= ? ORDER BY stay_date LIMIT 1').get(ymd(Date.now())) || {}).stay_date
+    || (db.prepare('SELECT stay_date FROM comp_rates ORDER BY stay_date DESC LIMIT 1').get() || {}).stay_date || ymd(Date.now());
+  const rows = db.prepare(`SELECT r.*, h.name hotel_name FROM comp_rates r LEFT JOIN comp_hotels h ON h.id = r.hotel_id
+    WHERE r.stay_date = ? AND r.id IN (SELECT MAX(id) FROM comp_rates WHERE stay_date = ? GROUP BY own, hotel_id) ORDER BY r.own DESC, r.price`).all(date, date).map(rateObj);
+  const comp = rows.filter(x => !x.own), own = rows.find(x => x.own) || null;
+  const prices = comp.map(x => x.price);
+  const avg = prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : null;
+  return { connected: false, source: rows.length ? 'manual' : 'none', stayDate: date, hotels: db.prepare('SELECT COUNT(*) n FROM comp_hotels WHERE active=1').get().n,
+    own, rows, minText: prices.length ? sar(Math.min(...prices)) : null, maxText: prices.length ? sar(Math.max(...prices)) : null,
+    avg, avgText: avg != null ? sar(avg) : null, diffPct: own && avg ? Math.round((own.price - avg) / avg * 1000) / 10 : null,
+    lastUpdated: rows.reduce((m, x) => Math.max(m, x.enteredAt), 0) || null };
+}
+
+function integrationsList(liteConnected){
+  return [
+    { key: 'lite', name: 'Lite payments', status: liteConnected ? 'connected' : 'not_connected', note: liteConnected ? 'Payment links and webhook' : 'Set LITE_API_KEY in Railway' },
+    { key: 'jaras', name: 'Jaras PMS', status: 'not_connected', note: 'Phase 2 · Night Audit figures are entered by hand until then' },
+    { key: 'google', name: 'Google reviews', status: 'not_connected', note: 'Phase 3 · needs Google Business Profile API approval' },
+    { key: 'rates', name: 'Competitor rates', status: 'not_connected', note: 'Phase 4 · rates are entered by hand until a provider is chosen' },
+    { key: 'social', name: 'Social media', status: 'not_connected', note: 'Phase 4 · Meta, YouTube and others' },
+  ];
+}
+
+const int = (v, max) => { const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= max ? n : null; };
+const money = v => { if(v === '' || v == null) return null; const n = Math.round(Number(String(v).replace(/,/g, '')) * 100); return Number.isFinite(n) && n >= 0 && n <= 1e10 ? n : NaN; };
+const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && !isNaN(Date.parse(s + 'T00:00:00Z'));
+const csvCell = v => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) || /^[=+\-@]/.test(s) ? '"' + (/^[=+\-@]/.test(s) ? "'" : '') + s.replace(/"/g, '""') + '"' : s; };
+
+function register({ route, authenticate, sendJSON, readBody, liteConnected }){
+  const me = (req, res, perm) => {
+    if(!enabled()){ sendJSON(res, 404, { error: 'The Management Dashboard is switched off.' }); return null; }
+    const a = authenticate(req); if(!a){ sendJSON(res, 401, { error: 'Not authenticated.' }); return null; }
+    if(!PERMS.can(a.user, 'mgmt.view') || (perm && !PERMS.can(a.user, perm))){ sendJSON(res, 403, { error: 'You do not have access to this part of the Management Dashboard.' }); return null; }
+    return a.user;
+  };
+  const lite = () => { try{ return !!liteConnected(); }catch(e){ return false; } };
+  const q = req => new URL(req.url, 'http://x').searchParams;
+
+  route('GET', /^\/api\/mgmt\/overview$/, async (req, res) => {
+    const u = me(req, res); if(!u) return;
+    const r = range(q(req).get('period'));
+    sendJSON(res, 200, {
+      period: r.period, from: ymd(r.from), to: ymd(r.to - 1), generatedAt: Date.now(), user: { name: u.name, role: u.role },
+      can: { revenue: PERMS.can(u, 'mgmt.revenue'), competitors: PERMS.can(u, 'mgmt.competitors'), payments: PERMS.can(u, 'payments.reports') },
+      revenue: PERMS.can(u, 'mgmt.revenue') ? revenueBlock(r) : null,
+      payments: PERMS.can(u, 'payments.reports') ? paymentsBlock(r, lite()) : null,
+      tasks: tasksBlock(r),
+      competitors: competitorBlock(),
+      integrations: integrationsList(lite()),
+    });
+  });
+
+  // Night Audit figures typed in by hand (until Jaras is connected).
+  route('GET', /^\/api\/mgmt\/revenue$/, async (req, res) => {
+    const u = me(req, res, 'mgmt.revenue'); if(!u) return;
+    const r = range(q(req).get('period') || 'month');
+    const days = db.prepare('SELECT * FROM mgmt_daily_stats WHERE business_date >= ? AND business_date < ? ORDER BY business_date DESC').all(ymd(r.from), ymd(r.to)).map(d => {
+      const avail = (d.rooms_total || 0) - (d.rooms_ooo || 0);
+      return { date: d.business_date, roomsTotal: d.rooms_total, roomsOccupied: d.rooms_occupied, roomsOoo: d.rooms_ooo, roomRevenueText: sar(d.room_revenue || 0), totalRevenueText: sar(d.total_revenue || 0),
+        occupancy: avail > 0 ? Math.round(d.rooms_occupied / avail * 1000) / 10 : null, adrText: d.rooms_occupied ? sar(Math.round(d.room_revenue / d.rooms_occupied)) : null,
+        arrivals: d.arrivals, departures: d.departures, source: d.source, enteredAt: d.entered_at };
+    });
+    sendJSON(res, 200, { period: r.period, summary: revenueBlock(r), days });
+  });
+  route('POST', /^\/api\/mgmt\/revenue$/, async (req, res) => {
+    const u = me(req, res, 'mgmt.revenue'); if(!u) return;
+    const b = await readBody(req);
+    const v = { date: String(b.date || ''), rt: int(b.roomsTotal, 2000), ro: int(b.roomsOccupied, 2000), ooo: int(b.roomsOoo || 0, 2000), rr: money(b.roomRevenue), tr: money(b.totalRevenue), arr: int(b.arrivals || 0, 2000), dep: int(b.departures || 0, 2000) };
+    const errs = [];
+    if(!isDate(v.date) || v.date > ymd(Date.now())) errs.push('Choose the business date (today or earlier).');
+    if(v.rt == null || v.rt < 1) errs.push('Enter the total number of rooms.');
+    if(v.ro == null) errs.push('Enter the occupied rooms.');
+    if(v.ooo == null) errs.push('Out-of-order rooms must be a whole number.');
+    if(v.rt != null && v.ro != null && v.ooo != null && v.ro + v.ooo > v.rt) errs.push('Occupied + out-of-order rooms cannot be more than the total rooms.');
+    if(v.rr == null || Number.isNaN(v.rr)) errs.push('Enter the room revenue (SAR).');
+    if(Number.isNaN(v.tr) || v.tr == null) errs.push('Enter the total revenue (SAR).');
+    if(v.rr != null && v.tr != null && !Number.isNaN(v.rr) && !Number.isNaN(v.tr) && v.tr < v.rr) errs.push('Total revenue cannot be less than room revenue.');
+    if(v.arr == null || v.dep == null) errs.push('Arrivals and departures must be whole numbers.');
+    if(errs.length) return sendJSON(res, 400, { error: errs.join(' ') });
+    const now = Date.now();
+    db.prepare(`INSERT INTO mgmt_daily_stats (business_date, rooms_total, rooms_occupied, rooms_ooo, room_revenue, total_revenue, arrivals, departures, audit_done_at, source, entered_by, entered_at)
+      VALUES (?,?,?,?,?,?,?,?,?,'manual',?,?)
+      ON CONFLICT(business_date) DO UPDATE SET rooms_total=excluded.rooms_total, rooms_occupied=excluded.rooms_occupied, rooms_ooo=excluded.rooms_ooo, room_revenue=excluded.room_revenue,
+        total_revenue=excluded.total_revenue, arrivals=excluded.arrivals, departures=excluded.departures, audit_done_at=excluded.audit_done_at, source='manual', entered_by=excluded.entered_by, entered_at=excluded.entered_at`)
+      .run(v.date, v.rt, v.ro, v.ooo, v.rr, v.tr, v.arr, v.dep, now, u.id, now);
+    AUDIT.logAudit(u.id, 'mgmt.revenue.save', 'mgmt_daily_stats', v.date, `rooms ${v.ro}/${v.rt} · room revenue ${sar(v.rr)} SAR`);
+    sendJSON(res, 200, { ok: true });
+  });
+
+  // Competitor hotels and rates (typed in by hand until a provider is connected).
+  route('GET', /^\/api\/mgmt\/competitors$/, async (req, res) => {
+    const u = me(req, res); if(!u) return;
+    const d = q(req).get('date');
+    const date = isDate(d) ? d : null;
+    const block = competitorBlock(date);
+    const history = db.prepare(`SELECT r.*, h.name hotel_name FROM comp_rates r LEFT JOIN comp_hotels h ON h.id = r.hotel_id ORDER BY r.id DESC LIMIT 60`).all().map(rateObj);
+    sendJSON(res, 200, { canEdit: PERMS.can(u, 'mgmt.competitors'), hotels: db.prepare('SELECT id, name FROM comp_hotels WHERE active=1 ORDER BY name').all(),
+      sources: SOURCES, meals: MEALS, summary: block, history });
+  });
+  route('POST', /^\/api\/mgmt\/competitors\/hotels$/, async (req, res) => {
+    const u = me(req, res, 'mgmt.competitors'); if(!u) return;
+    const b = await readBody(req);
+    const name = String(b.name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    if(name.length < 2) return sendJSON(res, 400, { error: 'Enter the hotel name.' });
+    if(db.prepare('SELECT 1 FROM comp_hotels WHERE active=1 AND lower(name)=lower(?)').get(name)) return sendJSON(res, 400, { error: 'This hotel is already on the list.' });
+    const id = db.prepare('INSERT INTO comp_hotels (name, active, created_by, created_at) VALUES (?,1,?,?)').run(name, u.id, Date.now()).lastInsertRowid;
+    AUDIT.logAudit(u.id, 'mgmt.competitor.add', 'comp_hotel', id, name);
+    sendJSON(res, 200, { ok: true, id: Number(id) });
+  });
+  route('POST', /^\/api\/mgmt\/competitors\/hotels\/(\d+)\/remove$/, async (req, res, p) => {
+    const u = me(req, res, 'mgmt.competitors'); if(!u) return;
+    const h = db.prepare('SELECT * FROM comp_hotels WHERE id=? AND active=1').get(Number(p[0]));
+    if(!h) return sendJSON(res, 404, { error: 'Hotel not found.' });
+    db.prepare('UPDATE comp_hotels SET active=0 WHERE id=?').run(h.id);   // kept for the price history
+    AUDIT.logAudit(u.id, 'mgmt.competitor.remove', 'comp_hotel', h.id, h.name);
+    sendJSON(res, 200, { ok: true });
+  });
+  route('POST', /^\/api\/mgmt\/competitors\/rates$/, async (req, res) => {
+    const u = me(req, res, 'mgmt.competitors'); if(!u) return;
+    const b = await readBody(req);
+    const own = !!b.own;
+    const hotel = own ? null : db.prepare('SELECT * FROM comp_hotels WHERE id=? AND active=1').get(Number(b.hotelId));
+    const price = money(b.price);
+    const errs = [];
+    if(!own && !hotel) errs.push('Choose the hotel.');
+    if(!isDate(b.stayDate)) errs.push('Choose the stay date.');
+    if(!SOURCES.includes(b.source)) errs.push('Choose where the rate was seen.');
+    if(price == null || Number.isNaN(price) || price < 100 || price > 10000000) errs.push('Enter a price between 1 and 100,000 SAR.');
+    if(b.mealPlan && !MEALS.includes(b.mealPlan)) errs.push('Choose a meal plan from the list.');
+    if(errs.length) return sendJSON(res, 400, { error: errs.join(' ') });
+    const id = db.prepare('INSERT INTO comp_rates (hotel_id, own, stay_date, source, room_type, meal_plan, refundable, price, entered_by, entered_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(hotel ? hotel.id : null, own ? 1 : 0, b.stayDate, b.source, String(b.roomType || '').trim().slice(0, 60) || null, b.mealPlan || null,
+        b.refundable === true ? 1 : b.refundable === false ? 0 : null, price, u.id, Date.now()).lastInsertRowid;
+    AUDIT.logAudit(u.id, 'mgmt.rate.add', 'comp_rate', id, `${own ? 'NAS Hotel' : hotel.name} ${b.stayDate} ${sar(price)} SAR (${b.source})`);
+    sendJSON(res, 200, { ok: true, id: Number(id) });
+  });
+
+  // Lite payments report (+ CSV download).
+  route('GET', /^\/api\/mgmt\/payments$/, async (req, res) => {
+    const u = me(req, res, 'payments.reports'); if(!u) return;
+    const r = range(q(req).get('period') || 'month');
+    const rows = db.prepare(`SELECT ref, purpose, guest_name, room, amount, refunded_amount, currency, status, created_at, paid_at, method FROM pay_links
+      WHERE (paid_at >= ? AND paid_at < ?) OR (paid_at IS NULL AND created_at >= ? AND created_at < ?) ORDER BY COALESCE(paid_at, created_at) DESC LIMIT 2000`).all(r.from, r.to, r.from, r.to);
+    if(q(req).get('format') === 'csv'){
+      const head = ['Reference', 'Purpose', 'Guest', 'Room', 'Amount (SAR)', 'Refunded (SAR)', 'Status', 'Created (Riyadh)', 'Paid (Riyadh)', 'Method'];
+      const t = ms => ms ? new Date(ms + RIYADH).toISOString().slice(0, 16).replace('T', ' ') : '';
+      const body = rows.map(x => [x.ref, x.purpose, x.guest_name, x.room, sar(x.amount), sar(x.refunded_amount), x.status, t(x.created_at), t(x.paid_at), x.method].map(csvCell).join(','));
+      const csv = '﻿' + [head.join(',')].concat(body).join('\r\n');
+      AUDIT.logAudit(u.id, 'mgmt.payments.export', 'pay_links', null, `${r.period} · ${rows.length} rows`);
+      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="nas-payments-${ymd(r.from)}-to-${ymd(r.to - 1)}.csv"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(csv);
+    }
+    sendJSON(res, 200, { period: r.period, summary: paymentsBlock(r, lite()),
+      rows: rows.slice(0, 300).map(x => ({ ref: x.ref, purpose: x.purpose, guest: x.guest_name, room: x.room, amountText: sar(x.amount), refundedText: sar(x.refunded_amount), status: x.status, createdAt: x.created_at, paidAt: x.paid_at, method: x.method })) });
+  });
+
+  route('GET', /^\/api\/mgmt\/integrations$/, async (req, res) => {
+    const u = me(req, res); if(!u) return;
+    sendJSON(res, 200, { canManage: PERMS.can(u, 'integrations.manage'), integrations: integrationsList(lite()) });
+  });
+}
+
+module.exports = { register, enabled, range, ymd, SOURCES, MEALS };
