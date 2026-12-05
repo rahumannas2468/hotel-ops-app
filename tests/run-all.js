@@ -145,6 +145,8 @@ SPEC_ENV['payments.spec.js'] = { LITE_API_KEY: 'sk_sandbox_ci_dummy', LITE_API_B
 // Coffee Shop menu + payment at checkout (2026-11): fake Lite on 127.0.0.1:18762, dummy key / secret (test only).
 SPECS.push('guestpay.spec.js');
 SPEC_ENV['guestpay.spec.js'] = { GUEST_QR_ENABLED: '1', GUEST_QR_BASE_URL: 'https://guest.test.local', LITE_API_KEY: 'sk_sandbox_ci_dummy', LITE_API_BASE: 'http://127.0.0.1:18762', LITE_ALLOW_LOCAL_TEST: '1', LITE_WEBHOOK_SECRET: 'ci-webhook-secret', PAY_POLL_MS: '2000' };
+// Management Dashboard Phase 1 (2026-12): own line.
+SPECS.push('management.spec.js');
 
 (async () => {
   let allPassed = true;
