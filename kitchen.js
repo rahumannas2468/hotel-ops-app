@@ -268,6 +268,10 @@ function register({ route, authenticate, sendJSON }) {
     const gz = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
     res.writeHead(200, { ...PAGE_HEADERS, ...(gz ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {}) }); res.end(gz ? PAGE_GZ : PAGE);
   }));
+  route('GET', /^\/api\/kc\/access$/, wrap(async (req, res) => {
+    const a = authenticate(req); if (!a) throw httpErr(401, 'not-signed-in');
+    sendJSON(res, 200, { role: kitchenRole(a.user) });
+  }));
   route('GET', /^\/api\/kc\/state$/, wrap(async (req, res) => { const u = who(req); sendJSON(res, 200, { user: kuser(u, u.role), ...loadState() }); }));
   route('GET', /^\/api\/kc\/changes$/, wrap(async (req, res) => {
     who(req); const url = new URL(req.url, 'http://x');
