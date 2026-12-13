@@ -356,6 +356,8 @@ function serveStatic(req, res, urlPath){
   if(/^\/g\/[A-Za-z0-9_-]{16,64}\/?$/.test(urlPath)) rel = '/guest/index.html';
   // Management Dashboard (2026-12): opened in its own window from the OPS app.
   if(urlPath === '/management' || urlPath === '/management/') rel = '/management/index.html';
+  // Online Booking (2026-12): Booking Manager page, opened from OPS and from booking alerts.
+  if(urlPath === '/booking-admin' || urlPath === '/booking-admin/') rel = '/booking-admin/index.html';
   // Plans calendar (2026-12): opened in its own window from the OPS app.
   if(urlPath === '/plans' || urlPath === '/plans/') rel = '/plans/index.html';
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
