@@ -10,6 +10,9 @@
    - Shared: every account with the permission sees the same plans; each
      plan keeps who created it, every status change and every comment.
    - Status: Planning → Processing → In progress → Done, or On hold.
+   - Status changes notify every other account that can use the calendar
+     (OPS notification bell + phone push when push is set up); the person
+     who made the change is not notified.
    - Nothing is deleted: there is no delete route; history is append-only.
    - Access: permission "plans.view" (Owner / Admin always; no other role by
      default). Checked on the server for every route.
@@ -20,6 +23,8 @@ const { db } = require('./db');
 const PERMS = require('./permissions');
 const AUDIT = require('./audit');
 const SHARED = require('./shared-data');
+const NOTIFY = require('./notify');
+const PUSH = require('./push');
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS plan_items (
@@ -105,6 +110,21 @@ function readFields(b, current){
   return { v, errors };
 }
 
+// Tell everyone else who can use the calendar that a plan changed status.
+function notifyStatus(plan, from, to, actor){
+  const who = actor.name || actor.id;
+  const msg = `Plan "${plan.title.slice(0, 80)}": ${STATUS_LABEL[from] || from} → ${STATUS_LABEL[to]} (by ${who})`;
+  let users = [];
+  try{ users = db.prepare("SELECT id, role, status FROM users WHERE status='ACTIVE'").all(); }catch(e){ return 0; }
+  let n = 0;
+  for(const x of users){
+    if(x.id === actor.id || !PERMS.can(x, 'plans.view')) continue;
+    try{ NOTIFY.notifyUser(x.id, 'plan_status', msg, { refType: 'plan', refId: plan.id }); n++; }catch(e){}
+    Promise.resolve().then(() => PUSH.sendToUser(x.id, { title: 'Plans calendar', body: msg, tag: 'plan-' + plan.id, url: '/plans' })).catch(() => {});
+  }
+  return n;
+}
+
 function register({ route, authenticate, sendJSON, readBody }){
   const me = (req, res) => {
     if(!enabled()){ sendJSON(res, 404, { error: 'The Plans calendar is switched off.' }); return null; }
@@ -174,6 +194,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     db.prepare('UPDATE plan_items SET status=?, updated_by=?, updated_at=? WHERE id=?').run(b.status, u.id, Date.now(), r.id);
     history(r.id, 'status', `${STATUS_LABEL[r.status] || r.status} → ${STATUS_LABEL[b.status]}`, u.id);
     AUDIT.logAudit(u.id, 'plans.status', 'plan', r.id, `${r.status} → ${b.status}`);
+    notifyStatus(r, r.status, b.status, u);
     sendJSON(res, 200, { ok: true, plan: itemObj(getItem(r.id)) });
   });
   // Add a comment.
