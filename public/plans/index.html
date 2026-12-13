@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>NAS Plans calendar</title>
+<link rel="icon" href="/icons/favicon-32.png">
+<link rel="stylesheet" href="/plans/plans.css">
+</head>
+<body>
+<!-- Plans calendar (2026-12). Opened in its own window from the OPS app.
+     Same sign-in as OPS (the OPS session token); the server checks the
+     plans.view permission on every request. Phone: week strip + numbered
+     list of the chosen day. Computer (>= 900 px): Teams-style week grid with
+     numbered rows under each date, and a details panel on the right. -->
+<header class="top">
+  <a class="back" href="/" title="Back to OPS" aria-label="Back to OPS">←</a>
+  <span class="logo">N</span>
+  <b class="title">Plans calendar</b>
+  <span class="nav-btns"><button class="btn" id="bToday">Today</button><button class="btn" id="bPrev" aria-label="Previous">‹</button><button class="btn" id="bNext" aria-label="Next">›</button></span>
+  <span class="range" id="range"></span>
+  <span class="grow"></span>
+  <span class="seg" id="views"></span>
+  <button class="btn p" id="bNew">+ New plan</button>
+  <a class="btn back-wide" href="/">← Back to OPS</a>
+</header>
+<div class="bar2"><span class="range-phone" id="rangePhone"></span><span class="seg seg-phone" id="viewsPhone"></span></div>
+<div class="filters"><div class="chips" id="chips"></div></div>
+<div class="body">
+  <main id="main"><div class="empty">Loading…</div></main>
+  <aside class="panel" id="panel"><div class="empty">Choose a plan to see its details.</div></aside>
+</div>
+<button class="fab" id="fab" aria-label="New plan">+</button>
+<div class="sheet" id="sheet" hidden><div class="sheet-bg" id="sheetBg"></div><div class="sheet-box" id="sheetBox"></div></div>
+<div class="toast" id="toast"></div>
+<script src="/plans/plans.js"></script>
+</body>
+</html>
