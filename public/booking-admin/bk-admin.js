@@ -71,6 +71,7 @@ function vBookings(){
       + '<div class="row"><span>' + day(b.checkIn) + ' → ' + day(b.checkOut) + ' · ' + b.nights + ' night' + (b.nights > 1 ? 's' : '') + ' · ' + b.adults + ' adult' + (b.adults > 1 ? 's' : '') + '</span><b>' + esc(b.totalText) + ' SAR</b></div>'
       + '<div class="meta">' + esc(b.ref) + ' · <span dir="ltr">' + esc(b.guest.phone || '') + '</span> · ' + esc(b.guest.email || '') + ' · ' + (b.lang === 'ar' ? 'Arabic' : 'English') + ' · booked ' + when(b.createdAt)
       + (b.discount ? ' · discount ' + sar(b.discount) + ' SAR (' + esc(b.discountLabel || '') + ')' : '') + '</div>'
+      + (b.guest.idType ? '<div class="meta">' + esc(b.guest.idType) + ': <span dir="ltr">' + esc(b.guest.idNumber) + '</span></div>' : '')
       + (b.notes ? '<div class="meta">Request: ' + esc(b.notes) + '</div>' : '')
       + (b.status === 'CANCELLED' ? '<div class="meta">Cancelled by ' + esc(b.cancelledBy) + ' · ' + esc(b.cancelReason) + ' · ' + when(b.cancelledAt) + '</div>' : '')
       + (b.pmsEnteredAt ? '<div class="meta">Entered in Jaras by ' + esc(b.pmsEnteredBy) + ' · ' + when(b.pmsEnteredAt) + '</div>' : '')
