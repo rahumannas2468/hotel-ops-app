@@ -142,11 +142,14 @@ CREATE INDEX IF NOT EXISTS idx_bk_bookings_status ON bk_bookings(status);
 for(const [col, type] of [['id_type', 'TEXT'], ['id_number', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }
-const ID_TYPES = { national_id: 'National ID', iqama: 'Iqama', passport: 'Passport' };
+// Account / guest-cancel columns (owned by guest-accounts.js, created here too so either module can load first).
+for(const [col, type] of [['guest_id', 'INTEGER'], ['cancelled_by_guest', 'INTEGER'], ['refund_due', 'INTEGER']]){
+  if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
+}
+const ID_TYPES = { national_id: 'National ID', passport: 'Passport' };
 function cleanId(type, raw){
   const v = String(raw || '').toUpperCase().replace(/[\s-]/g, '');
-  if(type === 'national_id') return /^1\d{9}$/.test(v) ? v : null;
-  if(type === 'iqama') return /^2\d{9}$/.test(v) ? v : null;
+  if(type === 'national_id') return /^[12]\d{9}$/.test(v) ? v : null; // Saudi ID (1…) or resident ID (2…), 10 digits
   if(type === 'passport') return /^[A-Z0-9]{5,20}$/.test(v) ? v : null;
   return null;
 }
@@ -345,6 +348,7 @@ async function onPayLink(l){
     if(!r.changes) return;
     AUDIT.logAudit('system', free ? 'booking.confirmed' : 'booking.paid_no_room', 'booking', b.id, `${b.ref} ${sar(b.total)} SAR`);
     await notifyStaff(getBooking(b.id), free ? `New online booking · ${sar(b.total)} SAR` : `⚠ Paid but no room free · refund or move · ${b.ref}`);
+    if(free){ try{ await require('./guest-accounts').bookingConfirmedMail(getBooking(b.id)); }catch(e){ console.error('booking mail', e && e.message); } }
   } else if(['EXPIRED', 'DISABLED', 'CANCELLED'].includes(l.status) && b.status === 'PENDING'){
     db.prepare(`UPDATE bk_bookings SET status='EXPIRED' WHERE id=? AND status='PENDING'`).run(b.id);
   }
@@ -375,7 +379,7 @@ function sendPublic(req, res, status, obj){
   const origin = String(req.headers.origin || '');
   const h = { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Vary': 'Origin' };
-  if(origin && allowedOrigins().includes(origin)) h['Access-Control-Allow-Origin'] = origin;
+  if(origin && allowedOrigins().includes(origin)){ h['Access-Control-Allow-Origin'] = origin; h['Access-Control-Allow-Credentials'] = 'true'; }
   res.writeHead(status, h); res.end(body);
 }
 const hits = new Map();
@@ -393,7 +397,8 @@ function bookingObj(b){
     guest: { firstName: b.first_name, lastName: b.last_name, phone: b.phone ? '+' + b.phone_cc + b.phone : null, email: b.email, idType: b.id_type ? ID_TYPES[b.id_type] || b.id_type : null, idNumber: b.id_number || null }, notes: b.notes, lang: b.lang,
     nightly: safeJson(b.nightly, []), subtotal: b.subtotal, discount: b.discount, discountLabel: b.discount_label, couponCode: b.coupon_code, tax: b.tax, total: b.total, totalText: sar(b.total), currency: b.currency,
     status: b.status, payLinkId: b.pay_link_id, holdUntil: b.hold_until, createdAt: b.created_at, confirmedAt: b.confirmed_at,
-    cancelledAt: b.cancelled_at, cancelledBy: b.cancelled_by, cancelReason: b.cancel_reason, pmsEnteredAt: b.pms_entered_at, pmsEnteredBy: b.pms_entered_by };
+    cancelledAt: b.cancelled_at, cancelledBy: b.cancelled_by, cancelReason: b.cancel_reason, pmsEnteredAt: b.pms_entered_at, pmsEnteredBy: b.pms_entered_by,
+    account: !!b.guest_id, cancelledByGuest: !!b.cancelled_by_guest, refundDue: b.refund_due || 0 };
 }
 function publicQuote(q){
   if(!q.available) return { type: q.type, available: false, reason: q.reason, minNights: q.minNights || undefined };
@@ -488,6 +493,7 @@ function register({ route, authenticate, sendJSON, readBody }){
       return sendPublic(req, res, 502, { error: 'payment_unavailable' });
     }
     db.prepare('UPDATE bk_bookings SET pay_link_id=? WHERE id=?').run(link.id, id);
+    try{ const gid = require('./guest-accounts').guestIdFromReq(req); if(gid) db.prepare('UPDATE bk_bookings SET guest_id=? WHERE id=?').run(gid, id); }catch(e){}
     AUDIT.logAudit('website', 'booking.created', 'booking', id, `${ref} ${t.code} ${b.checkIn}→${b.checkOut} ${sar(q.total)} SAR`);
     sendPublic(req, res, 201, { ref, paymentUrl: link.hosted_url, total: q.total, holdUntil: now + HOLD_MS });
   });
@@ -514,7 +520,7 @@ function register({ route, authenticate, sendJSON, readBody }){
       confirmedToday: db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(total),0) s FROM bk_bookings WHERE status='CONFIRMED' AND confirmed_at >= ?`).get(Date.parse(today + 'T00:00:00Z') - 3 * 3600000),
       arrivalsToday: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='CONFIRMED' AND check_in=?`).get(today).n,
       notInPms: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='CONFIRMED' AND pms_entered_at IS NULL`).get().n,
-      needsReview: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='PAID_NO_ROOM'`).get().n,
+      needsReview: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='PAID_NO_ROOM' OR refund_due > 0`).get().n,
     };
     sendJSON(res, 200, {
       user: { name: u.name, role: u.role }, can: { act: PERMS.can(u, 'booking.act'), rates: PERMS.can(u, 'booking.rates'), offers: PERMS.can(u, 'booking.offers') },
@@ -530,7 +536,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     const u = me(req, res, 'booking.view'); if(!u) return;
     const f = new URL(req.url, 'http://x').searchParams.get('filter') || 'UPCOMING';
     const today = todayYmd();
-    const where = { UPCOMING: `status IN ('CONFIRMED','PAID_NO_ROOM') AND check_out >= '${today}'`, TODO: `(status='CONFIRMED' AND pms_entered_at IS NULL) OR status='PAID_NO_ROOM'`,
+    const where = { UPCOMING: `status IN ('CONFIRMED','PAID_NO_ROOM') AND check_out >= '${today}'`, TODO: `(status='CONFIRMED' AND pms_entered_at IS NULL) OR status='PAID_NO_ROOM' OR refund_due > 0`,
       PENDING: `status='PENDING'`, ALL: '1=1', CANCELLED: `status IN ('CANCELLED','EXPIRED','FAILED')` }[f] || '1=1';
     const order = f === 'UPCOMING' ? 'check_in, id' : 'id DESC';
     sendJSON(res, 200, { bookings: db.prepare(`SELECT * FROM bk_bookings WHERE ${where} ORDER BY ${order} LIMIT 300`).all().map(bookingObj) });
@@ -552,6 +558,15 @@ function register({ route, authenticate, sendJSON, readBody }){
     db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=? WHERE id=?`).run(Date.now(), u.name, reason, b.id);
     AUDIT.logAudit(u.id, 'booking.cancel', 'booking', b.id, `${b.ref} · ${reason}`);
     sendJSON(res, 200, { booking: bookingObj(getBooking(b.id)), note: 'The room is free again. Any refund is done in Payments (Refund), by someone allowed to refund.' });
+  });
+
+  route('POST', /^\/api\/booking\/admin\/bookings\/(\d+)\/refunded$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.act'); if(!u) return;
+    const b = getBooking(Number(p[0])); if(!b) return sendJSON(res, 404, { error: 'Not found.' });
+    if(!(b.refund_due > 0)) return sendJSON(res, 409, { error: 'No refund is due on this booking.' });
+    db.prepare('UPDATE bk_bookings SET refund_due=0 WHERE id=?').run(b.id);
+    AUDIT.logAudit(u.id, 'booking.refund_done', 'booking', b.id, `${b.ref} ${sar(b.refund_due)} SAR`);
+    sendJSON(res, 200, { booking: bookingObj(getBooking(b.id)) });
   });
 
   // ---- rates & settings (booking.rates)
@@ -706,4 +721,4 @@ function register({ route, authenticate, sendJSON, readBody }){
   });
 }
 
-module.exports = { register, start, tick, quote, onPayLink, settingsObj, normPhone, _nightsOf: nightsOf };
+module.exports = { register, start, tick, quote, onPayLink, settingsObj, normPhone, notifyStaff, _nightsOf: nightsOf };
