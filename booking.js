@@ -1,0 +1,695 @@
+'use strict';
+/* =========================================================
+   Online Booking — NAS Hotel's own booking engine (2026-12)
+
+   The hotel website (EN/AR) asks this server for availability and prices,
+   creates a booking and sends the guest to Lite's hosted payment page
+   (payments.js createInternal). The booking is CONFIRMED only when
+   payments.js has checked with Lite itself that the link is PAID
+   (onLinkChange) — never because a browser or redirect says so.
+
+   - Prices, offers, coupons and the number of rooms sold online are set by
+     the hotel in the Booking Manager page (/booking-admin/). Every price is
+     calculated here on the server; the website only displays it.
+   - A new booking holds the room while the guest pays (BOOKING_HOLD = the
+     Lite link's life, 1 hour). Unpaid holds are released automatically.
+   - Inventory is an online allotment: "rooms of this type we sell online".
+     There is no channel manager: keep the OTA allotments separate, or close
+     dates here (stop-sell) when the hotel is full.
+   - Public API lives under /api/guest/booking/* so it also works on the
+     guest domain (GUEST_HOST). Browsers may call it only from the origins in
+     BOOKING_ALLOWED_ORIGINS (comma separated). Requests are "simple" CORS
+     requests (GET, or POST with text/plain), so no pre-flight is needed.
+   - Switched off until the Owner turns "Online booking open" on.
+   - Additive only: new tables bk_*; no existing table is changed.
+   ========================================================= */
+const crypto = require('crypto');
+const { db } = require('./db');
+const PERMS = require('./permissions');
+const PUSH = require('./push');
+const AUDIT = require('./audit');
+const PAY = require('./payments');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS bk_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+CREATE TABLE IF NOT EXISTS bk_room_types (
+  code TEXT PRIMARY KEY,
+  name_en TEXT NOT NULL,
+  name_ar TEXT NOT NULL,
+  units INTEGER NOT NULL DEFAULT 0,
+  max_adults INTEGER NOT NULL DEFAULT 2,
+  base_rate INTEGER,
+  weekend_rate INTEGER,
+  active INTEGER NOT NULL DEFAULT 1,
+  sort INTEGER NOT NULL DEFAULT 0,
+  updated_by TEXT,
+  updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS bk_rates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room_type TEXT NOT NULL,
+  from_date TEXT NOT NULL,
+  to_date TEXT NOT NULL,
+  rate INTEGER NOT NULL,
+  min_nights INTEGER,
+  note TEXT,
+  created_by TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bk_closures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room_type TEXT,
+  from_date TEXT NOT NULL,
+  to_date TEXT NOT NULL,
+  reason TEXT,
+  created_by TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bk_offers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name_en TEXT NOT NULL,
+  name_ar TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  value INTEGER NOT NULL,
+  stay_from TEXT, stay_to TEXT,
+  book_from TEXT, book_to TEXT,
+  room_types TEXT,
+  min_nights INTEGER NOT NULL DEFAULT 1,
+  min_lead_days INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT, created_at INTEGER NOT NULL,
+  updated_by TEXT, updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS bk_coupons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  value INTEGER NOT NULL,
+  valid_from TEXT, valid_to TEXT,
+  stay_from TEXT, stay_to TEXT,
+  room_types TEXT,
+  min_nights INTEGER NOT NULL DEFAULT 1,
+  max_uses INTEGER,
+  once_per_phone INTEGER NOT NULL DEFAULT 1,
+  note TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT, created_at INTEGER NOT NULL,
+  updated_by TEXT, updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS bk_bookings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ref TEXT NOT NULL UNIQUE,
+  room_type TEXT NOT NULL,
+  check_in TEXT NOT NULL,
+  check_out TEXT NOT NULL,
+  nights INTEGER NOT NULL,
+  adults INTEGER NOT NULL,
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL,
+  phone_cc TEXT, phone TEXT,
+  email TEXT,
+  notes TEXT,
+  lang TEXT,
+  nightly TEXT NOT NULL,
+  subtotal INTEGER NOT NULL,
+  discount INTEGER NOT NULL DEFAULT 0,
+  discount_label TEXT,
+  offer_id INTEGER,
+  coupon_id INTEGER,
+  coupon_code TEXT,
+  tax INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'SAR',
+  status TEXT NOT NULL,
+  pay_link_id INTEGER,
+  hold_until INTEGER,
+  created_at INTEGER NOT NULL,
+  confirmed_at INTEGER,
+  cancelled_at INTEGER,
+  cancelled_by TEXT,
+  cancel_reason TEXT,
+  pms_entered_at INTEGER,
+  pms_entered_by TEXT,
+  ip TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_bk_bookings_dates ON bk_bookings(room_type, check_in, check_out);
+CREATE INDEX IF NOT EXISTS idx_bk_bookings_status ON bk_bookings(status);
+`);
+
+/* ---------- defaults (no prices: the hotel enters them) ---------- */
+const DEFAULT_TYPES = [
+  ['suite', 'Luxury suite', 'جناح فاخر', 2, 1],
+  ['double', 'Double room', 'غرفة مزدوجة', 4, 2],
+  ['single', 'Single room', 'غرفة فردية', 2, 3],
+];
+{
+  const ins = db.prepare('INSERT OR IGNORE INTO bk_room_types (code, name_en, name_ar, units, max_adults, base_rate, weekend_rate, active, sort) VALUES (?,?,?,0,?,NULL,NULL,1,?)');
+  for(const [c, en, ar, ad, s] of DEFAULT_TYPES) ins.run(c, en, ar, ad, s);
+}
+const SETTING_DEFAULTS = {
+  open: '0',                 // online booking switched off until the Owner opens it
+  weekend_days: '[4,5]',     // nights that use the weekend rate (0=Sun … 6=Sat); Thu+Fri by default
+  prices_include_vat: '1',   // rates entered are what the guest pays
+  vat_percent: '15',
+  extra_fee_percent: '0',    // e.g. a municipality fee, if the hotel charges one
+  extra_fee_label_en: '', extra_fee_label_ar: '',
+  max_nights: '30', max_advance_days: '365', same_day_cutoff_hour: '22',
+  policy_en: '', policy_ar: '',
+};
+function setting(k){ const r = db.prepare('SELECT value FROM bk_settings WHERE key=?').get(k); return r ? r.value : SETTING_DEFAULTS[k]; }
+const num = (k) => Number(setting(k)) || 0;
+function settingsObj(){
+  const o = {}; for(const k of Object.keys(SETTING_DEFAULTS)) o[k] = setting(k);
+  return { open: o.open === '1', weekendDays: safeJson(o.weekend_days, [4, 5]), pricesIncludeVat: o.prices_include_vat === '1', vatPercent: Number(o.vat_percent) || 0,
+    extraFeePercent: Number(o.extra_fee_percent) || 0, extraFeeLabelEn: o.extra_fee_label_en, extraFeeLabelAr: o.extra_fee_label_ar,
+    maxNights: Number(o.max_nights) || 30, maxAdvanceDays: Number(o.max_advance_days) || 365, sameDayCutoffHour: Number(o.same_day_cutoff_hour), policyEn: o.policy_en, policyAr: o.policy_ar };
+}
+function safeJson(s, d){ try{ const v = JSON.parse(s); return v == null ? d : v; }catch(e){ return d; } }
+
+/* ---------- dates (hotel time = Asia/Riyadh, UTC+3, no DST) ---------- */
+const DAY = 86400000;
+const ymdRe = /^\d{4}-\d{2}-\d{2}$/;
+function validYmd(s){ if(!ymdRe.test(String(s || ''))) return false; const d = new Date(s + 'T00:00:00Z'); return !isNaN(d) && d.toISOString().slice(0, 10) === s; }
+const todayYmd = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+const riyadhHour = () => new Date(Date.now() + 3 * 3600000).getUTCHours();
+const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * DAY).toISOString().slice(0, 10);
+const diffDays = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / DAY);
+const dow = ymd => new Date(ymd + 'T00:00:00Z').getUTCDay();
+function nightsOf(checkIn, checkOut){ const out = []; for(let d = checkIn; d < checkOut; d = addDays(d, 1)) out.push(d); return out; }
+const inRange = (d, from, to) => (!from || d >= from) && (!to || d <= to);
+const sar = h => (h / 100).toFixed(2);
+
+/* ---------- inventory ---------- */
+function roomType(code){ return db.prepare('SELECT * FROM bk_room_types WHERE code=?').get(code); }
+function activeTypes(){ return db.prepare('SELECT * FROM bk_room_types WHERE active=1 ORDER BY sort, code').all(); }
+// Bookings that hold a room right now: confirmed ones, and unpaid ones still inside their hold.
+function soldOn(type, night, now, exceptId){
+  return db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE room_type=? AND check_in <= ? AND check_out > ? AND id != ?
+    AND (status='CONFIRMED' OR (status='PENDING' AND hold_until > ?))`).get(type, night, night, exceptId || 0, now).n;
+}
+function closedOn(type, night){
+  return !!db.prepare('SELECT 1 FROM bk_closures WHERE (room_type IS NULL OR room_type=?) AND from_date <= ? AND to_date >= ? LIMIT 1').get(type, night, night);
+}
+function rateRow(type, night){
+  return db.prepare('SELECT * FROM bk_rates WHERE room_type=? AND from_date <= ? AND to_date >= ? ORDER BY id DESC LIMIT 1').get(type, night, night);
+}
+function nightRate(t, night, weekend){
+  const r = rateRow(t.code, night);
+  if(r) return { rate: r.rate, minNights: r.min_nights || 0 };
+  const isWe = weekend.includes(dow(night));
+  const rate = isWe && t.weekend_rate ? t.weekend_rate : t.base_rate;
+  return { rate: rate || null, minNights: 0 };
+}
+
+/* ---------- offers & coupons ---------- */
+function typesOk(json, code){ const list = safeJson(json, null); return !Array.isArray(list) || !list.length || list.includes(code); }
+function discountOf(kind, value, subtotal){
+  if(kind === 'PCT') return Math.min(subtotal - 100, Math.round(subtotal * Math.min(value, 90) / 100));   // value = percent (max 90)
+  return Math.max(0, Math.min(subtotal - 100, value));                                                     // value = halalas
+}
+function bestOffer(t, checkIn, nights, subtotal, today){
+  let best = null;
+  const lead = diffDays(today, checkIn);
+  for(const o of db.prepare('SELECT * FROM bk_offers WHERE active=1').all()){
+    if(!typesOk(o.room_types, t.code)) continue;
+    if(nights.length < (o.min_nights || 1) || lead < (o.min_lead_days || 0)) continue;
+    if(!inRange(today, o.book_from, o.book_to)) continue;
+    if(!nights.every(n => inRange(n, o.stay_from, o.stay_to))) continue;
+    const amount = discountOf(o.kind, o.value, subtotal);
+    if(amount > 0 && (!best || amount > best.amount)) best = { amount, offer: o };
+  }
+  return best;
+}
+function couponUses(c, now){
+  return db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE coupon_id=? AND (status='CONFIRMED' OR (status='PENDING' AND hold_until > ?))`).get(c.id, now).n;
+}
+// Returns { coupon, amount } or { error } (error keys are translated on the website).
+function checkCoupon(code, t, nights, subtotal, phone, today, now){
+  const c = db.prepare('SELECT * FROM bk_coupons WHERE code=? AND active=1').get(String(code || '').trim().toUpperCase());
+  if(!c) return { error: 'coupon_invalid' };
+  if(!inRange(today, c.valid_from, c.valid_to)) return { error: 'coupon_expired' };
+  if(!typesOk(c.room_types, t.code) || nights.length < (c.min_nights || 1) || !nights.every(n => inRange(n, c.stay_from, c.stay_to))) return { error: 'coupon_not_for_stay' };
+  if(c.max_uses != null && couponUses(c, now) >= c.max_uses) return { error: 'coupon_used_up' };
+  if(c.once_per_phone && phone && db.prepare(`SELECT 1 FROM bk_bookings WHERE coupon_id=? AND phone_cc=? AND phone=? AND (status='CONFIRMED' OR (status='PENDING' AND hold_until > ?)) LIMIT 1`).get(c.id, phone.cc, phone.number, now)) return { error: 'coupon_already_used' };
+  const amount = discountOf(c.kind, c.value, subtotal);
+  return amount > 0 ? { coupon: c, amount } : { error: 'coupon_not_for_stay' };
+}
+
+/* ---------- the price engine (the only place prices are calculated) ---------- */
+// q = { checkIn, checkOut, adults, type, coupon, phone, exceptId }
+function stayCheck(checkIn, checkOut){
+  const S = settingsObj(), today = todayYmd();
+  if(!validYmd(checkIn) || !validYmd(checkOut) || checkOut <= checkIn) return 'dates_invalid';
+  if(checkIn < today) return 'dates_past';
+  if(checkIn === today && riyadhHour() >= S.sameDayCutoffHour) return 'same_day_closed';
+  if(diffDays(checkIn, checkOut) > S.maxNights) return 'too_long';
+  if(diffDays(today, checkIn) > S.maxAdvanceDays) return 'too_far';
+  return null;
+}
+function quote(t, q, now){
+  const S = settingsObj(), today = todayYmd(), nights = nightsOf(q.checkIn, q.checkOut);
+  const res = { type: t.code, available: false, reason: null };
+  if(!t.active) return Object.assign(res, { reason: 'not_sold' });
+  if(q.adults > t.max_adults) return Object.assign(res, { reason: 'too_many_guests' });
+  const nightly = []; let minNights = 0;
+  for(const n of nights){
+    const r = nightRate(t, n, S.weekendDays);
+    if(!r.rate) return Object.assign(res, { reason: 'no_rate' });
+    if(closedOn(t.code, n)) return Object.assign(res, { reason: 'closed' });
+    if(soldOn(t.code, n, now, q.exceptId) >= t.units) return Object.assign(res, { reason: 'sold_out' });
+    minNights = Math.max(minNights, r.minNights);
+    nightly.push({ date: n, rate: r.rate });
+  }
+  if(nights.length < minNights) return Object.assign(res, { reason: 'min_nights', minNights });
+  const subtotal = nightly.reduce((a, x) => a + x.rate, 0);
+  let discount = 0, label = null, offerId = null, couponId = null, couponCode = null, couponError = null;
+  const off = bestOffer(t, q.checkIn, nights, subtotal, today);
+  if(off){ discount = off.amount; offerId = off.offer.id; label = { en: off.offer.name_en, ar: off.offer.name_ar, kind: off.offer.kind, value: off.offer.value }; }
+  if(q.coupon){
+    const c = checkCoupon(q.coupon, t, nights, subtotal, q.phone, today, now);
+    if(c.error) couponError = c.error;
+    else if(c.amount > discount){ discount = c.amount; offerId = null; couponId = c.coupon.id; couponCode = c.coupon.code; label = { en: 'Code ' + c.coupon.code, ar: 'الرمز ' + c.coupon.code, kind: c.coupon.kind, value: c.coupon.value, coupon: true }; }
+    else couponError = 'coupon_offer_better';
+  }
+  const net = subtotal - discount;
+  let tax, total;
+  if(S.pricesIncludeVat){ total = net; tax = Math.round(net - net / (1 + S.vatPercent / 100)); }
+  else { tax = Math.round(net * (S.vatPercent + S.extraFeePercent) / 100); total = net + tax; }
+  return Object.assign(res, { available: true, nights: nights.length, nightly, subtotal, discount, discountLabel: label, offerId, couponId, couponCode, couponError,
+    tax, total, nightlyAvg: Math.round(total / nights.length), taxIncluded: S.pricesIncludeVat });
+}
+
+/* ---------- guests ---------- */
+function normPhone(raw){
+  let d = String(raw || '').replace(/\D/g, '');
+  if(!d) return null;
+  if(d.startsWith('00')) d = d.slice(2);
+  if(d.startsWith('966')) return d.length === 12 ? { cc: '966', number: d.slice(3) } : null;
+  if(d.startsWith('05') && d.length === 10) return { cc: '966', number: d.slice(1) };
+  if(d.startsWith('5') && d.length === 9) return { cc: '966', number: d };
+  if(String(raw).trim().startsWith('+') && d.length >= 8 && d.length <= 15) return { cc: '', number: d }; // international: kept as typed
+  return null;
+}
+const cleanName = s => String(s || '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+const emailOk = s => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(s) && s.length <= 120;
+function newRef(){
+  const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; const b = crypto.randomBytes(8);
+  let s = ''; for(let i = 0; i < 8; i++) s += A[b[i] % A.length];
+  return 'NB-' + s;
+}
+
+/* ---------- booking lifecycle ---------- */
+const HOLD_MS = 60 * 60000; // = the Lite link life (payments.js: 1 hour minimum)
+const getBooking = id => db.prepare('SELECT * FROM bk_bookings WHERE id=?').get(id);
+const byRef = ref => db.prepare('SELECT * FROM bk_bookings WHERE ref=?').get(ref);
+function alertRecipients(){
+  const ids = new Set();
+  for(const u of db.prepare(`SELECT * FROM users WHERE status='ACTIVE'`).all()){
+    if(!PERMS.can(u, 'booking.view')) continue;
+    if(u.role === 'Owner / Admin' || u.role === 'Manager' || PUSH.onShiftNow(u.id)) ids.add(u.id);
+  }
+  return [...ids];
+}
+async function notifyStaff(b, title){
+  for(const uid of alertRecipients()){
+    try{ await PUSH.sendToUser(uid, { title, body: `${b.first_name} ${b.last_name} · ${b.room_type} · ${b.check_in} → ${b.check_out} · ${sar(b.total)} SAR`, tag: 'bk-' + b.id, url: '/booking-admin/?b=' + b.id }); }catch(e){}
+  }
+}
+// Called by payments.js whenever a link changes (PAID / EXPIRED / DISABLED …).
+async function onPayLink(l){
+  if(!l || l.source !== 'website-booking') return;
+  const b = byRef(String(l.source_id || '')); if(!b) return;
+  const now = Date.now();
+  if(l.status === 'PAID' && (b.status === 'PENDING' || b.status === 'EXPIRED')){
+    const t = roomType(b.room_type);
+    // Hold ran out before the money arrived? Confirm only if the room is still free.
+    let free = true;
+    if(b.status === 'EXPIRED' || b.hold_until <= now) for(const n of nightsOf(b.check_in, b.check_out)){ if(!t || soldOn(b.room_type, n, now, b.id) >= t.units){ free = false; break; } }
+    const st = free ? 'CONFIRMED' : 'PAID_NO_ROOM';
+    const r = db.prepare(`UPDATE bk_bookings SET status=?, confirmed_at=? WHERE id=? AND status IN ('PENDING','EXPIRED')`).run(st, now, b.id);
+    if(!r.changes) return;
+    AUDIT.logAudit('system', free ? 'booking.confirmed' : 'booking.paid_no_room', 'booking', b.id, `${b.ref} ${sar(b.total)} SAR`);
+    await notifyStaff(getBooking(b.id), free ? `New online booking · ${sar(b.total)} SAR` : `⚠ Paid but no room free · refund or move · ${b.ref}`);
+  } else if(['EXPIRED', 'DISABLED', 'CANCELLED'].includes(l.status) && b.status === 'PENDING'){
+    db.prepare(`UPDATE bk_bookings SET status='EXPIRED' WHERE id=? AND status='PENDING'`).run(b.id);
+  }
+}
+let tickBusy = false;
+async function tick(){
+  if(tickBusy) return; tickBusy = true;
+  try{
+    // Holds past their time: ask Lite once more before releasing (a payment may have just gone through).
+    const late = db.prepare(`SELECT * FROM bk_bookings WHERE status='PENDING' AND hold_until < ?`).all(Date.now());
+    for(const b of late){
+      const l = b.pay_link_id ? PAY.getLink(b.pay_link_id) : null;
+      if(l && l.status === 'ACTIVE' && PAY.isConnected()){ try{ await PAY.refresh(l); }catch(e){} }
+      const fresh = getBooking(b.id);
+      if(fresh.status === 'PENDING' && fresh.hold_until < Date.now() - 10 * 60000) db.prepare(`UPDATE bk_bookings SET status='EXPIRED' WHERE id=? AND status='PENDING'`).run(b.id);
+    }
+  }catch(e){ console.error('booking tick', e && e.message); }
+  finally{ tickBusy = false; }
+}
+let timer = null;
+function start(){ if(timer) clearInterval(timer); timer = setInterval(tick, 60000); if(timer.unref) timer.unref(); }
+PAY.onLinkChange(onPayLink);
+
+/* ---------- public CORS + rate limit ---------- */
+const allowedOrigins = () => String(process.env.BOOKING_ALLOWED_ORIGINS || '').split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
+function sendPublic(req, res, status, obj){
+  const body = JSON.stringify(obj);
+  const origin = String(req.headers.origin || '');
+  const h = { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Vary': 'Origin' };
+  if(origin && allowedOrigins().includes(origin)) h['Access-Control-Allow-Origin'] = origin;
+  res.writeHead(status, h); res.end(body);
+}
+const hits = new Map();
+function limited(key, max, windowMs){
+  const now = Date.now(); const list = (hits.get(key) || []).filter(t => now - t < windowMs);
+  if(list.length >= max){ hits.set(key, list); return true; }
+  list.push(now); hits.set(key, list); return false;
+}
+setInterval(() => { const now = Date.now(); for(const [k, v] of hits){ const f = v.filter(t => now - t < 3600000); if(f.length) hits.set(k, f); else hits.delete(k); } }, 10 * 60000).unref();
+
+/* ---------- API objects ---------- */
+function typeObj(t){ return { code: t.code, nameEn: t.name_en, nameAr: t.name_ar, units: t.units, maxAdults: t.max_adults, baseRate: t.base_rate, weekendRate: t.weekend_rate, active: !!t.active, sort: t.sort }; }
+function bookingObj(b){
+  return { id: b.id, ref: b.ref, roomType: b.room_type, checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
+    guest: { firstName: b.first_name, lastName: b.last_name, phone: b.phone ? '+' + b.phone_cc + b.phone : null, email: b.email }, notes: b.notes, lang: b.lang,
+    nightly: safeJson(b.nightly, []), subtotal: b.subtotal, discount: b.discount, discountLabel: b.discount_label, couponCode: b.coupon_code, tax: b.tax, total: b.total, totalText: sar(b.total), currency: b.currency,
+    status: b.status, payLinkId: b.pay_link_id, holdUntil: b.hold_until, createdAt: b.created_at, confirmedAt: b.confirmed_at,
+    cancelledAt: b.cancelled_at, cancelledBy: b.cancelled_by, cancelReason: b.cancel_reason, pmsEnteredAt: b.pms_entered_at, pmsEnteredBy: b.pms_entered_by };
+}
+function publicQuote(q){
+  if(!q.available) return { type: q.type, available: false, reason: q.reason, minNights: q.minNights || undefined };
+  return { type: q.type, available: true, nights: q.nights, subtotal: q.subtotal, discount: q.discount, offer: q.discountLabel, couponError: q.couponError || undefined,
+    tax: q.tax, taxIncluded: q.taxIncluded, total: q.total, nightlyAvg: q.nightlyAvg, currency: 'SAR' };
+}
+
+/* ---------- admin validation helpers ---------- */
+const halalas = v => { if(v === '' || v == null) return null; const n = Math.round(Number(String(v).replace(/,/g, '')) * 100); return Number.isFinite(n) && n >= 100 && n <= 10000000 ? n : NaN; };
+const optYmd = v => (v === '' || v == null) ? null : (validYmd(v) ? v : NaN);
+const typeList = v => { if(!Array.isArray(v) || !v.length) return null; const ok = v.filter(c => roomType(c)); return ok.length ? JSON.stringify(ok) : null; };
+function discountInput(b){
+  const kind = b.kind === 'AMT' ? 'AMT' : 'PCT';
+  const value = kind === 'PCT' ? Math.round(Number(b.value)) : halalas(b.value);
+  if(kind === 'PCT' && !(value >= 1 && value <= 90)) return { error: 'Percent must be between 1 and 90.' };
+  if(kind === 'AMT' && !(value >= 100)) return { error: 'Enter the discount amount in SAR.' };
+  return { kind, value };
+}
+
+function register({ route, authenticate, sendJSON, readBody }){
+  const me = (req, res, perm) => {
+    const a = authenticate(req); if(!a){ sendJSON(res, 401, { error: 'Not authenticated.' }); return null; }
+    if(perm && !PERMS.can(a.user, perm)){ sendJSON(res, 403, { error: 'You do not have access to this part of Online Booking.' }); return null; }
+    return a.user;
+  };
+  const ip = req => String((process.env.TRUST_PROXY === '1' && req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '');
+
+  /* ===== public (website) ===== */
+  route('GET', /^\/api\/guest\/booking\/config$/, async (req, res) => {
+    const S = settingsObj();
+    sendPublic(req, res, 200, { open: S.open && PAY.isConnected(), currency: 'SAR', maxNights: S.maxNights, maxAdvanceDays: S.maxAdvanceDays,
+      taxIncluded: S.pricesIncludeVat, vatPercent: S.vatPercent, extraFeePercent: S.extraFeePercent,
+      policy: { en: S.policyEn, ar: S.policyAr }, roomTypes: activeTypes().map(t => ({ code: t.code, nameEn: t.name_en, nameAr: t.name_ar, maxAdults: t.max_adults })) });
+  });
+  route('GET', /^\/api\/guest\/booking\/availability$/, async (req, res) => {
+    if(limited('av:' + ip(req), 120, 10 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
+    const S = settingsObj(); if(!S.open || !PAY.isConnected()) return sendPublic(req, res, 409, { error: 'closed' });
+    const p = new URL(req.url, 'http://x').searchParams;
+    const checkIn = p.get('checkIn'), checkOut = p.get('checkOut'), adults = Math.max(1, Math.min(8, parseInt(p.get('adults'), 10) || 1));
+    const bad = stayCheck(checkIn, checkOut); if(bad) return sendPublic(req, res, 400, { error: bad });
+    const now = Date.now();
+    sendPublic(req, res, 200, { currency: 'SAR', checkIn, checkOut, adults, rooms: activeTypes().map(t => publicQuote(quote(t, { checkIn, checkOut, adults }, now))) });
+  });
+  // Price for one room with an optional coupon (the website's "Apply" button).
+  route('POST', /^\/api\/guest\/booking\/quote$/, async (req, res) => {
+    if(limited('q:' + ip(req), 40, 10 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
+    const S = settingsObj(); if(!S.open || !PAY.isConnected()) return sendPublic(req, res, 409, { error: 'closed' });
+    const b = await readBody(req);
+    const bad = stayCheck(b.checkIn, b.checkOut); if(bad) return sendPublic(req, res, 400, { error: bad });
+    const t = roomType(String(b.roomType || '')); if(!t || !t.active) return sendPublic(req, res, 400, { error: 'room_invalid' });
+    const q = quote(t, { checkIn: b.checkIn, checkOut: b.checkOut, adults: Math.max(1, parseInt(b.adults, 10) || 1), coupon: String(b.coupon || '').slice(0, 30), phone: normPhone(b.phone) }, Date.now());
+    sendPublic(req, res, 200, publicQuote(q));
+  });
+  route('POST', /^\/api\/guest\/booking\/bookings$/, async (req, res) => {
+    const who = ip(req);
+    if(limited('bk:' + who, 6, 30 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
+    const S = settingsObj(); if(!S.open || !PAY.isConnected()) return sendPublic(req, res, 409, { error: 'closed' });
+    const b = await readBody(req);
+    const bad = stayCheck(b.checkIn, b.checkOut); if(bad) return sendPublic(req, res, 400, { error: bad });
+    const t = roomType(String(b.roomType || '')); if(!t || !t.active) return sendPublic(req, res, 400, { error: 'room_invalid' });
+    const g = b.guest || {};
+    const first = cleanName(g.firstName), last = cleanName(g.lastName), phone = normPhone(g.phone), email = String(g.email || '').trim().toLowerCase();
+    if(first.length < 2 || last.length < 2 || !phone || !emailOk(email)) return sendPublic(req, res, 400, { error: 'guest_invalid' });
+    if(b.agree !== true) return sendPublic(req, res, 400, { error: 'agree_required' });
+    const adults = Math.max(1, parseInt(b.adults, 10) || 1), lang = b.lang === 'ar' ? 'ar' : 'en';
+    // Return address after payment: only our own website.
+    let returnUrl = null;
+    try{ const u = new URL(String(b.returnUrl || '')); if(u.protocol === 'https:' && allowedOrigins().includes(u.origin)) returnUrl = u.origin + u.pathname; }catch(e){}
+    if(!returnUrl) return sendPublic(req, res, 400, { error: 'return_invalid' });
+    const now = Date.now(), ref = newRef();
+    // Price + availability check and the insert run in one synchronous step,
+    // so two guests can never take the last room at the same moment.
+    const q = quote(t, { checkIn: b.checkIn, checkOut: b.checkOut, adults, coupon: String(b.coupon || '').slice(0, 30), phone }, now);
+    if(!q.available) return sendPublic(req, res, 409, { error: q.reason, minNights: q.minNights });
+    if(b.coupon && q.couponError && q.couponError !== 'coupon_offer_better') return sendPublic(req, res, 409, { error: q.couponError });
+    if(Number.isInteger(b.expectedTotal) && b.expectedTotal !== q.total) return sendPublic(req, res, 409, { error: 'price_changed', total: q.total });
+    const info = db.prepare(`INSERT INTO bk_bookings (ref, room_type, check_in, check_out, nights, adults, first_name, last_name, phone_cc, phone, email, notes, lang, nightly, subtotal, discount, discount_label, offer_id, coupon_id, coupon_code, tax, total, currency, status, hold_until, created_at, ip)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'SAR','PENDING',?,?,?)`).run(ref, t.code, b.checkIn, b.checkOut, q.nights, adults, first, last, phone.cc, phone.number, email,
+      String(b.notes || '').replace(/[<>]/g, '').trim().slice(0, 500) || null, lang, JSON.stringify(q.nightly), q.subtotal, q.discount, q.discountLabel ? (lang === 'ar' ? q.discountLabel.ar : q.discountLabel.en) : null,
+      q.offerId, q.couponId, q.couponCode, q.tax, q.total, now + HOLD_MS, now, who.slice(0, 60));
+    const id = Number(info.lastInsertRowid);
+    let link;
+    try{
+      link = await PAY.createInternal({ purpose: 'BOOKING', amount: q.total, guestName: first + ' ' + last,
+        description: `NAS Hotel · ${t.name_en} · ${q.nights} night${q.nights > 1 ? 's' : ''} · ${b.checkIn} to ${b.checkOut} · ${ref}`,
+        expiresHours: 1, source: 'website-booking', sourceId: ref, redirectUrl: returnUrl + '?lang=' + lang + '&booking=' + ref });
+    }catch(e){
+      db.prepare(`UPDATE bk_bookings SET status='FAILED' WHERE id=?`).run(id);
+      console.error('booking: payment link failed', e && e.message);
+      return sendPublic(req, res, 502, { error: 'payment_unavailable' });
+    }
+    db.prepare('UPDATE bk_bookings SET pay_link_id=? WHERE id=?').run(link.id, id);
+    AUDIT.logAudit('website', 'booking.created', 'booking', id, `${ref} ${t.code} ${b.checkIn}→${b.checkOut} ${sar(q.total)} SAR`);
+    sendPublic(req, res, 201, { ref, paymentUrl: link.hosted_url, total: q.total, holdUntil: now + HOLD_MS });
+  });
+  // Status after the guest comes back from Lite. Asks Lite first if still waiting.
+  route('GET', /^\/api\/guest\/booking\/bookings\/(NB-[A-Z0-9]{8})\/status$/, async (req, res, p) => {
+    if(limited('st:' + ip(req), 60, 10 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
+    let b = byRef(p[0]); if(!b) return sendPublic(req, res, 404, { error: 'not_found' });
+    if(b.status === 'PENDING' && b.pay_link_id){ const l = PAY.getLink(b.pay_link_id); if(l && l.status === 'ACTIVE'){ try{ await PAY.refresh(l); }catch(e){} } b = byRef(p[0]); }
+    const map = { CONFIRMED: 'confirmed', PENDING: 'pending', EXPIRED: 'expired', FAILED: 'failed', CANCELLED: 'cancelled', PAID_NO_ROOM: 'paid_review' };
+    sendPublic(req, res, 200, { status: map[b.status] || 'pending', ref: b.ref, checkIn: b.check_in, checkOut: b.check_out, roomType: b.room_type, total: b.status === 'CONFIRMED' ? b.total : undefined });
+  });
+
+  /* ===== staff (Booking Manager page) ===== */
+  route('GET', /^\/api\/booking\/admin$/, async (req, res) => {
+    const u = me(req, res, 'booking.view'); if(!u) return;
+    const now = Date.now(), today = todayYmd();
+    const types = db.prepare('SELECT * FROM bk_room_types ORDER BY sort, code').all();
+    const days = []; // next 21 nights: rooms left per type
+    for(let i = 0; i < 21; i++){
+      const d = addDays(today, i);
+      days.push({ date: d, rooms: types.map(t => ({ type: t.code, left: closedOn(t.code, d) ? null : Math.max(0, t.units - soldOn(t.code, d, now)), rate: nightRate(t, d, settingsObj().weekendDays).rate })) });
+    }
+    const k = {
+      confirmedToday: db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(total),0) s FROM bk_bookings WHERE status='CONFIRMED' AND confirmed_at >= ?`).get(Date.parse(today + 'T00:00:00Z') - 3 * 3600000),
+      arrivalsToday: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='CONFIRMED' AND check_in=?`).get(today).n,
+      notInPms: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='CONFIRMED' AND pms_entered_at IS NULL`).get().n,
+      needsReview: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='PAID_NO_ROOM'`).get().n,
+    };
+    sendJSON(res, 200, {
+      user: { name: u.name, role: u.role }, can: { act: PERMS.can(u, 'booking.act'), rates: PERMS.can(u, 'booking.rates'), offers: PERMS.can(u, 'booking.offers') },
+      liteConnected: PAY.isConnected(), allowedOrigins: allowedOrigins(), settings: settingsObj(), types: types.map(typeObj), days,
+      rates: db.prepare('SELECT * FROM bk_rates WHERE to_date >= ? ORDER BY from_date, room_type').all(today),
+      closures: db.prepare('SELECT * FROM bk_closures WHERE to_date >= ? ORDER BY from_date').all(today),
+      offers: db.prepare('SELECT * FROM bk_offers ORDER BY active DESC, id DESC').all().map(o => Object.assign(o, { room_types: safeJson(o.room_types, null) })),
+      coupons: db.prepare('SELECT * FROM bk_coupons ORDER BY active DESC, id DESC').all().map(c => Object.assign(c, { room_types: safeJson(c.room_types, null), uses: couponUses(c, now) })),
+      kpis: { confirmedToday: k.confirmedToday.n, confirmedTodayText: sar(k.confirmedToday.s), arrivalsToday: k.arrivalsToday, notInPms: k.notInPms, needsReview: k.needsReview },
+    });
+  });
+  route('GET', /^\/api\/booking\/admin\/bookings$/, async (req, res) => {
+    const u = me(req, res, 'booking.view'); if(!u) return;
+    const f = new URL(req.url, 'http://x').searchParams.get('filter') || 'UPCOMING';
+    const today = todayYmd();
+    const where = { UPCOMING: `status IN ('CONFIRMED','PAID_NO_ROOM') AND check_out >= '${today}'`, TODO: `(status='CONFIRMED' AND pms_entered_at IS NULL) OR status='PAID_NO_ROOM'`,
+      PENDING: `status='PENDING'`, ALL: '1=1', CANCELLED: `status IN ('CANCELLED','EXPIRED','FAILED')` }[f] || '1=1';
+    const order = f === 'UPCOMING' ? 'check_in, id' : 'id DESC';
+    sendJSON(res, 200, { bookings: db.prepare(`SELECT * FROM bk_bookings WHERE ${where} ORDER BY ${order} LIMIT 300`).all().map(bookingObj) });
+  });
+  route('POST', /^\/api\/booking\/admin\/bookings\/(\d+)\/pms$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.act'); if(!u) return;
+    const b = getBooking(Number(p[0])); if(!b) return sendJSON(res, 404, { error: 'Not found.' });
+    if(b.status !== 'CONFIRMED') return sendJSON(res, 409, { error: 'Only a confirmed booking can be marked as entered in Jaras.' });
+    db.prepare('UPDATE bk_bookings SET pms_entered_at=?, pms_entered_by=? WHERE id=?').run(Date.now(), u.name, b.id);
+    AUDIT.logAudit(u.id, 'booking.pms_entered', 'booking', b.id, b.ref);
+    sendJSON(res, 200, { booking: bookingObj(getBooking(b.id)) });
+  });
+  route('POST', /^\/api\/booking\/admin\/bookings\/(\d+)\/cancel$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.act'); if(!u) return;
+    const b = getBooking(Number(p[0])); if(!b) return sendJSON(res, 404, { error: 'Not found.' });
+    const body = await readBody(req); const reason = String(body.reason || '').trim().slice(0, 200);
+    if(!reason) return sendJSON(res, 400, { error: 'Enter a reason.' });
+    if(!['CONFIRMED', 'PAID_NO_ROOM'].includes(b.status)) return sendJSON(res, 409, { error: 'This booking is not active.' });
+    db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=? WHERE id=?`).run(Date.now(), u.name, reason, b.id);
+    AUDIT.logAudit(u.id, 'booking.cancel', 'booking', b.id, `${b.ref} · ${reason}`);
+    sendJSON(res, 200, { booking: bookingObj(getBooking(b.id)), note: 'The room is free again. Any refund is done in Payments (Refund), by someone allowed to refund.' });
+  });
+
+  // ---- rates & settings (booking.rates)
+  route('PUT', /^\/api\/booking\/admin\/settings$/, async (req, res) => {
+    const u = me(req, res, 'booking.rates'); if(!u) return;
+    const b = await readBody(req), set = {};
+    if(b.open !== undefined){
+      if(b.open === true){
+        if(!PAY.isConnected()) return sendJSON(res, 409, { error: 'Connect Lite first (LITE_API_KEY in Railway).' });
+        if(!activeTypes().some(t => t.units > 0 && t.base_rate)) return sendJSON(res, 409, { error: 'Enter rooms for sale and a price for at least one room type first.' });
+        const pe = b.policyEn !== undefined ? String(b.policyEn) : setting('policy_en'), pa = b.policyAr !== undefined ? String(b.policyAr) : setting('policy_ar');
+        if(!pe.trim() || !pa.trim()) return sendJSON(res, 409, { error: 'Enter the booking & cancellation policy in English and Arabic first.' });
+      }
+      set.open = b.open === true ? '1' : '0';
+    }
+    if(Array.isArray(b.weekendDays)) set.weekend_days = JSON.stringify([...new Set(b.weekendDays.map(Number).filter(n => n >= 0 && n <= 6))].sort());
+    if(b.pricesIncludeVat !== undefined) set.prices_include_vat = b.pricesIncludeVat ? '1' : '0';
+    for(const [k, key, lo, hi] of [['vatPercent', 'vat_percent', 0, 30], ['extraFeePercent', 'extra_fee_percent', 0, 20], ['maxNights', 'max_nights', 1, 90], ['maxAdvanceDays', 'max_advance_days', 1, 730], ['sameDayCutoffHour', 'same_day_cutoff_hour', 0, 24]]){
+      if(b[k] === undefined) continue;
+      const n = Number(b[k]); if(!Number.isFinite(n) || n < lo || n > hi) return sendJSON(res, 400, { error: `${k} must be between ${lo} and ${hi}.` });
+      set[key] = String(n);
+    }
+    for(const [k, key, max] of [['extraFeeLabelEn', 'extra_fee_label_en', 60], ['extraFeeLabelAr', 'extra_fee_label_ar', 60], ['policyEn', 'policy_en', 3000], ['policyAr', 'policy_ar', 3000]]){
+      if(b[k] !== undefined) set[key] = String(b[k]).replace(/[<>]/g, '').trim().slice(0, max);
+    }
+    const up = db.prepare('INSERT INTO bk_settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+    for(const [k, v] of Object.entries(set)) up.run(k, v);
+    AUDIT.logAudit(u.id, 'booking.settings', 'booking_settings', 'settings', Object.entries(set).map(([k, v]) => k + '=' + (k.startsWith('policy') ? '(text)' : v)).join(', ').slice(0, 480));
+    sendJSON(res, 200, { settings: settingsObj() });
+  });
+  route('PUT', /^\/api\/booking\/admin\/types\/([a-z]+)$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.rates'); if(!u) return;
+    const t = roomType(p[0]); if(!t) return sendJSON(res, 404, { error: 'Unknown room type.' });
+    const b = await readBody(req);
+    const units = b.units === undefined ? t.units : parseInt(b.units, 10);
+    const maxAdults = b.maxAdults === undefined ? t.max_adults : parseInt(b.maxAdults, 10);
+    const base = b.baseRate === undefined ? t.base_rate : halalas(b.baseRate);
+    const we = b.weekendRate === undefined ? t.weekend_rate : halalas(b.weekendRate);
+    if(!(units >= 0 && units <= 500)) return sendJSON(res, 400, { error: 'Rooms for sale must be 0–500.' });
+    if(!(maxAdults >= 1 && maxAdults <= 8)) return sendJSON(res, 400, { error: 'Max adults must be 1–8.' });
+    if(Number.isNaN(base) || Number.isNaN(we)) return sendJSON(res, 400, { error: 'Prices must be between 1 and 100,000 SAR.' });
+    const nameEn = b.nameEn === undefined ? t.name_en : String(b.nameEn).replace(/[<>]/g, '').trim().slice(0, 60);
+    const nameAr = b.nameAr === undefined ? t.name_ar : String(b.nameAr).replace(/[<>]/g, '').trim().slice(0, 60);
+    if(!nameEn || !nameAr) return sendJSON(res, 400, { error: 'Enter the English and Arabic names.' });
+    const active = b.active === undefined ? t.active : (b.active ? 1 : 0);
+    db.prepare('UPDATE bk_room_types SET name_en=?, name_ar=?, units=?, max_adults=?, base_rate=?, weekend_rate=?, active=?, updated_by=?, updated_at=? WHERE code=?')
+      .run(nameEn, nameAr, units, maxAdults, base, we, active, u.id, Date.now(), t.code);
+    AUDIT.logAudit(u.id, 'booking.type', 'booking_type', t.code, `units ${t.units}→${units}, rate ${t.base_rate == null ? '—' : sar(t.base_rate)}→${base == null ? '—' : sar(base)}, weekend ${t.weekend_rate == null ? '—' : sar(t.weekend_rate)}→${we == null ? '—' : sar(we)}, active ${active}`);
+    sendJSON(res, 200, { type: typeObj(roomType(t.code)) });
+  });
+  route('POST', /^\/api\/booking\/admin\/rates$/, async (req, res) => {
+    const u = me(req, res, 'booking.rates'); if(!u) return;
+    const b = await readBody(req);
+    const types = Array.isArray(b.roomTypes) ? b.roomTypes.filter(c => roomType(c)) : [];
+    const rate = halalas(b.rate), from = optYmd(b.fromDate), to = optYmd(b.toDate);
+    const minN = b.minNights === '' || b.minNights == null ? null : parseInt(b.minNights, 10);
+    if(!types.length) return sendJSON(res, 400, { error: 'Choose at least one room type.' });
+    if(!from || !to || Number.isNaN(from) || Number.isNaN(to) || to < from) return sendJSON(res, 400, { error: 'Choose the first and last night.' });
+    if(!rate || Number.isNaN(rate)) return sendJSON(res, 400, { error: 'Enter the price per night in SAR.' });
+    if(minN != null && !(minN >= 1 && minN <= 30)) return sendJSON(res, 400, { error: 'Minimum nights must be 1–30.' });
+    const note = String(b.note || '').replace(/[<>]/g, '').trim().slice(0, 80) || null;
+    for(const c of types) db.prepare('INSERT INTO bk_rates (room_type, from_date, to_date, rate, min_nights, note, created_by, created_at) VALUES (?,?,?,?,?,?,?,?)').run(c, from, to, rate, minN, note, u.id, Date.now());
+    AUDIT.logAudit(u.id, 'booking.rate_add', 'booking_rate', types.join(','), `${from}→${to} ${sar(rate)} SAR${minN ? ' min ' + minN : ''}${note ? ' · ' + note : ''}`);
+    sendJSON(res, 201, { ok: true });
+  });
+  route('DELETE', /^\/api\/booking\/admin\/rates\/(\d+)$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.rates'); if(!u) return;
+    const r = db.prepare('SELECT * FROM bk_rates WHERE id=?').get(Number(p[0])); if(!r) return sendJSON(res, 404, { error: 'Not found.' });
+    db.prepare('DELETE FROM bk_rates WHERE id=?').run(r.id);
+    AUDIT.logAudit(u.id, 'booking.rate_delete', 'booking_rate', r.room_type, `${r.from_date}→${r.to_date} ${sar(r.rate)} SAR`);
+    sendJSON(res, 200, { ok: true });
+  });
+  route('POST', /^\/api\/booking\/admin\/closures$/, async (req, res) => {
+    const u = me(req, res, 'booking.rates'); if(!u) return;
+    const b = await readBody(req);
+    const type = b.roomType ? (roomType(b.roomType) ? b.roomType : undefined) : null;
+    const from = optYmd(b.fromDate), to = optYmd(b.toDate);
+    if(type === undefined) return sendJSON(res, 400, { error: 'Unknown room type.' });
+    if(!from || !to || Number.isNaN(from) || Number.isNaN(to) || to < from) return sendJSON(res, 400, { error: 'Choose the first and last night.' });
+    const reason = String(b.reason || '').replace(/[<>]/g, '').trim().slice(0, 80) || null;
+    db.prepare('INSERT INTO bk_closures (room_type, from_date, to_date, reason, created_by, created_at) VALUES (?,?,?,?,?,?)').run(type, from, to, reason, u.id, Date.now());
+    AUDIT.logAudit(u.id, 'booking.close', 'booking_closure', type || 'all', `${from}→${to}${reason ? ' · ' + reason : ''}`);
+    sendJSON(res, 201, { ok: true });
+  });
+  route('DELETE', /^\/api\/booking\/admin\/closures\/(\d+)$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.rates'); if(!u) return;
+    const r = db.prepare('SELECT * FROM bk_closures WHERE id=?').get(Number(p[0])); if(!r) return sendJSON(res, 404, { error: 'Not found.' });
+    db.prepare('DELETE FROM bk_closures WHERE id=?').run(r.id);
+    AUDIT.logAudit(u.id, 'booking.reopen', 'booking_closure', r.room_type || 'all', `${r.from_date}→${r.to_date}`);
+    sendJSON(res, 200, { ok: true });
+  });
+
+  // ---- offers & coupons (booking.offers)
+  function offerInput(b){
+    const d = discountInput(b); if(d.error) return d;
+    const o = { name_en: String(b.nameEn || '').replace(/[<>]/g, '').trim().slice(0, 60), name_ar: String(b.nameAr || '').replace(/[<>]/g, '').trim().slice(0, 60),
+      kind: d.kind, value: d.value, stay_from: optYmd(b.stayFrom), stay_to: optYmd(b.stayTo), book_from: optYmd(b.bookFrom), book_to: optYmd(b.bookTo),
+      room_types: typeList(b.roomTypes), min_nights: Math.max(1, parseInt(b.minNights, 10) || 1), min_lead_days: Math.max(0, parseInt(b.minLeadDays, 10) || 0) };
+    if(!o.name_en || !o.name_ar) return { error: 'Enter the offer name in English and Arabic.' };
+    if([o.stay_from, o.stay_to, o.book_from, o.book_to].some(Number.isNaN)) return { error: 'Check the dates.' };
+    if((o.stay_from && o.stay_to && o.stay_to < o.stay_from) || (o.book_from && o.book_to && o.book_to < o.book_from)) return { error: 'An end date is before its start date.' };
+    return o;
+  }
+  route('POST', /^\/api\/booking\/admin\/offers$/, async (req, res) => {
+    const u = me(req, res, 'booking.offers'); if(!u) return;
+    const o = offerInput(await readBody(req)); if(o.error) return sendJSON(res, 400, o);
+    const info = db.prepare(`INSERT INTO bk_offers (name_en, name_ar, kind, value, stay_from, stay_to, book_from, book_to, room_types, min_nights, min_lead_days, active, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?)`)
+      .run(o.name_en, o.name_ar, o.kind, o.value, o.stay_from, o.stay_to, o.book_from, o.book_to, o.room_types, o.min_nights, o.min_lead_days, u.id, Date.now());
+    AUDIT.logAudit(u.id, 'booking.offer_add', 'booking_offer', Number(info.lastInsertRowid), `${o.name_en} ${o.kind === 'PCT' ? o.value + '%' : sar(o.value) + ' SAR'}`);
+    sendJSON(res, 201, { ok: true });
+  });
+  route('POST', /^\/api\/booking\/admin\/offers\/(\d+)\/active$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.offers'); if(!u) return;
+    const o = db.prepare('SELECT * FROM bk_offers WHERE id=?').get(Number(p[0])); if(!o) return sendJSON(res, 404, { error: 'Not found.' });
+    const on = (await readBody(req)).active === true;
+    db.prepare('UPDATE bk_offers SET active=?, updated_by=?, updated_at=? WHERE id=?').run(on ? 1 : 0, u.id, Date.now(), o.id);
+    AUDIT.logAudit(u.id, on ? 'booking.offer_on' : 'booking.offer_off', 'booking_offer', o.id, o.name_en);
+    sendJSON(res, 200, { ok: true });
+  });
+  route('POST', /^\/api\/booking\/admin\/coupons$/, async (req, res) => {
+    const u = me(req, res, 'booking.offers'); if(!u) return;
+    const b = await readBody(req);
+    const d = discountInput(b); if(d.error) return sendJSON(res, 400, d);
+    const code = String(b.code || '').trim().toUpperCase();
+    if(!/^[A-Z0-9-]{4,20}$/.test(code)) return sendJSON(res, 400, { error: 'Code: 4–20 letters, numbers or -.' });
+    if(db.prepare('SELECT 1 FROM bk_coupons WHERE code=?').get(code)) return sendJSON(res, 409, { error: 'That code already exists.' });
+    const c = { valid_from: optYmd(b.validFrom), valid_to: optYmd(b.validTo), stay_from: optYmd(b.stayFrom), stay_to: optYmd(b.stayTo) };
+    if(Object.values(c).some(Number.isNaN)) return sendJSON(res, 400, { error: 'Check the dates.' });
+    const maxUses = b.maxUses === '' || b.maxUses == null ? null : parseInt(b.maxUses, 10);
+    if(maxUses != null && !(maxUses >= 1 && maxUses <= 100000)) return sendJSON(res, 400, { error: 'Max uses must be 1 or more (empty = no limit).' });
+    const info = db.prepare(`INSERT INTO bk_coupons (code, kind, value, valid_from, valid_to, stay_from, stay_to, room_types, min_nights, max_uses, once_per_phone, note, active, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`)
+      .run(code, d.kind, d.value, c.valid_from, c.valid_to, c.stay_from, c.stay_to, typeList(b.roomTypes), Math.max(1, parseInt(b.minNights, 10) || 1), maxUses, b.oncePerPhone === false ? 0 : 1,
+        String(b.note || '').replace(/[<>]/g, '').trim().slice(0, 80) || null, u.id, Date.now());
+    AUDIT.logAudit(u.id, 'booking.coupon_add', 'booking_coupon', Number(info.lastInsertRowid), `${code} ${d.kind === 'PCT' ? d.value + '%' : sar(d.value) + ' SAR'}`);
+    sendJSON(res, 201, { ok: true });
+  });
+  route('POST', /^\/api\/booking\/admin\/coupons\/(\d+)\/active$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.offers'); if(!u) return;
+    const c = db.prepare('SELECT * FROM bk_coupons WHERE id=?').get(Number(p[0])); if(!c) return sendJSON(res, 404, { error: 'Not found.' });
+    const on = (await readBody(req)).active === true;
+    db.prepare('UPDATE bk_coupons SET active=?, updated_by=?, updated_at=? WHERE id=?').run(on ? 1 : 0, u.id, Date.now(), c.id);
+    AUDIT.logAudit(u.id, on ? 'booking.coupon_on' : 'booking.coupon_off', 'booking_coupon', c.id, c.code);
+    sendJSON(res, 200, { ok: true });
+  });
+  // Price check for staff: exactly what a guest would be charged (works even while booking is closed).
+  route('POST', /^\/api\/booking\/admin\/preview$/, async (req, res) => {
+    const u = me(req, res, 'booking.view'); if(!u) return;
+    const b = await readBody(req);
+    const bad = stayCheck(b.checkIn, b.checkOut); if(bad) return sendJSON(res, 400, { error: bad });
+    const now = Date.now(), adults = Math.max(1, parseInt(b.adults, 10) || 1);
+    sendJSON(res, 200, { rooms: activeTypes().map(t => { const q = quote(t, { checkIn: b.checkIn, checkOut: b.checkOut, adults, coupon: String(b.coupon || '').slice(0, 30) }, now); return Object.assign({ name: t.name_en }, q); }) });
+  });
+}
+
+module.exports = { register, start, tick, quote, onPayLink, settingsObj, normPhone, _nightsOf: nightsOf };

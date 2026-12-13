@@ -40,7 +40,7 @@ const ALL = BUILTIN_ROLES;
 
 const GROUPS = ['Tasks', 'Staff', 'Room Status', 'Lost & Found', 'Guest Requests / Complaints', 'Guest QR & Menus', 'Transport',
   'Incidents, Emergency & Escalations', 'Announcements', 'Attendance & Handover', 'Documents', 'Reports & Logs', 'Task Types',
-  'WhatsApp Guest Services', 'Leave', 'Checklists', 'Payments', 'Management Dashboard', 'Plans Calendar'];
+  'WhatsApp Guest Services', 'Leave', 'Checklists', 'Payments', 'Management Dashboard', 'Plans Calendar', 'Online Booking'];
 
 const CATALOG = [
   // ---- Tasks
@@ -118,6 +118,11 @@ const CATALOG = [
   { key: 'integrations.manage', group: 'Management Dashboard', label: 'Manage integrations', description: 'See integration settings (connection status, last sync, errors). Secret keys are never shown.', defaults: on() },
   // ---- Plans calendar (2026-12): shared management calendar at /plans (Owner / Admin; no other role by default).
   { key: 'plans.view', group: 'Plans Calendar', label: 'Use the Plans calendar', description: 'Open the shared Plans calendar: add and edit plans, change their status (Planning, Processing, In progress, Done, On hold) and comment.', defaults: on() },
+// ---- Online Booking (2026-12): the hotel's own booking engine for the website (booking.js, /booking-admin/).
+{ key: 'booking.view', group: 'Online Booking', label: 'View online bookings', description: 'Open Online Booking: website bookings, availability and prices, and the new-booking alert.', defaults: on('Reception', 'Accounts', 'Manager') },
+{ key: 'booking.act', group: 'Online Booking', label: 'Handle online bookings', description: 'Mark a website booking as entered in Jaras, and cancel a booking (refunds stay in Payments).', defaults: on('Reception') },
+{ key: 'booking.rates', group: 'Online Booking', label: 'Rooms, prices & booking settings', description: 'Rooms for sale online, prices, date prices, closed dates, taxes, policy, and opening or closing online booking (Owner by default).', defaults: on() },
+{ key: 'booking.offers', group: 'Online Booking', label: 'Offers & coupon codes', description: 'Create and switch off website offers and coupon codes (Owner by default).', defaults: on() },
 ];
 const KEYS = new Set(CATALOG.map(p => p.key));
 const BY_KEY = new Map(CATALOG.map(p => [p.key, p]));

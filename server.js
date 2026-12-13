@@ -86,6 +86,7 @@ const ROSTER = require('./roster'); // 3-Month Staff Roster, Phase 1 (2026-10) �
 const LEAVE2 = require('./leave2'); // Employee self-service leave, Phase 3 (2026-10) — inert unless enabled (dev only)
 const GUESTQR = require('./guestqr'); // Guest QR Services (2026-10) — public routes inert unless GUEST_QR_ENABLED=1
 const KITCHEN = require('./kitchen') // NAS Kitchen Hub (2026-12): kitchen, coffee shop, purchasing, invoices, inventory - additive kc_* tables only, KITCHEN_HUB=0 switches it off
+const BOOKING = require('./booking'); // Online Booking (2026-12): NAS own booking engine for the website, paid with Lite (payments.js) - additive bk_* tables only, closed until the Owner opens it
 
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -2354,6 +2355,8 @@ ROSTER.register({ route, authenticate, sendJSON, readBody });
 LEAVE2.register({ route, authenticate, sendJSON, readBody });
 GUESTQR.register({ route, authenticate, sendJSON, readBody, clientIp });
 KITCHEN.register({ route, authenticate, sendJSON, readBody })
+BOOKING.register({ route, authenticate, sendJSON, readBody });
+BOOKING.start();
 
 const server = http.createServer(async (req, res) => {
   try{

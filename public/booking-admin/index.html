@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Online Booking · NAS Hotel Ops</title>
+<link rel="icon" href="/icons/favicon-32.png">
+<style>
+:root{--navy:#002E6D;--crepe:#DBA5AB;--bg:#F4F6FB;--card:#fff;--line:#DCE2EE;--dim:#6B7385;--ok:#1E7F52;--okb:#E4F7EC;--warn:#9a6400;--warnb:#FFF4DE;--bad:#B8322B;--badb:#FBE0DE}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:#14213d;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--navy);color:#fff;padding:10px 16px;display:flex;align-items:center;gap:12px}
+header img{width:30px;height:30px;object-fit:contain}
+header b{font-size:16px}header small{display:block;opacity:.75;font-size:11.5px}
+header a{margin-inline-start:auto;color:#fff;font-size:13px}
+nav{display:flex;gap:6px;overflow-x:auto;padding:10px 16px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:50px;z-index:4}
+nav button{border:1px solid var(--line);background:#fff;border-radius:18px;padding:7px 14px;font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
+nav button.on{background:var(--navy);color:#fff;border-color:var(--navy)}
+main{max-width:1100px;margin:0 auto;padding:14px 16px 60px}
+h1{font-size:20px;margin:6px 0 2px}.sub{color:var(--dim);font-size:13px;margin-bottom:12px}
+.kp{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.k{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}.k b{display:block;font-size:20px}.k span{font-size:12px;color:var(--dim)}
+.k.warn b{color:var(--warn)}.k.bad b{color:var(--bad)}
+@media(max-width:700px){.kp{grid-template-columns:1fr 1fr}}
+.cd{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.cd h2{font-size:15px;margin:0 0 8px}
+.banner{border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:13.5px}.b-info{background:#EEF1F7}.b-warn{background:var(--warnb);color:#5c3d00}.b-bad{background:var(--badb);color:var(--bad)}.b-ok{background:var(--okb);color:var(--ok)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.chip{border:1px solid var(--line);background:#fff;border-radius:16px;padding:5px 12px;font:inherit;font-size:13px;cursor:pointer}.chip.on{background:var(--navy);color:#fff;border-color:var(--navy)}
+.bk{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px 13px;margin-bottom:8px}
+.row{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+.pill{font-size:11px;font-weight:800;border-radius:6px;padding:3px 8px;white-space:nowrap}
+.p-CONFIRMED{background:var(--okb);color:var(--ok)}.p-PENDING{background:var(--warnb);color:var(--warn)}.p-PAID_NO_ROOM{background:var(--badb);color:var(--bad)}
+.p-CANCELLED,.p-EXPIRED,.p-FAILED{background:#F1F3F8;color:var(--dim)}.p-pms{background:#EEF1F7;color:var(--navy)}
+.meta{color:var(--dim);font-size:12.5px}
+.btn{border:0;border-radius:10px;padding:9px 14px;font:inherit;font-weight:700;cursor:pointer;background:var(--navy);color:#fff}
+.btn.sec{background:#fff;color:#14213d;border:1px solid var(--line)}.btn.red{background:#fff;color:var(--bad);border:1px solid #F0C4C0}.btn.sm{padding:6px 10px;font-size:12.5px}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.form{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.form .full{grid-column:1/-1}.form .half{grid-column:span 2}
+@media(max-width:700px){.form{grid-template-columns:1fr 1fr}}
+label{display:flex;flex-direction:column;font-size:12px;color:var(--dim);font-weight:600;gap:3px}
+input,select,textarea{font:inherit;color:#14213d;border:1px solid var(--line);border-radius:8px;padding:8px;background:#fff;min-height:38px}
+textarea{min-height:90px;resize:vertical}
+input[type=checkbox]{min-height:0;width:18px;height:18px}
+.inline{flex-direction:row;align-items:center;gap:6px;color:#14213d;font-weight:500}
+.tblwrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:start;white-space:nowrap}th{color:var(--dim);font-weight:600;font-size:12px}
+td.na{color:#B0B6C3}td.low{color:var(--bad);font-weight:700}
+.note{color:var(--dim);font-size:12px;margin-top:8px;line-height:1.45}
+.empty{color:var(--dim);padding:14px;text-align:center}
+.switch{display:flex;align-items:center;gap:10px;font-weight:700}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#14213d;color:#fff;padding:10px 16px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20}#toast.on{opacity:1}
+.lock{max-width:420px;margin:80px auto;text-align:center;padding:20px}
+[dir=rtl]{font-family:"Segoe UI",Tahoma,sans-serif}
+</style>
+</head>
+<body>
+<header><img src="/logo.png" alt=""><div><b>Online Booking</b><small id="who">NAS Hotel</small></div><a href="/">← OPS app</a></header>
+<nav id="nav"></nav>
+<main id="main"><div class="empty">Loading…</div></main>
+<div id="toast"></div>
+<script src="bk-admin.js"></script>
+</body>
+</html>
