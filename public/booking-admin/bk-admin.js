@@ -71,10 +71,14 @@ function vBookings(){
       + '<div class="row"><span>' + day(b.checkIn) + ' → ' + day(b.checkOut) + ' · ' + b.nights + ' night' + (b.nights > 1 ? 's' : '') + ' · ' + b.adults + ' adult' + (b.adults > 1 ? 's' : '') + '</span><b>' + esc(b.totalText) + ' SAR</b></div>'
       + '<div class="meta">' + esc(b.ref) + ' · <span dir="ltr">' + esc(b.guest.phone || '') + '</span> · ' + esc(b.guest.email || '') + ' · ' + (b.lang === 'ar' ? 'Arabic' : 'English') + ' · booked ' + when(b.createdAt)
       + (b.discount ? ' · discount ' + sar(b.discount) + ' SAR (' + esc(b.discountLabel || '') + ')' : '') + '</div>'
+      + (b.guest.idType ? '<div class="meta">' + esc(b.guest.idType) + ': <span dir="ltr">' + esc(b.guest.idNumber) + '</span></div>' : '')
       + (b.notes ? '<div class="meta">Request: ' + esc(b.notes) + '</div>' : '')
       + (b.status === 'CANCELLED' ? '<div class="meta">Cancelled by ' + esc(b.cancelledBy) + ' · ' + esc(b.cancelReason) + ' · ' + when(b.cancelledAt) + '</div>' : '')
       + (b.pmsEnteredAt ? '<div class="meta">Entered in Jaras by ' + esc(b.pmsEnteredBy) + ' · ' + when(b.pmsEnteredAt) + '</div>' : '')
+      + (b.refundDue ? '<div class="banner b-bad" style="margin:8px 0 0">' + (b.cancelledByGuest ? 'The guest cancelled on the website (free cancellation). ' : '') + '<b>Refund ' + sar(b.refundDue) + ' SAR due.</b> Refund it (Payments or Lite dashboard), then tap “Refund done”.</div>' : '')
+      + (b.account ? '<div class="meta">Booked with a guest account</div>' : '')
       + (b.status === 'PAID_NO_ROOM' ? '<div class="banner b-bad" style="margin:8px 0 0">The guest paid after the hold ran out and the room was taken. Call the guest: move them to another room in Jaras, or cancel and refund in Payments.</div>' : '');
+    if(D.can.act && b.refundDue) h += '<div class="acts"><button class="btn sm" onclick="refundDone(' + b.id + ')">Refund done</button></div>';
     if(D.can.act && (b.status === 'CONFIRMED' || b.status === 'PAID_NO_ROOM')){
       h += '<div class="acts" id="act-' + b.id + '">' + (b.status === 'CONFIRMED' && !b.pmsEnteredAt ? '<button class="btn sm" onclick="pms(' + b.id + ')">Entered in Jaras</button>' : '')
         + '<button class="btn sm red" onclick="cancelOpen(' + b.id + ')">Cancel booking</button>' + (b.payLinkId ? '<a class="btn sm sec" href="/?pay=' + b.payLinkId + '" style="text-decoration:none">Payment</a>' : '') + '</div>';
@@ -83,6 +87,7 @@ function vBookings(){
   }
   return h;
 }
+window.refundDone = async id => { if(!confirm('Confirm the guest has been refunded?')) return; try{ await api('POST', '/api/booking/admin/bookings/' + id + '/refunded'); toast('Marked as refunded'); load(); }catch(e){ toast(e.message); } };
 window.pms = async id => { try{ await api('POST', '/api/booking/admin/bookings/' + id + '/pms'); toast('Marked as entered in Jaras'); load(); }catch(e){ toast(e.message); } };
 window.cancelOpen = id => { $('act-' + id).innerHTML = '<input id="cr-' + id + '" placeholder="Reason (required)" style="flex:1;min-width:200px"><button class="btn sm red" onclick="cancelGo(' + id + ')">Confirm cancel</button><button class="btn sm sec" onclick="load()">Back</button>'; };
 window.cancelGo = async id => { try{ const r = await api('POST', '/api/booking/admin/bookings/' + id + '/cancel', { reason: val('cr-' + id) }); toast('Cancelled. ' + r.note); load(); }catch(e){ toast(e.message); } };

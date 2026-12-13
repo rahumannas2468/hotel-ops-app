@@ -1,0 +1,366 @@
+'use strict';
+/* =========================================================
+   Guest accounts for the hotel website (2026-12)
+
+   Guests can book without an account. With an account they get:
+   sign in with Google or with email + password, saved details that fill
+   the booking form, "My bookings" (upcoming / past / cancelled), free
+   cancellation inside the policy window, profile, password change and
+   reset, and account deletion. Loyalty points: "coming soon" (website only).
+
+   - Google: the website gets a Google ID token (Google Identity Services);
+     this server checks its signature against Google's public keys and that
+     it was issued for GOOGLE_CLIENT_ID. No Google secret is stored.
+   - Passwords: scrypt (auth.js), never stored or logged in plain text.
+     New email accounts must confirm their email before signing in.
+   - Session: random token in an HttpOnly, Secure, SameSite=Lax cookie on the
+     guest API host; only its SHA-256 is stored. 30 days.
+   - Every request that changes something must come from an origin in
+     BOOKING_ALLOWED_ORIGINS (CSRF protection in addition to SameSite).
+   - Additive only: new gx_* tables + guarded bk_bookings.guest_id column.
+   ========================================================= */
+const crypto = require('crypto');
+const { db } = require('./db');
+const AUTH = require('./auth');
+const EMAIL = require('./email');
+const AUDIT = require('./audit');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS gx_guests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  email_verified INTEGER NOT NULL DEFAULT 0,
+  password_hash TEXT,
+  google_sub TEXT UNIQUE,
+  first_name TEXT NOT NULL DEFAULT '',
+  last_name TEXT NOT NULL DEFAULT '',
+  phone TEXT,
+  lang TEXT NOT NULL DEFAULT 'en',
+  created_at INTEGER NOT NULL,
+  last_login INTEGER,
+  status TEXT NOT NULL DEFAULT 'ACTIVE'
+);
+CREATE TABLE IF NOT EXISTS gx_sessions (
+  token_hash TEXT PRIMARY KEY,
+  guest_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gx_sessions_guest ON gx_sessions(guest_id);
+CREATE TABLE IF NOT EXISTS gx_tokens (
+  token_hash TEXT PRIMARY KEY,
+  guest_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+`);
+if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === 'guest_id')) db.exec('ALTER TABLE bk_bookings ADD COLUMN guest_id INTEGER');
+for(const [col, type] of [['cancelled_by_guest', 'INTEGER'], ['refund_due', 'INTEGER']]){
+  if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
+}
+
+const SESSION_MS = 30 * 86400000, COOKIE = 'nas_guest';
+const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+const now = () => Date.now();
+const allowedOrigins = () => String(process.env.BOOKING_ALLOWED_ORIGINS || '').split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
+const clean = (s, n) => String(s || '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
+const emailOk = s => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(s) && s.length <= 120;
+const normEmail = s => String(s || '').trim().toLowerCase();
+const siteUrl = () => (allowedOrigins().find(o => !/ops\./.test(o)) || allowedOrigins()[0] || '') + '/';
+
+/* ---------- HTTP helpers (CORS with credentials, cookies) ---------- */
+function send(req, res, status, obj, extra){
+  const body = JSON.stringify(obj), origin = String(req.headers.origin || '');
+  const h = Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Vary': 'Origin' }, extra || {});
+  if(origin && allowedOrigins().includes(origin)){ h['Access-Control-Allow-Origin'] = origin; h['Access-Control-Allow-Credentials'] = 'true'; }
+  res.writeHead(status, h); res.end(body);
+}
+function cookies(req){ const o = {}; String(req.headers.cookie || '').split(';').forEach(p => { const i = p.indexOf('='); if(i > 0) o[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); }); return o; }
+const setCookie = (token, maxAgeS) => ({ 'Set-Cookie': `${COOKIE}=${token}; Path=/api/guest; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeS}` });
+// State-changing requests must come from our own website.
+function originOk(req){ const o = String(req.headers.origin || ''); return !o ? false : allowedOrigins().includes(o); }
+
+function guestFromReq(req){
+  const t = cookies(req)[COOKIE]; if(!t || !/^[a-f0-9]{64}$/.test(t)) return null;
+  const s = db.prepare('SELECT * FROM gx_sessions WHERE token_hash=?').get(sha(t));
+  if(!s || s.expires_at < now()){ if(s) db.prepare('DELETE FROM gx_sessions WHERE token_hash=?').run(s.token_hash); return null; }
+  const g = db.prepare(`SELECT * FROM gx_guests WHERE id=? AND status='ACTIVE'`).get(s.guest_id);
+  return g || null;
+}
+function startSession(g){
+  const t = AUTH.genToken();
+  db.prepare('INSERT INTO gx_sessions (token_hash, guest_id, created_at, expires_at) VALUES (?,?,?,?)').run(sha(t), g.id, now(), now() + SESSION_MS);
+  db.prepare('UPDATE gx_guests SET last_login=? WHERE id=?').run(now(), g.id);
+  db.prepare('DELETE FROM gx_sessions WHERE expires_at < ?').run(now());
+  return setCookie(t, Math.floor(SESSION_MS / 1000));
+}
+function guestObj(g){
+  return { firstName: g.first_name, lastName: g.last_name, email: g.email, phone: g.phone || '', lang: g.lang,
+    hasPassword: !!g.password_hash, google: !!g.google_sub, memberSince: g.created_at };
+}
+
+/* ---------- rate limit ---------- */
+const hits = new Map();
+function limited(key, max, ms){ const t = now(); const l = (hits.get(key) || []).filter(x => t - x < ms); if(l.length >= max){ hits.set(key, l); return true; } l.push(t); hits.set(key, l); return false; }
+setInterval(() => { const t = now(); for(const [k, v] of hits){ const f = v.filter(x => t - x < 3600000); if(f.length) hits.set(k, f); else hits.delete(k); } }, 600000).unref();
+
+/* ---------- one-time tokens (email verification, password reset) ---------- */
+function newToken(guestId, kind, ms){
+  const t = crypto.randomBytes(24).toString('hex');
+  db.prepare('UPDATE gx_tokens SET used_at=? WHERE guest_id=? AND kind=? AND used_at IS NULL').run(now(), guestId, kind);
+  db.prepare('INSERT INTO gx_tokens (token_hash, guest_id, kind, expires_at) VALUES (?,?,?,?)').run(sha(t), guestId, kind, now() + ms);
+  return t;
+}
+function useToken(t, kind){
+  if(!/^[a-f0-9]{48}$/.test(String(t || ''))) return null;
+  const r = db.prepare('SELECT * FROM gx_tokens WHERE token_hash=? AND kind=?').get(sha(t), kind);
+  if(!r || r.used_at || r.expires_at < now()) return null;
+  db.prepare('UPDATE gx_tokens SET used_at=? WHERE token_hash=?').run(now(), r.token_hash);
+  return r;
+}
+
+/* ---------- emails (EN + AR) ---------- */
+const escH = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function mailHtml(lang, title, lines, btnText, btnUrl){
+  const rtl = lang === 'ar';
+  return '<!doctype html><html><body style="margin:0;background:#f4f1ee;font-family:Arial,Tahoma,sans-serif">'
+    + '<table width="100%" cellpadding="0" cellspacing="0" style="padding:24px 0"><tr><td align="center"><table width="520" cellpadding="0" cellspacing="0" dir="' + (rtl ? 'rtl' : 'ltr') + '" style="max-width:94%;background:#fff;border-radius:8px;overflow:hidden">'
+    + '<tr><td style="background:#002E6D;color:#fff;padding:18px 24px;font-size:18px;letter-spacing:.08em">NAS HOTEL · ' + (rtl ? 'فندق ناس' : 'Al Khobar') + '</td></tr>'
+    + '<tr><td style="padding:24px;color:#222;font-size:15px;line-height:1.7"><div style="font-size:19px;color:#002E6D;margin-bottom:10px">' + escH(title) + '</div>'
+    + lines.map(l => '<div>' + l + '</div>').join('')
+    + (btnUrl ? '<div style="margin:22px 0"><a href="' + escH(btnUrl) + '" style="background:#002E6D;color:#fff;text-decoration:none;padding:12px 26px;border-radius:999px;display:inline-block">' + escH(btnText) + '</a></div>' : '')
+    + '</td></tr><tr><td style="background:#F8EDEE;padding:12px 24px;font-size:12px;color:#666">NAS Hotel, Olaya, Al Khobar · +966 13 811 1688</td></tr></table></td></tr></table></body></html>';
+}
+async function mail(to, subject, html){ try{ await EMAIL.sendEmail({ to, subject, html }); return true; }catch(e){ console.error('guest email', e && e.code); return false; } }
+function verifyMail(g, token){
+  const url = siteUrl() + '?account=verify&token=' + token, ar = g.lang === 'ar';
+  return mail(g.email, ar ? 'تأكيد بريدك الإلكتروني · فندق ناس' : 'Confirm your email · NAS Hotel',
+    mailHtml(g.lang, ar ? 'تأكيد البريد الإلكتروني' : 'Confirm your email', [ar ? 'مرحباً ' + escH(g.first_name) + '، اضغط الزر لتأكيد بريدك الإلكتروني وتفعيل حسابك. الرابط صالح لمدة 24 ساعة.' : 'Hello ' + escH(g.first_name) + ', please confirm your email to activate your account. The link is valid for 24 hours.'], ar ? 'تأكيد البريد' : 'Confirm email', url));
+}
+function resetMail(g, token){
+  const url = siteUrl() + '?account=reset&token=' + token, ar = g.lang === 'ar';
+  return mail(g.email, ar ? 'إعادة تعيين كلمة المرور · فندق ناس' : 'Reset your password · NAS Hotel',
+    mailHtml(g.lang, ar ? 'إعادة تعيين كلمة المرور' : 'Reset your password', [ar ? 'طلبت إعادة تعيين كلمة المرور. الرابط صالح لمدة 30 دقيقة ولمرة واحدة. إذا لم تطلب ذلك، تجاهل هذه الرسالة.' : 'You asked to reset your password. The link works once and for 30 minutes. If you did not ask for this, ignore this email.'], ar ? 'كلمة مرور جديدة' : 'Choose a new password', url));
+}
+
+/* ---------- Google ID token check ---------- */
+let jwks = { at: 0, keys: [] };
+async function googleKeys(){
+  if(now() - jwks.at < 3600000 && jwks.keys.length) return jwks.keys;
+  const r = await fetch('https://www.googleapis.com/oauth2/v3/certs', { signal: AbortSignal.timeout(8000) });
+  if(!r.ok) throw new Error('google keys ' + r.status);
+  jwks = { at: now(), keys: (await r.json()).keys || [] };
+  return jwks.keys;
+}
+const b64u = s => Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+async function verifyGoogle(idToken){
+  const clientId = process.env.GOOGLE_CLIENT_ID; if(!clientId) return null;
+  const parts = String(idToken || '').split('.'); if(parts.length !== 3) return null;
+  let head, pay; try{ head = JSON.parse(b64u(parts[0])); pay = JSON.parse(b64u(parts[1])); }catch(e){ return null; }
+  if(head.alg !== 'RS256') return null;
+  const jwk = (await googleKeys()).find(k => k.kid === head.kid); if(!jwk) return null;
+  const ok = crypto.createVerify('RSA-SHA256').update(parts[0] + '.' + parts[1]).verify(crypto.createPublicKey({ key: jwk, format: 'jwk' }), b64u(parts[2]));
+  if(!ok) return null;
+  if(!['accounts.google.com', 'https://accounts.google.com'].includes(pay.iss) || pay.aud !== clientId || !(pay.exp * 1000 > now()) || !pay.sub) return null;
+  if(!pay.email || pay.email_verified !== true) return null;
+  return { sub: String(pay.sub), email: normEmail(pay.email), first: clean(pay.given_name || '', 60), last: clean(pay.family_name || '', 60) };
+}
+
+/* ---------- bookings of a guest ---------- */
+const FREE_CANCEL_HOURS = 24, CHECKIN_HOUR = 15; // policy: free cancellation until 24 h before check-in (3:00 PM Saudi time)
+function freeCancelUntil(checkIn){ return Date.parse(checkIn + 'T' + String(CHECKIN_HOUR).padStart(2, '0') + ':00:00+03:00') - FREE_CANCEL_HOURS * 3600000; }
+function guestBookings(g){
+  // Own bookings, plus bookings made with the same (verified) email before the account existed.
+  return db.prepare(`SELECT * FROM bk_bookings WHERE (guest_id=? OR (lower(email)=? AND ?=1)) AND status IN ('CONFIRMED','CANCELLED','PAID_NO_ROOM') ORDER BY check_in DESC, id DESC LIMIT 200`).all(g.id, g.email, g.email_verified ? 1 : 0);
+}
+function roomName(code, lang){ const t = db.prepare('SELECT * FROM bk_room_types WHERE code=?').get(code); return t ? (lang === 'ar' ? t.name_ar : t.name_en) : code; }
+function myBookingObj(b, lang){
+  const today = new Date(now() + 3 * 3600000).toISOString().slice(0, 10);
+  const until = freeCancelUntil(b.check_in);
+  return { ref: b.ref, roomType: b.room_type, roomName: roomName(b.room_type, lang), checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
+    total: b.total, discount: b.discount, status: b.status === 'CONFIRMED' ? (b.check_out <= today ? 'completed' : 'upcoming') : b.status === 'CANCELLED' ? 'cancelled' : 'review',
+    canCancel: b.status === 'CONFIRMED' && now() < until, freeCancelUntil: until, guestName: b.first_name + ' ' + b.last_name, createdAt: b.created_at,
+    refundDue: b.refund_due || 0 };
+}
+
+function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
+  const ip = req => String((process.env.TRUST_PROXY === '1' && req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '');
+  const P = '/api/guest/account';
+  const guard = (req, res) => { if(!originOk(req)){ send(req, res, 403, { error: 'origin' }); return false; } return true; };
+
+  route('GET', new RegExp('^' + P + '/config$'), async (req, res) => {
+    send(req, res, 200, { google: !!process.env.GOOGLE_CLIENT_ID, googleClientId: process.env.GOOGLE_CLIENT_ID || null, email: EMAIL.isConfigured(), loyalty: 'coming_soon', freeCancelHours: FREE_CANCEL_HOURS });
+  });
+  route('GET', new RegExp('^' + P + '/me$'), async (req, res) => {
+    const g = guestFromReq(req);
+    send(req, res, 200, g ? { signedIn: true, guest: guestObj(g) } : { signedIn: false });
+  });
+  route('POST', new RegExp('^' + P + '/register$'), async (req, res) => {
+    if(!guard(req, res)) return;
+    if(limited('reg:' + ip(req), 5, 3600000)) return send(req, res, 429, { error: 'too_many' });
+    const b = await readBody(req);
+    const email = normEmail(b.email), first = clean(b.firstName, 60), last = clean(b.lastName, 60), pw = String(b.password || ''), lang = b.lang === 'ar' ? 'ar' : 'en';
+    if(first.length < 2 || last.length < 2 || !emailOk(email)) return send(req, res, 400, { error: 'details_invalid' });
+    if(pw.length < 10 || pw.length > 200 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) return send(req, res, 400, { error: 'password_weak' });
+    if(!EMAIL.isConfigured()) return send(req, res, 503, { error: 'email_unavailable' });
+    const ex = db.prepare('SELECT * FROM gx_guests WHERE email=?').get(email);
+    if(ex && ex.status === 'ACTIVE'){
+      // Never reveal whether an email has an account: same answer; the owner gets a reset email instead.
+      if(ex.email_verified) await resetMail(ex, newToken(ex.id, 'reset', 30 * 60000)); else await verifyMail(ex, newToken(ex.id, 'verify', 86400000));
+      return send(req, res, 200, { ok: true, verifySent: true });
+    }
+    const id = Number(db.prepare(`INSERT INTO gx_guests (email, email_verified, password_hash, first_name, last_name, phone, lang, created_at, status) VALUES (?,0,?,?,?,?,?,?,'ACTIVE')`)
+      .run(email, AUTH.hashPassword(pw), first, last, clean(b.phone, 20) || null, lang, now()).lastInsertRowid);
+    const g = db.prepare('SELECT * FROM gx_guests WHERE id=?').get(id);
+    await verifyMail(g, newToken(id, 'verify', 86400000));
+    AUDIT.logAudit('website', 'guest.register', 'guest', id, 'email');
+    send(req, res, 201, { ok: true, verifySent: true });
+  });
+  route('POST', new RegExp('^' + P + '/verify$'), async (req, res) => {
+    if(!guard(req, res)) return;
+    const b = await readBody(req); const t = useToken(b.token, 'verify');
+    if(!t) return send(req, res, 400, { error: 'link_invalid' });
+    db.prepare('UPDATE gx_guests SET email_verified=1 WHERE id=?').run(t.guest_id);
+    const g = db.prepare(`SELECT * FROM gx_guests WHERE id=? AND status='ACTIVE'`).get(t.guest_id); if(!g) return send(req, res, 400, { error: 'link_invalid' });
+    send(req, res, 200, { ok: true, guest: guestObj(g) }, startSession(g));
+  });
+  route('POST', new RegExp('^' + P + '/login$'), async (req, res) => {
+    if(!guard(req, res)) return;
+    const b = await readBody(req); const email = normEmail(b.email);
+    if(limited('li:' + ip(req) + ':' + email, 8, 15 * 60000)) return send(req, res, 429, { error: 'too_many' });
+    const g = db.prepare(`SELECT * FROM gx_guests WHERE email=? AND status='ACTIVE'`).get(email);
+    if(!g || !g.password_hash || !AUTH.verifyPassword(String(b.password || ''), g.password_hash)) return send(req, res, 401, { error: 'login_failed' });
+    if(!g.email_verified){ await verifyMail(g, newToken(g.id, 'verify', 86400000)); return send(req, res, 403, { error: 'email_not_verified' }); }
+    send(req, res, 200, { ok: true, guest: guestObj(g) }, startSession(g));
+  });
+  route('POST', new RegExp('^' + P + '/google$'), async (req, res) => {
+    if(!guard(req, res)) return;
+    if(limited('go:' + ip(req), 20, 15 * 60000)) return send(req, res, 429, { error: 'too_many' });
+    const b = await readBody(req);
+    let p; try{ p = await verifyGoogle(b.credential); }catch(e){ p = null; }
+    if(!p) return send(req, res, 401, { error: 'google_failed' });
+    let g = db.prepare(`SELECT * FROM gx_guests WHERE google_sub=?`).get(p.sub) || db.prepare(`SELECT * FROM gx_guests WHERE email=?`).get(p.email);
+    if(g && g.status !== 'ACTIVE') return send(req, res, 403, { error: 'account_closed' });
+    if(g){
+      db.prepare('UPDATE gx_guests SET google_sub=?, email_verified=1, first_name=CASE WHEN first_name=\'\' THEN ? ELSE first_name END, last_name=CASE WHEN last_name=\'\' THEN ? ELSE last_name END WHERE id=?').run(p.sub, p.first, p.last, g.id);
+    } else {
+      const id = Number(db.prepare(`INSERT INTO gx_guests (email, email_verified, google_sub, first_name, last_name, lang, created_at, status) VALUES (?,1,?,?,?,?,?,'ACTIVE')`)
+        .run(p.email, p.sub, p.first, p.last, b.lang === 'ar' ? 'ar' : 'en', now()).lastInsertRowid);
+      AUDIT.logAudit('website', 'guest.register', 'guest', id, 'google');
+      g = { id };
+    }
+    g = db.prepare('SELECT * FROM gx_guests WHERE id=?').get(g.id);
+    send(req, res, 200, { ok: true, guest: guestObj(g) }, startSession(g));
+  });
+  route('POST', new RegExp('^' + P + '/logout$'), async (req, res) => {
+    const t = cookies(req)[COOKIE]; if(t) db.prepare('DELETE FROM gx_sessions WHERE token_hash=?').run(sha(t));
+    send(req, res, 200, { ok: true }, setCookie('', 0));
+  });
+  route('POST', new RegExp('^' + P + '/forgot$'), async (req, res) => {
+    if(!guard(req, res)) return;
+    const b = await readBody(req); const email = normEmail(b.email);
+    if(limited('fg:' + ip(req), 5, 3600000)) return send(req, res, 429, { error: 'too_many' });
+    const g = emailOk(email) && db.prepare(`SELECT * FROM gx_guests WHERE email=? AND status='ACTIVE'`).get(email);
+    if(g) await resetMail(g, newToken(g.id, 'reset', 30 * 60000));
+    send(req, res, 200, { ok: true }); // same answer whether or not the email exists
+  });
+  route('POST', new RegExp('^' + P + '/reset$'), async (req, res) => {
+    if(!guard(req, res)) return;
+    const b = await readBody(req); const pw = String(b.password || '');
+    if(pw.length < 10 || pw.length > 200 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) return send(req, res, 400, { error: 'password_weak' });
+    const t = useToken(b.token, 'reset'); if(!t) return send(req, res, 400, { error: 'link_invalid' });
+    db.prepare('UPDATE gx_guests SET password_hash=?, email_verified=1 WHERE id=?').run(AUTH.hashPassword(pw), t.guest_id);
+    db.prepare('DELETE FROM gx_sessions WHERE guest_id=?').run(t.guest_id);
+    const g = db.prepare(`SELECT * FROM gx_guests WHERE id=? AND status='ACTIVE'`).get(t.guest_id); if(!g) return send(req, res, 400, { error: 'link_invalid' });
+    send(req, res, 200, { ok: true, guest: guestObj(g) }, startSession(g));
+  });
+  route('POST', new RegExp('^' + P + '/profile$'), async (req, res) => {
+    if(!guard(req, res)) return;
+    const g = guestFromReq(req); if(!g) return send(req, res, 401, { error: 'signed_out' });
+    const b = await readBody(req);
+    const first = clean(b.firstName, 60), last = clean(b.lastName, 60), phone = clean(b.phone, 20), lang = b.lang === 'ar' ? 'ar' : 'en';
+    if(first.length < 2 || last.length < 2 || (phone && !/^\+?[0-9 ]{9,16}$/.test(phone))) return send(req, res, 400, { error: 'details_invalid' });
+    db.prepare('UPDATE gx_guests SET first_name=?, last_name=?, phone=?, lang=? WHERE id=?').run(first, last, phone || null, lang, g.id);
+    send(req, res, 200, { ok: true, guest: guestObj(db.prepare('SELECT * FROM gx_guests WHERE id=?').get(g.id)) });
+  });
+  route('POST', new RegExp('^' + P + '/password$'), async (req, res) => {
+    if(!guard(req, res)) return;
+    const g = guestFromReq(req); if(!g) return send(req, res, 401, { error: 'signed_out' });
+    const b = await readBody(req); const pw = String(b.newPassword || '');
+    if(limited('pw:' + g.id, 8, 15 * 60000)) return send(req, res, 429, { error: 'too_many' });
+    if(g.password_hash && !AUTH.verifyPassword(String(b.currentPassword || ''), g.password_hash)) return send(req, res, 401, { error: 'password_wrong' });
+    if(pw.length < 10 || pw.length > 200 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) return send(req, res, 400, { error: 'password_weak' });
+    db.prepare('UPDATE gx_guests SET password_hash=? WHERE id=?').run(AUTH.hashPassword(pw), g.id);
+    const t = cookies(req)[COOKIE]; db.prepare('DELETE FROM gx_sessions WHERE guest_id=? AND token_hash != ?').run(g.id, sha(t || ''));
+    send(req, res, 200, { ok: true, guest: guestObj(db.prepare('SELECT * FROM gx_guests WHERE id=?').get(g.id)) });
+  });
+  route('POST', new RegExp('^' + P + '/delete$'), async (req, res) => {
+    if(!guard(req, res)) return;
+    const g = guestFromReq(req); if(!g) return send(req, res, 401, { error: 'signed_out' });
+    const b = await readBody(req);
+    if(String(b.confirm || '').trim().toLowerCase() !== g.email) return send(req, res, 400, { error: 'confirm_email' });
+    // Bookings stay (the hotel must keep stay records); the account and its login data are removed.
+    db.prepare('UPDATE bk_bookings SET guest_id=NULL WHERE guest_id=?').run(g.id);
+    db.prepare('DELETE FROM gx_sessions WHERE guest_id=?').run(g.id);
+    db.prepare('DELETE FROM gx_tokens WHERE guest_id=?').run(g.id);
+    db.prepare('DELETE FROM gx_guests WHERE id=?').run(g.id);
+    AUDIT.logAudit('website', 'guest.delete', 'guest', g.id, null);
+    send(req, res, 200, { ok: true }, setCookie('', 0));
+  });
+  route('GET', new RegExp('^' + P + '/bookings$'), async (req, res) => {
+    const g = guestFromReq(req); if(!g) return send(req, res, 401, { error: 'signed_out' });
+    const lang = new URL(req.url, 'http://x').searchParams.get('lang') === 'ar' ? 'ar' : 'en';
+    send(req, res, 200, { bookings: guestBookings(g).map(b => myBookingObj(b, lang)) });
+  });
+  // Free cancellation by the guest (inside the policy window). The room is released at once;
+  // the refund is done by the hotel (staff are alerted: "refund due").
+  route('POST', /^\/api\/guest\/account\/bookings\/(NB-[A-Z0-9]{8})\/cancel$/, async (req, res, p) => {
+    if(!guard(req, res)) return;
+    const g = guestFromReq(req); if(!g) return send(req, res, 401, { error: 'signed_out' });
+    const b = guestBookings(g).find(x => x.ref === p[0]); if(!b) return send(req, res, 404, { error: 'not_found' });
+    if(b.status !== 'CONFIRMED') return send(req, res, 409, { error: 'not_active' });
+    if(now() >= freeCancelUntil(b.check_in)) return send(req, res, 409, { error: 'cancel_window_passed' });
+    const r = db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=?, cancelled_by_guest=1, refund_due=? WHERE id=? AND status='CONFIRMED'`)
+      .run(now(), 'Guest (website)', 'Cancelled by the guest (free cancellation)', b.total, b.id);
+    if(!r.changes) return send(req, res, 409, { error: 'not_active' });
+    AUDIT.logAudit('website', 'booking.guest_cancel', 'booking', b.id, `${b.ref} refund due ${(b.total / 100).toFixed(2)} SAR`);
+    try{ if(notifyStaff) await notifyStaff(db.prepare('SELECT * FROM bk_bookings WHERE id=?').get(b.id), `Guest cancelled ${b.ref} · refund ${(b.total / 100).toFixed(2)} SAR due`); }catch(e){}
+    const ar = g.lang === 'ar';
+    await mail(b.email, ar ? 'تم إلغاء حجزك · فندق ناس' : 'Your booking is cancelled · NAS Hotel',
+      mailHtml(g.lang, ar ? 'تم إلغاء الحجز' : 'Booking cancelled', [ar ? 'رقم الحجز: <b dir="ltr">' + escH(b.ref) + '</b>' : 'Booking reference: <b>' + escH(b.ref) + '</b>',
+        ar ? 'سيتم استرداد المبلغ ' + (b.total / 100).toFixed(2) + ' ريال إلى البطاقة المستخدمة في الدفع.' : 'We will refund ' + (b.total / 100).toFixed(2) + ' SAR to the card you paid with.']));
+    send(req, res, 200, { ok: true, booking: myBookingObj(db.prepare('SELECT * FROM bk_bookings WHERE id=?').get(b.id), g.lang) });
+  });
+  // "Find my booking" without an account: reference + email.
+  route('POST', new RegExp('^' + P + '/lookup$'), async (req, res) => {
+    if(!guard(req, res)) return;
+    if(limited('lk:' + ip(req), 15, 15 * 60000)) return send(req, res, 429, { error: 'too_many' });
+    const b = await readBody(req);
+    const ref = String(b.ref || '').trim().toUpperCase(), email = normEmail(b.email);
+    const r = /^NB-[A-Z0-9]{8}$/.test(ref) && db.prepare(`SELECT * FROM bk_bookings WHERE ref=? AND lower(email)=? AND status IN ('CONFIRMED','CANCELLED','PAID_NO_ROOM')`).get(ref, email);
+    if(!r) return send(req, res, 404, { error: 'not_found' });
+    const o = myBookingObj(r, b.lang === 'ar' ? 'ar' : 'en'); o.canCancel = false; // cancelling needs an account or a call
+    send(req, res, 200, { booking: o });
+  });
+}
+
+/* used by booking.js */
+function guestIdFromReq(req){ const g = guestFromReq(req); return g ? g.id : null; }
+async function bookingConfirmedMail(b){
+  if(!b || !b.email) return;
+  const ar = b.lang === 'ar', until = new Date(freeCancelUntil(b.check_in) + 3 * 3600000);
+  const untilTxt = until.toISOString().slice(0, 10) + ' ' + until.toISOString().slice(11, 16);
+  await mail(b.email, ar ? 'تأكيد حجزك · فندق ناس ' + b.ref : 'Booking confirmed · NAS Hotel ' + b.ref, mailHtml(b.lang, ar ? 'تم تأكيد حجزك' : 'Your booking is confirmed', [
+    (ar ? 'رقم الحجز: ' : 'Booking reference: ') + '<b dir="ltr">' + escH(b.ref) + '</b>',
+    (ar ? 'الغرفة: ' : 'Room: ') + escH(roomName(b.room_type, b.lang)) + ' · ' + b.adults + (ar ? ' بالغين' : ' adult(s)'),
+    (ar ? 'الوصول: ' : 'Check-in: ') + escH(b.check_in) + (ar ? ' من 3:00 مساءً' : ' from 3:00 PM'),
+    (ar ? 'المغادرة: ' : 'Check-out: ') + escH(b.check_out) + (ar ? ' حتى 12:00 ظهراً' : ' by 12:00 PM'),
+    (ar ? 'المبلغ المدفوع: ' : 'Paid: ') + (b.total / 100).toFixed(2) + (ar ? ' ريال (شامل الضريبة)' : ' SAR (VAT included)'),
+    (ar ? 'الإلغاء المجاني حتى: ' : 'Free cancellation until: ') + untilTxt + (ar ? ' (بتوقيت السعودية)' : ' (Saudi time)'),
+    ar ? 'يرجى إحضار هوية سارية عند تسجيل الدخول.' : 'Please bring a valid ID at check-in.'
+  ], ar ? 'إدارة الحجز' : 'Manage booking', siteUrl() + '?account=bookings'));
+}
+
+module.exports = { register, guestIdFromReq, bookingConfirmedMail, freeCancelUntil, _send: send };
