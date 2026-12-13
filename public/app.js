@@ -1586,6 +1586,7 @@ function renderAdminScreen(){
   let html = '<div class="section-title" style="margin-top:4px;">Admin</div>';
   html += '<div class="admin-hub-list">';
   if(can('mgmt.view')) html += adminHubCardHtml('📈','Management Dashboard','Revenue, payments, competitor rates · opens in a new window','App.openMgmt()');
+    if(can('booking.view')) html += adminHubCardHtml('🛏️','Online Booking','Website bookings, prices, availability, offers & coupons · opens in a new window','App.openBooking()');
   if(can('plans.view')) html += adminHubCardHtml('📅','Plans calendar','Shared plans for Owner / Admin · opens in a new window','App.openPlans()');
   html += adminHubCardHtml('👤','User Management','Add, disable, reset password, change role','App.adminGoSection(\'users\')');
   html += adminHubCardHtml('🔑','Password Reset Requests','Review pending staff reset requests','App.adminGoSection(\'resets\')', resetCount||null);
@@ -2420,6 +2421,8 @@ const App = {
   closeModal(){ hideModal(); },
   // Management Dashboard (2026-12): a separate page; a new window/tab so OPS stays open behind it.
   openMgmt(){ const w = window.open('/management', '_blank'); if(!w) location.href = '/management'; },
+  // Online Booking (2026-12): Booking Manager (website bookings, prices, availability, offers) in its own window.
+  openBooking(){ const w = window.open('/booking-admin/index.html', '_blank'); if(!w) location.href = '/booking-admin/index.html'; },
   openPlans(){ const w = window.open('/plans', '_blank'); if(!w) location.href = '/plans'; },
   // NAS Kitchen Hub (2026-12): opens in its own window, same sign-in.
   openKitchen(){ const w = window.open('/kitchen.html', '_blank'); if(!w) location.href = '/kitchen.html' },
@@ -3867,6 +3870,7 @@ function renderOpsHub(){
   html += '<div class="admin-hub-list">';
   // Management Dashboard (2026-12): opens in its own window; phone or desktop layout by screen size.
   if(can('mgmt.view')) html += adminHubCardHtml('📈','Management Dashboard','Revenue, payments, competitor rates · opens in a new window','App.openMgmt()');
+    if(can('booking.view')) html += adminHubCardHtml('🛏️','Online Booking','Website bookings, prices, availability, offers & coupons · opens in a new window','App.openBooking()');
   if(can('plans.view')) html += adminHubCardHtml('📅','Plans calendar','Shared plans for Owner / Admin · opens in a new window','App.openPlans()');
   // NAS Kitchen Hub (2026-12): card only for accounts with a Kitchen role (checked once per sign-in via /api/kc/access).
   if(window.__kcTok !== AUTH_TOKEN){ window.__kcTok = AUTH_TOKEN; window.__kcRole = null; fetch('/api/kc/access', { headers: AUTH_TOKEN ? { 'Authorization': 'Bearer ' + AUTH_TOKEN } : {} }).then(r => r.ok ? r.json() : null).then(d => { if(d && d.role){ window.__kcRole = d.role; if(State.activeTab === 'ops') renderMain() } }).catch(() => {}) }
