@@ -138,6 +138,18 @@ CREATE TABLE IF NOT EXISTS bk_bookings (
 CREATE INDEX IF NOT EXISTS idx_bk_bookings_dates ON bk_bookings(room_type, check_in, check_out);
 CREATE INDEX IF NOT EXISTS idx_bk_bookings_status ON bk_bookings(status);
 `);
+// Guest ID (2026-12): ID type + number, required for new website bookings (Shomoos / Jaras check-in).
+for(const [col, type] of [['id_type', 'TEXT'], ['id_number', 'TEXT']]){
+  if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
+}
+const ID_TYPES = { national_id: 'National ID', iqama: 'Iqama', passport: 'Passport' };
+function cleanId(type, raw){
+  const v = String(raw || '').toUpperCase().replace(/[\s-]/g, '');
+  if(type === 'national_id') return /^1\d{9}$/.test(v) ? v : null;
+  if(type === 'iqama') return /^2\d{9}$/.test(v) ? v : null;
+  if(type === 'passport') return /^[A-Z0-9]{5,20}$/.test(v) ? v : null;
+  return null;
+}
 
 /* ---------- defaults (no prices: the hotel enters them) ---------- */
 const DEFAULT_TYPES = [
@@ -378,7 +390,7 @@ setInterval(() => { const now = Date.now(); for(const [k, v] of hits){ const f =
 function typeObj(t){ return { code: t.code, nameEn: t.name_en, nameAr: t.name_ar, units: t.units, maxAdults: t.max_adults, baseRate: t.base_rate, weekendRate: t.weekend_rate, active: !!t.active, sort: t.sort }; }
 function bookingObj(b){
   return { id: b.id, ref: b.ref, roomType: b.room_type, checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
-    guest: { firstName: b.first_name, lastName: b.last_name, phone: b.phone ? '+' + b.phone_cc + b.phone : null, email: b.email }, notes: b.notes, lang: b.lang,
+    guest: { firstName: b.first_name, lastName: b.last_name, phone: b.phone ? '+' + b.phone_cc + b.phone : null, email: b.email, idType: b.id_type ? ID_TYPES[b.id_type] || b.id_type : null, idNumber: b.id_number || null }, notes: b.notes, lang: b.lang,
     nightly: safeJson(b.nightly, []), subtotal: b.subtotal, discount: b.discount, discountLabel: b.discount_label, couponCode: b.coupon_code, tax: b.tax, total: b.total, totalText: sar(b.total), currency: b.currency,
     status: b.status, payLinkId: b.pay_link_id, holdUntil: b.hold_until, createdAt: b.created_at, confirmedAt: b.confirmed_at,
     cancelledAt: b.cancelled_at, cancelledBy: b.cancelled_by, cancelReason: b.cancel_reason, pmsEnteredAt: b.pms_entered_at, pmsEnteredBy: b.pms_entered_by };
@@ -437,7 +449,7 @@ function register({ route, authenticate, sendJSON, readBody }){
   });
   route('POST', /^\/api\/guest\/booking\/bookings$/, async (req, res) => {
     const who = ip(req);
-    if(limited('bk:' + who, 6, 30 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
+    if(limited('bk:' + who, 10, 30 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
     const S = settingsObj(); if(!S.open || !PAY.isConnected()) return sendPublic(req, res, 409, { error: 'closed' });
     const b = await readBody(req);
     const bad = stayCheck(b.checkIn, b.checkOut); if(bad) return sendPublic(req, res, 400, { error: bad });
@@ -445,6 +457,8 @@ function register({ route, authenticate, sendJSON, readBody }){
     const g = b.guest || {};
     const first = cleanName(g.firstName), last = cleanName(g.lastName), phone = normPhone(g.phone), email = String(g.email || '').trim().toLowerCase();
     if(first.length < 2 || last.length < 2 || !phone || !emailOk(email)) return sendPublic(req, res, 400, { error: 'guest_invalid' });
+    const idType = ID_TYPES[g.idType] ? g.idType : null, idNumber = idType ? cleanId(idType, g.idNumber) : null;
+    if(!idType || !idNumber) return sendPublic(req, res, 400, { error: 'id_invalid' });
     if(b.agree !== true) return sendPublic(req, res, 400, { error: 'agree_required' });
     const adults = Math.max(1, parseInt(b.adults, 10) || 1), lang = b.lang === 'ar' ? 'ar' : 'en';
     // Return address after payment: only our own website.
@@ -458,8 +472,8 @@ function register({ route, authenticate, sendJSON, readBody }){
     if(!q.available) return sendPublic(req, res, 409, { error: q.reason, minNights: q.minNights });
     if(b.coupon && q.couponError && q.couponError !== 'coupon_offer_better') return sendPublic(req, res, 409, { error: q.couponError });
     if(Number.isInteger(b.expectedTotal) && b.expectedTotal !== q.total) return sendPublic(req, res, 409, { error: 'price_changed', total: q.total });
-    const info = db.prepare(`INSERT INTO bk_bookings (ref, room_type, check_in, check_out, nights, adults, first_name, last_name, phone_cc, phone, email, notes, lang, nightly, subtotal, discount, discount_label, offer_id, coupon_id, coupon_code, tax, total, currency, status, hold_until, created_at, ip)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'SAR','PENDING',?,?,?)`).run(ref, t.code, b.checkIn, b.checkOut, q.nights, adults, first, last, phone.cc, phone.number, email,
+    const info = db.prepare(`INSERT INTO bk_bookings (ref, room_type, check_in, check_out, nights, adults, first_name, last_name, phone_cc, phone, email, id_type, id_number, notes, lang, nightly, subtotal, discount, discount_label, offer_id, coupon_id, coupon_code, tax, total, currency, status, hold_until, created_at, ip)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'SAR','PENDING',?,?,?)`).run(ref, t.code, b.checkIn, b.checkOut, q.nights, adults, first, last, phone.cc, phone.number, email, idType, idNumber,
       String(b.notes || '').replace(/[<>]/g, '').trim().slice(0, 500) || null, lang, JSON.stringify(q.nightly), q.subtotal, q.discount, q.discountLabel ? (lang === 'ar' ? q.discountLabel.ar : q.discountLabel.en) : null,
       q.offerId, q.couponId, q.couponCode, q.tax, q.total, now + HOLD_MS, now, who.slice(0, 60));
     const id = Number(info.lastInsertRowid);
