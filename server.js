@@ -78,6 +78,7 @@ const ESCALATION = require('./escalation');
 // See whatsapp.js for the trust model (Reception verification, no QR/OTP).
 const WHATSAPP = require('./whatsapp');
 const PUSH = require('./push'); // Lock-screen alerts / Web Push (2026-11) — inert until VAPID keys are set
+const PLANS = require('./plans'); // Plans calendar (2026-12): Owner / Admin page at /plans — new plan_* tables only
 const MGMT = require('./management'); // Management Dashboard (2026-12) — new tables only
 const PAYMENTS = require('./payments'); // Lite payment links (2026-11) — inert until LITE_API_KEY is set
 const PROFILE = require('./profile'); // My Profile (2026-11): own name, photo, birthday — additive users columns
@@ -354,6 +355,8 @@ function serveStatic(req, res, urlPath){
   if(/^\/g\/[A-Za-z0-9_-]{16,64}\/?$/.test(urlPath)) rel = '/guest/index.html';
   // Management Dashboard (2026-12): opened in its own window from the OPS app.
   if(urlPath === '/management' || urlPath === '/management/') rel = '/management/index.html';
+  // Plans calendar (2026-12): opened in its own window from the OPS app.
+  if(urlPath === '/plans' || urlPath === '/plans/') rel = '/plans/index.html';
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
   if(!filePath.startsWith(PUBLIC_DIR)){ res.writeHead(403, securityHeaders()); return res.end('Forbidden'); }
   fs.readFile(filePath, (err, data) => {
@@ -2344,6 +2347,8 @@ PUSH.start();
 PAYMENTS.register({ route, authenticate, sendJSON, readBody });
 // Management Dashboard (2026-12): a separate page at /management; MGMT_DASHBOARD=0 switches it off.
 MGMT.register({ route, authenticate, sendJSON, readBody, liteConnected: PAYMENTS.isConnected });
+// Plans calendar (2026-12): shared Owner / Admin calendar at /plans; PLANS_CALENDAR=0 switches it off.
+PLANS.register({ route, authenticate, sendJSON, readBody });
 PAYMENTS.start();
 ROSTER.register({ route, authenticate, sendJSON, readBody });
 LEAVE2.register({ route, authenticate, sendJSON, readBody });
