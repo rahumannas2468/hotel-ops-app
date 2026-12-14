@@ -138,6 +138,12 @@ const add = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOStri
     const sticky = await p.evaluate(() => { const s = document.querySelector('.rs-scroll'); s.scrollLeft = 300; const c = document.querySelector('table.rs-month tbody tr:not(.dep) td.nm'); const r = { pos: getComputedStyle(c).position, cell: c.getBoundingClientRect().left, box: s.getBoundingClientRect().left, sl: s.scrollLeft }; s.scrollLeft = 0; return r; });
     log('Phone: the name column stays put while the grid scrolls sideways', dims.inner > dims.box && sticky.sl > 0 && sticky.pos === 'sticky' && Math.abs(sticky.cell - sticky.box) < 6, JSON.stringify(sticky));
     await p.screenshot({ path: '/tmp/claude-0/roster-month-phone.png' });
+    // 7b. The grid stays where the user scrolled it when the app re-draws the screen (8-second refresh, tapping a day).
+    const kept = await p.evaluate(async () => { const s0 = document.querySelector('.rs-scroll'); s0.scrollLeft = 250; const want = s0.scrollLeft; renderMain(); await new Promise(r => setTimeout(r, 50)); renderRosterScreen(true); return { want, after: document.querySelector('.rs-scroll').scrollLeft }; });
+    log('Phone: sideways position is kept when the screen refreshes', kept.want > 0 && Math.abs(kept.after - kept.want) <= 1, JSON.stringify(kept));
+    await p.waitForTimeout(8600);
+    const kept2 = await p.evaluate(() => document.querySelector('.rs-scroll').scrollLeft);
+    log('Phone: … and after the automatic 8-second refresh', Math.abs(kept2 - kept.want) <= 1, String(kept2));
     if (movedMonth) { await p.evaluate(() => App.rMonth(-1)); await p.waitForTimeout(1200); await p.waitForSelector('table.rs-month'); }
 
     // 4. Tap a date -> "Who works on" card, grouped by shift in time order, following the department filter
