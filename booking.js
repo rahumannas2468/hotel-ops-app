@@ -394,7 +394,10 @@ async function staffEmail(b, kind, extra){
     + (kind === 'confirmed' ? '<div style="font-size:13px;color:#6b7280;margin-top:10px">Please enter this booking in Jaras and mark it done in Hotel Ops.</div>' : '') + '</td></tr></table></td></tr></table></body></html>';
   const subject = head[0].replace(/^\S+\s/, '') + (extra && extra.label ? ' (' + extra.label + ')' : '') + ' · ' + b.ref + ' · ' + b.first_name + ' ' + b.last_name + ' · ' + b.check_in;
   let n = 0;
-  for(const addr of to){ try{ await EMAIL.sendEmail({ to: addr, subject, html }); n++; }catch(e){ console.error('staff email', e && (e.code || e.message)); } }
+  const errs = [];
+  for(const addr of to){ try{ await EMAIL.sendEmail({ to: addr, subject, html }); n++; }catch(e){ const m = String(e && e.message || '').slice(0, 200); errs.push({ to: addr, code: e && e.code, status: e && e.status, message: m }); console.error('staff email', e && e.code, e && e.status, m); }
+    await new Promise(r => setTimeout(r, 600)); } // Resend: max 2 requests per second
+  staffEmail.lastErrors = errs;
   return n;
 }
 // Called by payments.js whenever a link changes (PAID / EXPIRED / DISABLED …).
@@ -905,9 +908,9 @@ function register({ route, authenticate, sendJSON, readBody }){
     let team = 0, guest = 0;
     team = await staffEmail(fake, 'test');
     const GA = require('./guest-accounts');
-    for(const addr of to){ try{ const b = Object.assign({}, fake, { email: addr }); await GA.bookingConfirmedMail(b, voucherObj(b)); guest++; }catch(e){ console.error('test guest email', e && e.message); } }
+    for(const addr of to){ try{ const b = Object.assign({}, fake, { email: addr }); if(await GA.bookingConfirmedMail(b, voucherObj(b))) guest++; }catch(e){ console.error('test guest email', e && e.message); } await new Promise(r => setTimeout(r, 600)); }
     AUDIT.logAudit(u.id, 'booking.test_email', 'booking_settings', 'settings', `test emails to ${to.length} address(es)`);
-    sendJSON(res, 200, { sentTo: to, team, guest });
+    sendJSON(res, 200, { sentTo: to, team, guest, errors: staffEmail.lastErrors || [] });
   });
   route('POST', /^\/api\/booking\/admin\/preview$/, async (req, res) => {
     const u = me(req, res, 'booking.view'); if(!u) return;
