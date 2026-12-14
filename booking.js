@@ -143,6 +143,10 @@ for(const [col, type] of [['id_type', 'TEXT'], ['id_number', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }
 // Account / guest-cancel columns (owned by guest-accounts.js, created here too so either module can load first).
+// Breakfast add-on (2026-12): JSON {mode, persons, days[], unit, total} + its amount in halalas (included in total).
+for(const [col, type] of [['breakfast', 'TEXT'], ['breakfast_total', 'INTEGER']]){
+  if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
+}
 for(const [col, type] of [['guest_id', 'INTEGER'], ['cancelled_by_guest', 'INTEGER'], ['refund_due', 'INTEGER']]){
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }
@@ -173,6 +177,8 @@ const SETTING_DEFAULTS = {
   extra_fee_label_en: '', extra_fee_label_ar: '',
   max_nights: '30', max_advance_days: '365', same_day_cutoff_hour: '22',
   policy_en: '', policy_ar: '',
+  breakfast_on: '1',         // guests can add breakfast when booking
+  breakfast_price: '1500',   // halalas per person per morning (SAR 15), same VAT rule as room prices
 };
 function setting(k){ const r = db.prepare('SELECT value FROM bk_settings WHERE key=?').get(k); return r ? r.value : SETTING_DEFAULTS[k]; }
 const num = (k) => Number(setting(k)) || 0;
@@ -180,7 +186,8 @@ function settingsObj(){
   const o = {}; for(const k of Object.keys(SETTING_DEFAULTS)) o[k] = setting(k);
   return { open: o.open === '1', weekendDays: safeJson(o.weekend_days, [4, 5]), pricesIncludeVat: o.prices_include_vat === '1', vatPercent: Number(o.vat_percent) || 0,
     extraFeePercent: Number(o.extra_fee_percent) || 0, extraFeeLabelEn: o.extra_fee_label_en, extraFeeLabelAr: o.extra_fee_label_ar,
-    maxNights: Number(o.max_nights) || 30, maxAdvanceDays: Number(o.max_advance_days) || 365, sameDayCutoffHour: Number(o.same_day_cutoff_hour), policyEn: o.policy_en, policyAr: o.policy_ar };
+    maxNights: Number(o.max_nights) || 30, maxAdvanceDays: Number(o.max_advance_days) || 365, sameDayCutoffHour: Number(o.same_day_cutoff_hour), policyEn: o.policy_en, policyAr: o.policy_ar,
+    breakfastOn: o.breakfast_on === '1', breakfastPrice: Number(o.breakfast_price) || 0 };
 }
 function safeJson(s, d){ try{ const v = JSON.parse(s); return v == null ? d : v; }catch(e){ return d; } }
 
@@ -264,6 +271,24 @@ function stayCheck(checkIn, checkOut){
   if(diffDays(today, checkIn) > S.maxAdvanceDays) return 'too_far';
   return null;
 }
+// Breakfast: mornings of the stay are the day after each night (check-in + 1 … check-out).
+// mode 'all' = every morning; 'custom' = the mornings the guest ticked. persons: 1 … adults.
+function breakfastMornings(checkIn, checkOut){ return nightsOf(checkIn, checkOut).map(n => addDays(n, 1)); }
+function parseBreakfast(raw, checkIn, checkOut, adults, S){
+  if(!raw || raw === 'none' || raw.mode === 'none' || !raw.mode) return { value: null };
+  if(!S.breakfastOn || !(S.breakfastPrice > 0)) return { error: 'breakfast_unavailable' };
+  const mornings = breakfastMornings(checkIn, checkOut);
+  const persons = parseInt(raw.persons, 10);
+  if(!(persons >= 1 && persons <= adults)) return { error: 'breakfast_invalid' };
+  let days;
+  if(raw.mode === 'all') days = mornings;
+  else if(raw.mode === 'custom'){
+    if(!Array.isArray(raw.days)) return { error: 'breakfast_invalid' };
+    days = [...new Set(raw.days.map(String))].filter(d => mornings.includes(d)).sort();
+    if(!days.length || days.length !== new Set(raw.days.map(String)).size) return { error: 'breakfast_invalid' };
+  } else return { error: 'breakfast_invalid' };
+  return { value: { mode: raw.mode, persons, days, unit: S.breakfastPrice, total: persons * days.length * S.breakfastPrice } };
+}
 function quote(t, q, now){
   const S = settingsObj(), today = todayYmd(), nights = nightsOf(q.checkIn, q.checkOut);
   const res = { type: t.code, available: false, reason: null };
@@ -290,11 +315,14 @@ function quote(t, q, now){
     else couponError = 'coupon_offer_better';
   }
   const net = subtotal - discount;
+  const bf = q.breakfast || null, extra = bf ? bf.total : 0;   // breakfast is never discounted
+  const gross = v => S.pricesIncludeVat ? v : v + Math.round(v * (S.vatPercent + S.extraFeePercent) / 100);
   let tax, total;
-  if(S.pricesIncludeVat){ total = net; tax = Math.round(net - net / (1 + S.vatPercent / 100)); }
-  else { tax = Math.round(net * (S.vatPercent + S.extraFeePercent) / 100); total = net + tax; }
+  if(S.pricesIncludeVat){ total = net + extra; tax = Math.round(total - total / (1 + S.vatPercent / 100)); }
+  else { tax = Math.round((net + extra) * (S.vatPercent + S.extraFeePercent) / 100); total = net + extra + tax; }
   return Object.assign(res, { available: true, nights: nights.length, nightly, subtotal, discount, discountLabel: label, offerId, couponId, couponCode, couponError,
-    tax, total, nightlyAvg: Math.round(total / nights.length), taxIncluded: S.pricesIncludeVat });
+    breakfast: bf, breakfastTotal: bf ? gross(extra) : 0,
+    tax, total, nightlyAvg: Math.round(gross(net) / nights.length), taxIncluded: S.pricesIncludeVat });
 }
 
 /* ---------- guests ---------- */
@@ -330,7 +358,7 @@ function alertRecipients(){
 }
 async function notifyStaff(b, title){
   for(const uid of alertRecipients()){
-    try{ await PUSH.sendToUser(uid, { title, body: `${b.first_name} ${b.last_name} · ${b.room_type} · ${b.check_in} → ${b.check_out} · ${sar(b.total)} SAR`, tag: 'bk-' + b.id, url: '/booking-admin/?b=' + b.id }); }catch(e){}
+    try{ await PUSH.sendToUser(uid, { title, body: `${b.first_name} ${b.last_name} · ${b.room_type} · ${b.check_in} → ${b.check_out}${b.breakfast_total ? ' · breakfast' : ''} · ${sar(b.total)} SAR`, tag: 'bk-' + b.id, url: '/booking-admin/?b=' + b.id }); }catch(e){}
   }
 }
 // Called by payments.js whenever a link changes (PAID / EXPIRED / DISABLED …).
@@ -398,11 +426,13 @@ function bookingObj(b){
     nightly: safeJson(b.nightly, []), subtotal: b.subtotal, discount: b.discount, discountLabel: b.discount_label, couponCode: b.coupon_code, tax: b.tax, total: b.total, totalText: sar(b.total), currency: b.currency,
     status: b.status, payLinkId: b.pay_link_id, holdUntil: b.hold_until, createdAt: b.created_at, confirmedAt: b.confirmed_at,
     cancelledAt: b.cancelled_at, cancelledBy: b.cancelled_by, cancelReason: b.cancel_reason, pmsEnteredAt: b.pms_entered_at, pmsEnteredBy: b.pms_entered_by,
-    account: !!b.guest_id, cancelledByGuest: !!b.cancelled_by_guest, refundDue: b.refund_due || 0 };
+    account: !!b.guest_id, cancelledByGuest: !!b.cancelled_by_guest, refundDue: b.refund_due || 0,
+    breakfast: safeJson(b.breakfast, null), breakfastTotal: b.breakfast_total || 0 };
 }
 function publicQuote(q){
   if(!q.available) return { type: q.type, available: false, reason: q.reason, minNights: q.minNights || undefined };
   return { type: q.type, available: true, nights: q.nights, subtotal: q.subtotal, discount: q.discount, offer: q.discountLabel, couponError: q.couponError || undefined,
+    breakfast: q.breakfast || null, breakfastTotal: q.breakfastTotal || 0,
     tax: q.tax, taxIncluded: q.taxIncluded, total: q.total, nightlyAvg: q.nightlyAvg, currency: 'SAR' };
 }
 
@@ -431,7 +461,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     const S = settingsObj();
     sendPublic(req, res, 200, { open: S.open && PAY.isConnected(), currency: 'SAR', maxNights: S.maxNights, maxAdvanceDays: S.maxAdvanceDays,
       taxIncluded: S.pricesIncludeVat, vatPercent: S.vatPercent, extraFeePercent: S.extraFeePercent,
-      policy: { en: S.policyEn, ar: S.policyAr }, roomTypes: activeTypes().map(t => ({ code: t.code, nameEn: t.name_en, nameAr: t.name_ar, maxAdults: t.max_adults })) });
+      policy: { en: S.policyEn, ar: S.policyAr }, breakfast: { on: S.breakfastOn && S.breakfastPrice > 0, price: S.breakfastPrice }, roomTypes: activeTypes().map(t => ({ code: t.code, nameEn: t.name_en, nameAr: t.name_ar, maxAdults: t.max_adults })) });
   });
   route('GET', /^\/api\/guest\/booking\/availability$/, async (req, res) => {
     if(limited('av:' + ip(req), 120, 10 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
@@ -449,7 +479,9 @@ function register({ route, authenticate, sendJSON, readBody }){
     const b = await readBody(req);
     const bad = stayCheck(b.checkIn, b.checkOut); if(bad) return sendPublic(req, res, 400, { error: bad });
     const t = roomType(String(b.roomType || '')); if(!t || !t.active) return sendPublic(req, res, 400, { error: 'room_invalid' });
-    const q = quote(t, { checkIn: b.checkIn, checkOut: b.checkOut, adults: Math.max(1, parseInt(b.adults, 10) || 1), coupon: String(b.coupon || '').slice(0, 30), phone: normPhone(b.phone) }, Date.now());
+    const qa = Math.max(1, parseInt(b.adults, 10) || 1);
+    const bf = parseBreakfast(b.breakfast, b.checkIn, b.checkOut, qa, S); if(bf.error) return sendPublic(req, res, 400, { error: bf.error });
+    const q = quote(t, { checkIn: b.checkIn, checkOut: b.checkOut, adults: qa, coupon: String(b.coupon || '').slice(0, 30), phone: normPhone(b.phone), breakfast: bf.value }, Date.now());
     sendPublic(req, res, 200, publicQuote(q));
   });
   route('POST', /^\/api\/guest\/booking\/bookings$/, async (req, res) => {
@@ -473,19 +505,20 @@ function register({ route, authenticate, sendJSON, readBody }){
     const now = Date.now(), ref = newRef();
     // Price + availability check and the insert run in one synchronous step,
     // so two guests can never take the last room at the same moment.
-    const q = quote(t, { checkIn: b.checkIn, checkOut: b.checkOut, adults, coupon: String(b.coupon || '').slice(0, 30), phone }, now);
+    const bf = parseBreakfast(b.breakfast, b.checkIn, b.checkOut, adults, S); if(bf.error) return sendPublic(req, res, 400, { error: bf.error });
+    const q = quote(t, { checkIn: b.checkIn, checkOut: b.checkOut, adults, coupon: String(b.coupon || '').slice(0, 30), phone, breakfast: bf.value }, now);
     if(!q.available) return sendPublic(req, res, 409, { error: q.reason, minNights: q.minNights });
     if(b.coupon && q.couponError && q.couponError !== 'coupon_offer_better') return sendPublic(req, res, 409, { error: q.couponError });
     if(Number.isInteger(b.expectedTotal) && b.expectedTotal !== q.total) return sendPublic(req, res, 409, { error: 'price_changed', total: q.total });
-    const info = db.prepare(`INSERT INTO bk_bookings (ref, room_type, check_in, check_out, nights, adults, first_name, last_name, phone_cc, phone, email, id_type, id_number, notes, lang, nightly, subtotal, discount, discount_label, offer_id, coupon_id, coupon_code, tax, total, currency, status, hold_until, created_at, ip)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'SAR','PENDING',?,?,?)`).run(ref, t.code, b.checkIn, b.checkOut, q.nights, adults, first, last, phone.cc, phone.number, email, idType, idNumber,
+    const info = db.prepare(`INSERT INTO bk_bookings (ref, room_type, check_in, check_out, nights, adults, first_name, last_name, phone_cc, phone, email, id_type, id_number, notes, lang, nightly, subtotal, discount, discount_label, offer_id, coupon_id, coupon_code, tax, total, currency, status, hold_until, created_at, ip, breakfast, breakfast_total)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'SAR','PENDING',?,?,?,?,?)`).run(ref, t.code, b.checkIn, b.checkOut, q.nights, adults, first, last, phone.cc, phone.number, email, idType, idNumber,
       String(b.notes || '').replace(/[<>]/g, '').trim().slice(0, 500) || null, lang, JSON.stringify(q.nightly), q.subtotal, q.discount, q.discountLabel ? (lang === 'ar' ? q.discountLabel.ar : q.discountLabel.en) : null,
-      q.offerId, q.couponId, q.couponCode, q.tax, q.total, now + HOLD_MS, now, who.slice(0, 60));
+      q.offerId, q.couponId, q.couponCode, q.tax, q.total, now + HOLD_MS, now, who.slice(0, 60), q.breakfast ? JSON.stringify(q.breakfast) : null, q.breakfastTotal || 0);
     const id = Number(info.lastInsertRowid);
     let link;
     try{
       link = await PAY.createInternal({ purpose: 'BOOKING', amount: q.total, guestName: first + ' ' + last,
-        description: `NAS Hotel · ${t.name_en} · ${q.nights} night${q.nights > 1 ? 's' : ''} · ${b.checkIn} to ${b.checkOut} · ${ref}`,
+        description: `NAS Hotel · ${t.name_en} · ${q.nights} night${q.nights > 1 ? 's' : ''} · ${b.checkIn} to ${b.checkOut}${q.breakfast ? ` · breakfast ${q.breakfast.persons}×${q.breakfast.days.length}` : ''} · ${ref}`,
         expiresHours: 1, source: 'website-booking', sourceId: ref, redirectUrl: returnUrl + '?lang=' + lang + '&booking=' + ref });
     }catch(e){
       db.prepare(`UPDATE bk_bookings SET status='FAILED' WHERE id=?`).run(id);
@@ -584,6 +617,8 @@ function register({ route, authenticate, sendJSON, readBody }){
     }
     if(Array.isArray(b.weekendDays)) set.weekend_days = JSON.stringify([...new Set(b.weekendDays.map(Number).filter(n => n >= 0 && n <= 6))].sort());
     if(b.pricesIncludeVat !== undefined) set.prices_include_vat = b.pricesIncludeVat ? '1' : '0';
+    if(b.breakfastOn !== undefined) set.breakfast_on = b.breakfastOn ? '1' : '0';
+    if(b.breakfastPrice !== undefined){ const h = halalas(b.breakfastPrice); if(!(h >= 100 && h <= 50000)) return sendJSON(res, 400, { error: 'Breakfast price must be between 1 and 500 SAR.' }); set.breakfast_price = String(h); }
     for(const [k, key, lo, hi] of [['vatPercent', 'vat_percent', 0, 30], ['extraFeePercent', 'extra_fee_percent', 0, 20], ['maxNights', 'max_nights', 1, 90], ['maxAdvanceDays', 'max_advance_days', 1, 730], ['sameDayCutoffHour', 'same_day_cutoff_hour', 0, 24]]){
       if(b[k] === undefined) continue;
       const n = Number(b[k]); if(!Number.isFinite(n) || n < lo || n > hi) return sendJSON(res, 400, { error: `${k} must be between ${lo} and ${hi}.` });
