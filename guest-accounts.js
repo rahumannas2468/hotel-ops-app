@@ -133,7 +133,7 @@ function mailHtml(lang, title, lines, btnText, btnUrl){
     + (btnUrl ? '<div style="margin:22px 0"><a href="' + escH(btnUrl) + '" style="background:#002E6D;color:#fff;text-decoration:none;padding:12px 26px;border-radius:999px;display:inline-block">' + escH(btnText) + '</a></div>' : '')
     + '</td></tr><tr><td style="background:#F8EDEE;padding:12px 24px;font-size:12px;color:#666">NAS Hotel, Olaya, Al Khobar · +966 13 811 1688</td></tr></table></td></tr></table></body></html>';
 }
-async function mail(to, subject, html){ try{ await EMAIL.sendEmail({ to, subject, html }); return true; }catch(e){ console.error('guest email', e && e.code); return false; } }
+async function mail(to, subject, html){ try{ await EMAIL.sendEmail({ to, subject, html }); return true; }catch(e){ console.error('guest email', e && e.code, e && e.status, String(e && e.message || '').slice(0, 200)); return false; } }
 function verifyMail(g, token){
   const url = siteUrl() + '?account=verify&token=' + token, ar = g.lang === 'ar';
   return mail(g.email, ar ? 'تأكيد بريدك الإلكتروني · فندق ناس' : 'Confirm your email · NAS Hotel',
