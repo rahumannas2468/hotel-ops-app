@@ -377,7 +377,7 @@ async function onPayLink(l){
     if(!r.changes) return;
     AUDIT.logAudit('system', free ? 'booking.confirmed' : 'booking.paid_no_room', 'booking', b.id, `${b.ref} ${sar(b.total)} SAR`);
     await notifyStaff(getBooking(b.id), free ? `New online booking · ${sar(b.total)} SAR` : `⚠ Paid but no room free · refund or move · ${b.ref}`);
-    if(free){ try{ await require('./guest-accounts').bookingConfirmedMail(getBooking(b.id)); }catch(e){ console.error('booking mail', e && e.message); } }
+    if(free){ try{ await require('./guest-accounts').bookingConfirmedMail(getBooking(b.id), voucherObj(getBooking(b.id))); }catch(e){ console.error('booking mail', e && e.message); } }
   } else if(['EXPIRED', 'DISABLED', 'CANCELLED'].includes(l.status) && b.status === 'PENDING'){
     db.prepare(`UPDATE bk_bookings SET status='EXPIRED' WHERE id=? AND status='PENDING'`).run(b.id);
   }
