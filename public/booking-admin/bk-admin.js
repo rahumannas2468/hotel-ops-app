@@ -72,6 +72,7 @@ function vBookings(){
       + '<div class="meta">' + esc(b.ref) + ' · <span dir="ltr">' + esc(b.guest.phone || '') + '</span> · ' + esc(b.guest.email || '') + ' · ' + (b.lang === 'ar' ? 'Arabic' : 'English') + ' · booked ' + when(b.createdAt)
       + (b.discount ? ' · discount ' + sar(b.discount) + ' SAR (' + esc(b.discountLabel || '') + ')' : '') + '</div>'
       + (b.guest.idType ? '<div class="meta">' + esc(b.guest.idType) + ': <span dir="ltr">' + esc(b.guest.idNumber) + '</span></div>' : '')
+      + (b.breakfast && b.breakfast.days && b.breakfast.days.length ? '<div class="meta"><b>☕ Breakfast:</b> ' + b.breakfast.persons + ' person' + (b.breakfast.persons > 1 ? 's' : '') + ' × ' + b.breakfast.days.length + ' morning' + (b.breakfast.days.length > 1 ? 's' : '') + ' (' + b.breakfast.days.map(day).join(', ') + ') · ' + sar(b.breakfastTotal) + ' SAR</div>' : '')
       + (b.notes ? '<div class="meta">Request: ' + esc(b.notes) + '</div>' : '')
       + (b.status === 'CANCELLED' ? '<div class="meta">Cancelled by ' + esc(b.cancelledBy) + ' · ' + esc(b.cancelReason) + ' · ' + when(b.cancelledAt) + '</div>' : '')
       + (b.pmsEnteredAt ? '<div class="meta">Entered in Jaras by ' + esc(b.pmsEnteredBy) + ' · ' + when(b.pmsEnteredAt) + '</div>' : '')
@@ -194,6 +195,8 @@ function vSettings(){
     + '<div class="full" style="display:flex;gap:12px;flex-wrap:wrap"><span class="meta">Weekend nights:</span>' + DOW.map((d, i) => '<label class="inline"><input type="checkbox" class="sWe" value="' + i + '"' + (st.weekendDays.includes(i) ? ' checked' : '') + dis + '>' + d + '</label>').join('') + '</div>'
     + '<label>Longest stay (nights)<input id="sMaxN" type="number" min="1" max="90" value="' + st.maxNights + '"' + dis + '></label><label>Book up to … days ahead<input id="sAdv" type="number" min="1" max="730" value="' + st.maxAdvanceDays + '"' + dis + '></label>'
     + '<label>Same-day booking until (hour, 0–24)<input id="sCut" type="number" min="0" max="24" value="' + st.sameDayCutoffHour + '"' + dis + '></label></div></div>';
+  h += '<div class="cd"><h2>Breakfast</h2><div class="sub">Guests can add breakfast when they book: every morning of the stay, or the mornings they choose. Same VAT rule as room prices; never discounted.</div><div class="form"><label class="inline full"><input type="checkbox" id="sBfOn"' + (st.breakfastOn ? ' checked' : '') + dis + '>Offer breakfast on the website</label>'
+    + '<label>Price per person per morning (SAR)<input id="sBfPrice" type="number" min="1" max="500" step="0.5" value="' + (st.breakfastPrice / 100) + '"' + dis + '></label></div></div>';
   h += '<div class="cd"><h2>Booking &amp; cancellation policy</h2><div class="sub">The guest sees this and must accept it before paying. Write the hotel\'s real policy.</div><div class="form"><label class="half">English<textarea id="sPolEn"' + dis + '>' + esc(st.policyEn) + '</textarea></label><label class="half">Arabic<textarea id="sPolAr" dir="rtl"' + dis + '>' + esc(st.policyAr) + '</textarea></label></div>'
     + (can ? '<button class="btn" style="margin-top:10px" onclick="saveSettings()">Save settings</button>' : '') + '</div>';
   h += '<div class="cd"><h2>Website connection</h2><div class="meta">Websites allowed to use the booking API (Railway variable BOOKING_ALLOWED_ORIGINS): ' + (D.allowedOrigins.length ? D.allowedOrigins.map(esc).join(', ') : '<b>none yet</b>') + '</div></div>';
@@ -202,7 +205,7 @@ function vSettings(){
 window.setOpen = async on => { if(on && !confirm('Open online booking on the website now? Guests will be able to book and pay.')) return; try{ await api('PUT', '/api/booking/admin/settings', { open: on }); toast(on ? 'Online booking is open' : 'Online booking is closed'); load(); }catch(e){ toast(e.message); } };
 window.saveSettings = async () => {
   try{ await api('PUT', '/api/booking/admin/settings', { pricesIncludeVat: $('sInc').checked, vatPercent: val('sVat'), extraFeePercent: val('sFee'), extraFeeLabelEn: val('sFeeEn'), extraFeeLabelAr: val('sFeeAr'),
-    weekendDays: checked('.sWe').map(Number), maxNights: val('sMaxN'), maxAdvanceDays: val('sAdv'), sameDayCutoffHour: val('sCut'), policyEn: $('sPolEn').value, policyAr: $('sPolAr').value }); toast('Settings saved'); load(); }catch(e){ toast(e.message); }
+    weekendDays: checked('.sWe').map(Number), maxNights: val('sMaxN'), maxAdvanceDays: val('sAdv'), sameDayCutoffHour: val('sCut'), policyEn: $('sPolEn').value, policyAr: $('sPolAr').value, breakfastOn: $('sBfOn').checked, breakfastPrice: val('sBfPrice') }); toast('Settings saved'); load(); }catch(e){ toast(e.message); }
 };
 
 if(!TOKEN) lock('Please sign in to the OPS app first, then open Online Booking again.');
