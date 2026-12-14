@@ -374,7 +374,7 @@ const WEB_NAMES = { suite: 'One-Bedroom Suite', double: 'Twin Room', single: 'Ki
 async function staffEmail(b, kind, extra){
   const to = settingsObj().notifyEmails; if(!b || !to.length) return 0;
   const head = { confirmed: ['✅ New online booking', '#15803d'], paid_no_room: ['⚠️ Paid but no room free — refund or move', '#b45309'],
-    guest_cancel: ['❌ Booking cancelled by the guest', '#b3261e'], staff_cancel: ['❌ Booking cancelled by staff', '#b3261e'], request: ['✉️ Guest request', '#002E6D'] }[kind] || ['Booking update', '#002E6D'];
+    guest_cancel: ['❌ Booking cancelled by the guest', '#b3261e'], staff_cancel: ['❌ Booking cancelled by staff', '#b3261e'], request: ['✉️ Guest request', '#002E6D'], test: ['🧪 TEST email — not a real booking (email check only)', '#7c3aed'] }[kind] || ['Booking update', '#002E6D'];
   let bf = null; try{ bf = JSON.parse(b.breakfast || 'null'); }catch(e){}
   const room = WEB_NAMES[b.room_type] || b.room_type;
   const rows = [['Reference', b.ref], ['Guest', b.first_name + ' ' + b.last_name], ['Mobile', b.phone ? '+' + (b.phone_cc || '') + b.phone : ''], ['Email', b.email],
@@ -892,6 +892,23 @@ function register({ route, authenticate, sendJSON, readBody }){
     sendJSON(res, 200, { ok: true });
   });
   // Price check for staff: exactly what a guest would be charged (works even while booking is closed).
+  // Email check: sends a sample team alert + a sample guest confirmation to every team address. Nothing is booked or saved.
+  route('POST', /^\/api\/booking\/admin\/test-email$/, async (req, res) => {
+    const u = me(req, res, 'booking.act'); if(!u) return;
+    if(limited('te:' + u.id, 3, 30 * 60000)) return sendJSON(res, 429, { error: 'Too many test emails. Wait 30 minutes.' });
+    const to = settingsObj().notifyEmails; if(!to.length) return sendJSON(res, 409, { error: 'No team emails in Settings.' });
+    const ci = addDays(todayYmd(), 7), co = addDays(ci, 1), t = roomType('single') || {}, rate = nightRate(t, ci, settingsObj().weekendDays).rate || 38000;
+    const S = settingsObj(), tax = S.pricesIncludeVat ? Math.round(rate - rate / (1 + S.vatPercent / 100)) : 0;
+    const fake = { id: 0, ref: 'TEST-ONLY', room_type: 'single', check_in: ci, check_out: co, nights: 1, adults: 2, first_name: 'TEST', last_name: 'Not a real booking', phone_cc: '966', phone: '500000000',
+      email: '', id_type: 'passport', id_number: 'TEST0000', notes: 'Email check sent by ' + u.name + ' — please ignore', lang: 'en', nightly: JSON.stringify([{ date: ci, rate }]), subtotal: rate, discount: 0,
+      tax, total: rate, currency: 'SAR', status: 'CONFIRMED', created_at: Date.now(), confirmed_at: Date.now(), breakfast: null, breakfast_total: 0, voucher_token: null };
+    let team = 0, guest = 0;
+    team = await staffEmail(fake, 'test');
+    const GA = require('./guest-accounts');
+    for(const addr of to){ try{ const b = Object.assign({}, fake, { email: addr }); await GA.bookingConfirmedMail(b, voucherObj(b)); guest++; }catch(e){ console.error('test guest email', e && e.message); } }
+    AUDIT.logAudit(u.id, 'booking.test_email', 'booking_settings', 'settings', `test emails to ${to.length} address(es)`);
+    sendJSON(res, 200, { sentTo: to, team, guest });
+  });
   route('POST', /^\/api\/booking\/admin\/preview$/, async (req, res) => {
     const u = me(req, res, 'booking.view'); if(!u) return;
     const b = await readBody(req);

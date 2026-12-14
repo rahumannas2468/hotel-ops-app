@@ -396,7 +396,7 @@ function voucherMail(b, v){
 }
 async function bookingConfirmedMail(b, v){
   if(!b || !b.email) return;
-  if(v && v.guest){ const ar = b.lang === 'ar'; return mail(b.email, ar ? 'تأكيد حجزك · فندق ناس ' + b.ref : 'Booking confirmed · NAS Hotel ' + b.ref, voucherMail(b, v)); }
+  if(v && v.guest){ const ar = b.lang === 'ar'; return mail(b.email, (b.ref === 'TEST-ONLY' ? '[TEST] ' : '') + (ar ? 'تأكيد حجزك · فندق ناس ' + b.ref : 'Booking confirmed · NAS Hotel ' + b.ref), voucherMail(b, v)); }
   const ar = b.lang === 'ar', until = new Date(freeCancelUntil(b.check_in) + 3 * 3600000);
   const untilTxt = until.toISOString().slice(0, 10) + ' ' + until.toISOString().slice(11, 16);
   await mail(b.email, ar ? 'تأكيد حجزك · فندق ناس ' + b.ref : 'Booking confirmed · NAS Hotel ' + b.ref, mailHtml(b.lang, ar ? 'تم تأكيد حجزك' : 'Your booking is confirmed', [

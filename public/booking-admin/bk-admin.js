@@ -201,13 +201,18 @@ function vSettings(){
     + '<label>Same-day booking until (hour, 0–24)<input id="sCut" type="number" min="0" max="24" value="' + st.sameDayCutoffHour + '"' + dis + '></label></div></div>';
   h += '<div class="cd"><h2>Breakfast</h2><div class="sub">Guests can add breakfast when they book: every morning of the stay, or the mornings they choose. Same VAT rule as room prices; never discounted.</div><div class="form"><label class="inline full"><input type="checkbox" id="sBfOn"' + (st.breakfastOn ? ' checked' : '') + dis + '>Offer breakfast on the website</label>'
     + '<label>Price per person per morning (SAR)<input id="sBfPrice" type="number" min="1" max="500" step="0.5" value="' + (st.breakfastPrice / 100) + '"' + dis + '></label></div></div>';
-  h += '<div class="cd"><h2>Email alerts to the team</h2><div class="sub">These addresses get an email at once for every new booking, every cancellation and every guest request. Separate with commas.</div><div class="form"><label class="full">Emails<textarea id="sNotify" rows="3"' + dis + '>' + esc((st.notifyEmails || []).join(', ')) + '</textarea></label></div></div>';
+  h += '<div class="cd"><h2>Email alerts to the team</h2><div class="sub">These addresses get an email at once for every new booking, every cancellation and every guest request. Separate with commas.</div><div class="form"><label class="full">Emails<textarea id="sNotify" rows="3"' + dis + '>' + esc((st.notifyEmails || []).join(', ')) + '</textarea></label><button type="button" class="btn" id="sTestMail" onclick="testMail()"' + dis + '>Send test emails</button><div class="sub">Sends a sample team alert and a sample guest confirmation (marked TEST) to every address above. Nothing is booked.</div></div></div>';
   h += '<div class="cd"><h2>Booking &amp; cancellation policy</h2><div class="sub">The guest sees this and must accept it before paying. Write the hotel\'s real policy.</div><div class="form"><label class="half">English<textarea id="sPolEn"' + dis + '>' + esc(st.policyEn) + '</textarea></label><label class="half">Arabic<textarea id="sPolAr" dir="rtl"' + dis + '>' + esc(st.policyAr) + '</textarea></label></div>'
     + (can ? '<button class="btn" style="margin-top:10px" onclick="saveSettings()">Save settings</button>' : '') + '</div>';
   h += '<div class="cd"><h2>Website connection</h2><div class="meta">Websites allowed to use the booking API (Railway variable BOOKING_ALLOWED_ORIGINS): ' + (D.allowedOrigins.length ? D.allowedOrigins.map(esc).join(', ') : '<b>none yet</b>') + '</div></div>';
   return h;
 }
 window.setOpen = async on => { if(on && !confirm('Open online booking on the website now? Guests will be able to book and pay.')) return; try{ await api('PUT', '/api/booking/admin/settings', { open: on }); toast(on ? 'Online booking is open' : 'Online booking is closed'); load(); }catch(e){ toast(e.message); } };
+window.testMail = async () => {
+  const b = $('sTestMail'); if(b) b.disabled = true;
+  try{ const d = await api('POST', '/api/booking/admin/test-email', {}); toast('Test emails sent to ' + d.sentTo.length + ' address(es). Check inboxes (and spam).'); }catch(e){ toast(e.message); }
+  if(b) b.disabled = false;
+};
 window.saveSettings = async () => {
   try{ await api('PUT', '/api/booking/admin/settings', { pricesIncludeVat: $('sInc').checked, vatPercent: val('sVat'), extraFeePercent: val('sFee'), extraFeeLabelEn: val('sFeeEn'), extraFeeLabelAr: val('sFeeAr'),
     weekendDays: checked('.sWe').map(Number), maxNights: val('sMaxN'), maxAdvanceDays: val('sAdv'), sameDayCutoffHour: val('sCut'), policyEn: $('sPolEn').value, policyAr: $('sPolAr').value, breakfastOn: $('sBfOn').checked, breakfastPrice: val('sBfPrice'), notifyEmails: $('sNotify').value }); toast('Settings saved'); load(); }catch(e){ toast(e.message); }
