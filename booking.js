@@ -29,6 +29,7 @@ const PERMS = require('./permissions');
 const PUSH = require('./push');
 const AUDIT = require('./audit');
 const PAY = require('./payments');
+const EMAIL = require('./email');
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS bk_settings (
@@ -148,7 +149,8 @@ for(const [col, type] of [['id_type', 'TEXT'], ['id_number', 'TEXT']]){
 for(const [col, type] of [['breakfast', 'TEXT'], ['breakfast_total', 'INTEGER'], ['voucher_token', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }
-for(const [col, type] of [['guest_id', 'INTEGER'], ['cancelled_by_guest', 'INTEGER'], ['refund_due', 'INTEGER']]){
+// Manage booking (2026-12): guest arrival time + requests sent from the manage page (JSON list).
+for(const [col, type] of [['guest_id', 'INTEGER'], ['cancelled_by_guest', 'INTEGER'], ['refund_due', 'INTEGER'], ['arrival_time', 'TEXT'], ['guest_requests', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }
 const ID_TYPES = { national_id: 'National ID', passport: 'Passport' };
@@ -180,6 +182,8 @@ const SETTING_DEFAULTS = {
   policy_en: '', policy_ar: '',
   breakfast_on: '1',         // guests can add breakfast when booking
   breakfast_price: '1500',   // halalas per person per morning (SAR 15), same VAT rule as room prices
+  // Staff who get an email for every new / cancelled booking and every guest request (comma separated).
+  notify_emails: 'A.Alshammri@defaf.com,o.aladwani@defaf.com,Saud@defaf.com,turki@defaf.com,it@defaf.com',
 };
 function setting(k){ const r = db.prepare('SELECT value FROM bk_settings WHERE key=?').get(k); return r ? r.value : SETTING_DEFAULTS[k]; }
 const num = (k) => Number(setting(k)) || 0;
@@ -188,7 +192,9 @@ function settingsObj(){
   return { open: o.open === '1', weekendDays: safeJson(o.weekend_days, [4, 5]), pricesIncludeVat: o.prices_include_vat === '1', vatPercent: Number(o.vat_percent) || 0,
     extraFeePercent: Number(o.extra_fee_percent) || 0, extraFeeLabelEn: o.extra_fee_label_en, extraFeeLabelAr: o.extra_fee_label_ar,
     maxNights: Number(o.max_nights) || 30, maxAdvanceDays: Number(o.max_advance_days) || 365, sameDayCutoffHour: Number(o.same_day_cutoff_hour), policyEn: o.policy_en, policyAr: o.policy_ar,
-    breakfastOn: o.breakfast_on === '1', breakfastPrice: Number(o.breakfast_price) || 0 };
+    breakfastOn: o.breakfast_on === '1', breakfastPrice: Number(o.breakfast_price) || 0, notifyEmails: notifyList(o.notify_emails) };
+}
+function notifyList(v){ return [...new Set(String(v || '').split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(x => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(x)))].slice(0, 20);
 }
 function safeJson(s, d){ try{ const v = JSON.parse(s); return v == null ? d : v; }catch(e){ return d; } }
 
@@ -362,6 +368,35 @@ async function notifyStaff(b, title){
     try{ await PUSH.sendToUser(uid, { title, body: `${b.first_name} ${b.last_name} · ${b.room_type} · ${b.check_in} → ${b.check_out}${b.breakfast_total ? ' · breakfast' : ''} · ${sar(b.total)} SAR`, tag: 'bk-' + b.id, url: '/booking-admin/?b=' + b.id }); }catch(e){}
   }
 }
+/* Email alert to the hotel team (settings: notify_emails). kind: confirmed | paid_no_room | guest_cancel | staff_cancel | request */
+const escH = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const WEB_NAMES = { suite: 'One-Bedroom Suite', double: 'Twin Room', single: 'King Room' };
+async function staffEmail(b, kind, extra){
+  const to = settingsObj().notifyEmails; if(!b || !to.length) return 0;
+  const head = { confirmed: ['✅ New online booking', '#15803d'], paid_no_room: ['⚠️ Paid but no room free — refund or move', '#b45309'],
+    guest_cancel: ['❌ Booking cancelled by the guest', '#b3261e'], staff_cancel: ['❌ Booking cancelled by staff', '#b3261e'], request: ['✉️ Guest request', '#002E6D'] }[kind] || ['Booking update', '#002E6D'];
+  let bf = null; try{ bf = JSON.parse(b.breakfast || 'null'); }catch(e){}
+  const room = WEB_NAMES[b.room_type] || b.room_type;
+  const rows = [['Reference', b.ref], ['Guest', b.first_name + ' ' + b.last_name], ['Mobile', b.phone ? '+' + (b.phone_cc || '') + b.phone : ''], ['Email', b.email],
+    ['ID', b.id_type ? (ID_TYPES[b.id_type] || b.id_type) + ' · ' + (b.id_number || '') : ''], ['Room', room + ' · ' + b.adults + ' adult(s)'],
+    ['Stay', b.check_in + ' → ' + b.check_out + ' (' + b.nights + ' night' + (b.nights > 1 ? 's' : '') + ')'],
+    ['Breakfast', bf && bf.days && bf.days.length ? bf.persons + ' person(s) × ' + bf.days.length + ' morning(s) · ' + bf.days.join(', ') : 'No'],
+    ['Coupon / offer', b.discount ? (b.discount_label || b.coupon_code || '') + ' · −' + sar(b.discount) + ' SAR' : ''],
+    ['Total', sar(b.total) + ' SAR (paid online)'], ['Arrival time', b.arrival_time || ''], ['Guest notes', b.notes || ''], ['Language', b.lang === 'ar' ? 'Arabic' : 'English']]
+    .concat(kind === 'guest_cancel' || kind === 'staff_cancel' ? [['Cancelled', (b.cancelled_by || '') + (b.cancel_reason ? ' · ' + b.cancel_reason : '')], ['Refund due', b.refund_due ? sar(b.refund_due) + ' SAR — refund in Payments (Lite)' : '—']] : [])
+    .concat(extra ? [[extra.label || 'Request', extra.text || '']] : []).filter(r => r[1]);
+  const html = '<!doctype html><html><body style="margin:0;background:#f4f1ee;font-family:Arial,sans-serif"><table width="100%" cellpadding="0" cellspacing="0" style="padding:20px 0"><tr><td align="center">'
+    + '<table width="600" cellpadding="0" cellspacing="0" style="max-width:96%;background:#fff;border-radius:10px;overflow:hidden">'
+    + '<tr><td style="background:#002E6D;color:#fff;padding:14px 22px;font-size:15px;letter-spacing:.06em">NAS HOTEL · Online booking</td></tr>'
+    + '<tr><td style="padding:18px 22px 6px;font-size:19px;font-weight:bold;color:' + head[1] + '">' + head[0] + '</td></tr>'
+    + '<tr><td style="padding:6px 22px 16px"><table width="100%" cellpadding="0" cellspacing="0">' + rows.map(r => '<tr><td style="padding:6px 0;color:#6b7280;font-size:14px;width:150px;vertical-align:top">' + escH(r[0]) + '</td><td style="padding:6px 0;font-size:14px;color:#111">' + escH(r[1]) + '</td></tr>').join('') + '</table></td></tr>'
+    + '<tr><td style="padding:4px 22px 22px"><a href="https://ops.hotelnas.com.sa/booking-admin/?b=' + b.id + '" style="background:#002E6D;color:#fff;text-decoration:none;padding:11px 22px;border-radius:999px;display:inline-block;font-size:14px">Open in Hotel Ops</a>'
+    + (kind === 'confirmed' ? '<div style="font-size:13px;color:#6b7280;margin-top:10px">Please enter this booking in Jaras and mark it done in Hotel Ops.</div>' : '') + '</td></tr></table></td></tr></table></body></html>';
+  const subject = head[0].replace(/^\S+\s/, '') + (extra && extra.label ? ' (' + extra.label + ')' : '') + ' · ' + b.ref + ' · ' + b.first_name + ' ' + b.last_name + ' · ' + b.check_in;
+  let n = 0;
+  for(const addr of to){ try{ await EMAIL.sendEmail({ to: addr, subject, html }); n++; }catch(e){ console.error('staff email', e && (e.code || e.message)); } }
+  return n;
+}
 // Called by payments.js whenever a link changes (PAID / EXPIRED / DISABLED …).
 async function onPayLink(l){
   if(!l || l.source !== 'website-booking') return;
@@ -377,6 +412,7 @@ async function onPayLink(l){
     if(!r.changes) return;
     AUDIT.logAudit('system', free ? 'booking.confirmed' : 'booking.paid_no_room', 'booking', b.id, `${b.ref} ${sar(b.total)} SAR`);
     await notifyStaff(getBooking(b.id), free ? `New online booking · ${sar(b.total)} SAR` : `⚠ Paid but no room free · refund or move · ${b.ref}`);
+    try{ await staffEmail(getBooking(b.id), free ? 'confirmed' : 'paid_no_room'); }catch(e){ console.error('staff email', e && e.message); }
     if(free){ try{ await require('./guest-accounts').bookingConfirmedMail(getBooking(b.id), voucherObj(getBooking(b.id))); }catch(e){ console.error('booking mail', e && e.message); } }
   } else if(['EXPIRED', 'DISABLED', 'CANCELLED'].includes(l.status) && b.status === 'PENDING'){
     db.prepare(`UPDATE bk_bookings SET status='EXPIRED' WHERE id=? AND status='PENDING'`).run(b.id);
@@ -428,12 +464,14 @@ function bookingObj(b){
     status: b.status, payLinkId: b.pay_link_id, holdUntil: b.hold_until, createdAt: b.created_at, confirmedAt: b.confirmed_at,
     cancelledAt: b.cancelled_at, cancelledBy: b.cancelled_by, cancelReason: b.cancel_reason, pmsEnteredAt: b.pms_entered_at, pmsEnteredBy: b.pms_entered_by,
     account: !!b.guest_id, cancelledByGuest: !!b.cancelled_by_guest, refundDue: b.refund_due || 0,
-    breakfast: safeJson(b.breakfast, null), breakfastTotal: b.breakfast_total || 0 };
+    breakfast: safeJson(b.breakfast, null), breakfastTotal: b.breakfast_total || 0, arrivalTime: b.arrival_time || null, requests: safeJson(b.guest_requests, []) };
 }
 function voucherObj(b){
   const S = settingsObj(), t = roomType(b.room_type) || {};
   let freeUntil = null; try{ freeUntil = require('./guest-accounts').freeCancelUntil(b.check_in); }catch(e){}
-  return { ref: b.ref, status: 'confirmed', createdAt: b.created_at, confirmedAt: b.confirmed_at, lang: b.lang,
+  const canCancel = b.status === 'CONFIRMED' && freeUntil != null && Date.now() < freeUntil;
+  return { ref: b.ref, status: b.status === 'CANCELLED' ? 'cancelled' : 'confirmed', canCancel, cancelledAt: b.cancelled_at || null, refundDue: b.refund_due || 0,
+    arrivalTime: b.arrival_time || null, requests: safeJson(b.guest_requests, []), createdAt: b.created_at, confirmedAt: b.confirmed_at, lang: b.lang,
     roomType: b.room_type, roomNameEn: t.name_en, roomNameAr: t.name_ar, checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
     guest: { firstName: b.first_name, lastName: b.last_name, email: b.email, phone: b.phone ? '+' + b.phone_cc + b.phone : null, idType: b.id_type || null, idNumber: b.id_number || null },
     notes: b.notes || null, breakfast: safeJson(b.breakfast, null), breakfastTotal: b.breakfast_total || 0,
@@ -558,8 +596,74 @@ function register({ route, authenticate, sendJSON, readBody }){
     const b = byRef(p[0]);
     const ok = b && b.voucher_token && tok.length === b.voucher_token.length && crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(b.voucher_token));
     if(!ok) return sendPublic(req, res, 404, { error: 'not_found' });
-    if(b.status !== 'CONFIRMED') return sendPublic(req, res, 409, { error: 'not_confirmed', status: b.status });
+    if(b.status !== 'CONFIRMED' && !(b.status === 'CANCELLED' && b.confirmed_at)) return sendPublic(req, res, 409, { error: 'not_confirmed', status: b.status });
     sendPublic(req, res, 200, voucherObj(b));
+  });
+  /* ----- Manage booking (secret link from the confirmation email / return page; no account needed) ----- */
+  const manageAuth = (b, tok) => !!(b && b.voucher_token && typeof tok === 'string' && tok.length === b.voucher_token.length && crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(b.voucher_token)));
+  route('POST', /^\/api\/guest\/booking\/bookings\/(NB-[A-Z0-9]{8})\/cancel$/, async (req, res, p) => {
+    if(limited('mc:' + ip(req), 10, 30 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
+    const body = await readBody(req); const b = byRef(p[0]);
+    if(!manageAuth(b, body.t)) return sendPublic(req, res, 404, { error: 'not_found' });
+    if(b.status !== 'CONFIRMED') return sendPublic(req, res, 409, { error: 'not_active' });
+    const GA = require('./guest-accounts');
+    if(Date.now() >= GA.freeCancelUntil(b.check_in)) return sendPublic(req, res, 409, { error: 'cancel_window_passed' });
+    const r = db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=?, cancelled_by_guest=1, refund_due=? WHERE id=? AND status='CONFIRMED'`)
+      .run(Date.now(), 'Guest (manage link)', String(body.reason || 'Cancelled by the guest (free cancellation)').replace(/[<>]/g, '').trim().slice(0, 200) || 'Cancelled by the guest', b.total, b.id);
+    if(!r.changes) return sendPublic(req, res, 409, { error: 'not_active' });
+    AUDIT.logAudit('website', 'booking.guest_cancel', 'booking', b.id, `${b.ref} refund due ${sar(b.total)} SAR (manage link)`);
+    const nb = getBooking(b.id);
+    try{ await notifyStaff(nb, `Guest cancelled ${b.ref} · refund ${sar(b.total)} SAR due`); }catch(e){}
+    try{ await staffEmail(nb, 'guest_cancel'); }catch(e){}
+    try{ await GA.bookingCancelledMail(nb); }catch(e){}
+    sendPublic(req, res, 200, voucherObj(nb));
+  });
+  // Requests the hotel handles by hand: change dates, arrival time, special request, add breakfast.
+  route('POST', /^\/api\/guest\/booking\/bookings\/(NB-[A-Z0-9]{8})\/request$/, async (req, res, p) => {
+    if(limited('mr:' + ip(req), 12, 30 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
+    const body = await readBody(req); const b = byRef(p[0]);
+    if(!manageAuth(b, body.t)) return sendPublic(req, res, 404, { error: 'not_found' });
+    if(b.status !== 'CONFIRMED') return sendPublic(req, res, 409, { error: 'not_active' });
+    const kind = ['dates', 'arrival', 'special', 'breakfast'].includes(body.kind) ? body.kind : null; if(!kind) return sendPublic(req, res, 400, { error: 'request_invalid' });
+    const msg = String(body.message || '').replace(/[<>]/g, '').trim().slice(0, 600);
+    let text, label;
+    if(kind === 'arrival'){
+      const at = String(body.arrivalTime || ''); if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) return sendPublic(req, res, 400, { error: 'request_invalid' });
+      db.prepare('UPDATE bk_bookings SET arrival_time=? WHERE id=?').run(at, b.id); label = 'Arrival time'; text = at + (msg ? ' · ' + msg : '');
+    } else if(kind === 'dates'){
+      const ci = String(body.checkIn || ''), co = String(body.checkOut || '');
+      if(!validYmd(ci) || !validYmd(co) || co <= ci) return sendPublic(req, res, 400, { error: 'request_invalid' });
+      label = 'Change dates request'; text = 'New dates wanted: ' + ci + ' → ' + co + (msg ? ' · ' + msg : '') + ' (not changed yet — please check availability and contact the guest)';
+    } else {
+      if(msg.length < 2) return sendPublic(req, res, 400, { error: 'request_invalid' });
+      label = kind === 'breakfast' ? 'Add breakfast request' : 'Special request'; text = msg;
+    }
+    const list = safeJson(b.guest_requests, []); list.push({ kind, text, at: Date.now() });
+    db.prepare('UPDATE bk_bookings SET guest_requests=? WHERE id=?').run(JSON.stringify(list.slice(-30)), b.id);
+    AUDIT.logAudit('website', 'booking.guest_request', 'booking', b.id, `${b.ref} ${kind}`);
+    const nb = getBooking(b.id);
+    try{ await notifyStaff(nb, `Guest request · ${label} · ${b.ref}`); }catch(e){}
+    try{ await staffEmail(nb, 'request', { label, text }); }catch(e){}
+    sendPublic(req, res, 200, voucherObj(nb));
+  });
+  route('POST', /^\/api\/guest\/booking\/bookings\/(NB-[A-Z0-9]{8})\/resend$/, async (req, res, p) => {
+    if(limited('ms:' + ip(req), 3, 60 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
+    const body = await readBody(req); const b = byRef(p[0]);
+    if(!manageAuth(b, body.t)) return sendPublic(req, res, 404, { error: 'not_found' });
+    if(b.status !== 'CONFIRMED') return sendPublic(req, res, 409, { error: 'not_active' });
+    try{ await require('./guest-accounts').bookingConfirmedMail(b, voucherObj(b)); }catch(e){ return sendPublic(req, res, 502, { error: 'email_failed' }); }
+    sendPublic(req, res, 200, { ok: true });
+  });
+  // "Manage booking" without the link: reference + email → we email the secret link (never shown on screen).
+  route('POST', /^\/api\/guest\/booking\/manage-link$/, async (req, res) => {
+    if(limited('ml:' + ip(req), 6, 30 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
+    const body = await readBody(req);
+    const ref = String(body.ref || '').trim().toUpperCase(), email = String(body.email || '').trim().toLowerCase();
+    const b = /^NB-[A-Z0-9]{8}$/.test(ref) ? byRef(ref) : null;
+    if(b && b.voucher_token && b.email && b.email.toLowerCase() === email && (b.status === 'CONFIRMED' || b.status === 'CANCELLED') && !limited('mlr:' + ref, 3, 60 * 60000)){
+      try{ await require('./guest-accounts').manageLinkMail(b); }catch(e){}
+    }
+    sendPublic(req, res, 200, { ok: true }); // same answer either way
   });
 
   /* ===== staff (Booking Manager page) ===== */
@@ -613,6 +717,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     if(!['CONFIRMED', 'PAID_NO_ROOM'].includes(b.status)) return sendJSON(res, 409, { error: 'This booking is not active.' });
     db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=? WHERE id=?`).run(Date.now(), u.name, reason, b.id);
     AUDIT.logAudit(u.id, 'booking.cancel', 'booking', b.id, `${b.ref} · ${reason}`);
+    try{ await staffEmail(getBooking(b.id), 'staff_cancel'); }catch(e){}
     sendJSON(res, 200, { booking: bookingObj(getBooking(b.id)), note: 'The room is free again. Any refund is done in Payments (Refund), by someone allowed to refund.' });
   });
 
@@ -640,6 +745,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     }
     if(Array.isArray(b.weekendDays)) set.weekend_days = JSON.stringify([...new Set(b.weekendDays.map(Number).filter(n => n >= 0 && n <= 6))].sort());
     if(b.pricesIncludeVat !== undefined) set.prices_include_vat = b.pricesIncludeVat ? '1' : '0';
+    if(b.notifyEmails !== undefined){ const l = notifyList(Array.isArray(b.notifyEmails) ? b.notifyEmails.join(',') : b.notifyEmails); set.notify_emails = l.join(','); }
     if(b.breakfastOn !== undefined) set.breakfast_on = b.breakfastOn ? '1' : '0';
     if(b.breakfastPrice !== undefined){ const h = halalas(b.breakfastPrice); if(!(h >= 100 && h <= 50000)) return sendJSON(res, 400, { error: 'Breakfast price must be between 1 and 500 SAR.' }); set.breakfast_price = String(h); }
     for(const [k, key, lo, hi] of [['vatPercent', 'vat_percent', 0, 30], ['extraFeePercent', 'extra_fee_percent', 0, 20], ['maxNights', 'max_nights', 1, 90], ['maxAdvanceDays', 'max_advance_days', 1, 730], ['sameDayCutoffHour', 'same_day_cutoff_hour', 0, 24]]){
@@ -795,4 +901,4 @@ function register({ route, authenticate, sendJSON, readBody }){
   });
 }
 
-module.exports = { register, start, tick, quote, onPayLink, settingsObj, normPhone, notifyStaff, _nightsOf: nightsOf };
+module.exports = { register, start, tick, quote, onPayLink, settingsObj, normPhone, notifyStaff, staffEmail, _nightsOf: nightsOf };
