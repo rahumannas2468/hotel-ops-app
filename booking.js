@@ -738,6 +738,22 @@ function register({ route, authenticate, sendJSON, readBody }){
     AUDIT.logAudit(u.id, 'booking.coupon_add', 'booking_coupon', Number(info.lastInsertRowid), `${code} ${d.kind === 'PCT' ? d.value + '%' : sar(d.value) + ' SAR'}`);
     sendJSON(res, 201, { ok: true });
   });
+  // Change a coupon's dates / limit (the code and discount stay the same, so used counts are kept).
+  route('PUT', /^\/api\/booking\/admin\/coupons\/(\d+)$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.offers'); if(!u) return;
+    const c0 = db.prepare('SELECT * FROM bk_coupons WHERE id=?').get(Number(p[0])); if(!c0) return sendJSON(res, 404, { error: 'Not found.' });
+    const b = await readBody(req), set = {};
+    for(const [k, col] of [['validFrom', 'valid_from'], ['validTo', 'valid_to'], ['stayFrom', 'stay_from'], ['stayTo', 'stay_to']]){
+      if(b[k] === undefined) continue; const v = optYmd(b[k]); if(Number.isNaN(v)) return sendJSON(res, 400, { error: 'Check the dates.' }); set[col] = v;
+    }
+    const vf = set.valid_from !== undefined ? set.valid_from : c0.valid_from, vt = set.valid_to !== undefined ? set.valid_to : c0.valid_to;
+    if(vf && vt && vt < vf) return sendJSON(res, 400, { error: 'The end date is before the start date.' });
+    if(b.maxUses !== undefined){ const m = b.maxUses === '' || b.maxUses == null ? null : parseInt(b.maxUses, 10); if(m != null && !(m >= 1 && m <= 100000)) return sendJSON(res, 400, { error: 'Max uses must be 1 or more (empty = no limit).' }); set.max_uses = m; }
+    if(!Object.keys(set).length) return sendJSON(res, 400, { error: 'Nothing to change.' });
+    db.prepare(`UPDATE bk_coupons SET ${Object.keys(set).map(k => k + '=?').join(', ')}, updated_by=?, updated_at=? WHERE id=?`).run(...Object.values(set), u.id, Date.now(), c0.id);
+    AUDIT.logAudit(u.id, 'booking.coupon_edit', 'booking_coupon', c0.id, `${c0.code} ${Object.entries(set).map(([k, v]) => k + '=' + v).join(', ')}`.slice(0, 480));
+    sendJSON(res, 200, { ok: true });
+  });
   route('POST', /^\/api\/booking\/admin\/coupons\/(\d+)\/active$/, async (req, res, p) => {
     const u = me(req, res, 'booking.offers'); if(!u) return;
     const c = db.prepare('SELECT * FROM bk_coupons WHERE id=?').get(Number(p[0])); if(!c) return sendJSON(res, 404, { error: 'Not found.' });
