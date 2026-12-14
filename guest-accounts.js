@@ -182,7 +182,7 @@ function myBookingObj(b, lang){
   return { ref: b.ref, roomType: b.room_type, roomName: roomName(b.room_type, lang), checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
     total: b.total, discount: b.discount, status: b.status === 'CONFIRMED' ? (b.check_out <= today ? 'completed' : 'upcoming') : b.status === 'CANCELLED' ? 'cancelled' : 'review',
     canCancel: b.status === 'CONFIRMED' && now() < until, freeCancelUntil: until, guestName: b.first_name + ' ' + b.last_name, createdAt: b.created_at,
-    refundDue: b.refund_due || 0, breakfast: (function(){ try{ return JSON.parse(b.breakfast || 'null'); }catch(e){ return null; } })() };
+    refundDue: b.refund_due || 0, voucherUrl: b.status === 'CONFIRMED' && b.voucher_token ? siteUrl() + '?lang=' + lang + '&booking=' + encodeURIComponent(b.ref) + '&vt=' + encodeURIComponent(b.voucher_token) : null, breakfast: (function(){ try{ return JSON.parse(b.breakfast || 'null'); }catch(e){ return null; } })() };
 }
 
 function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
@@ -348,8 +348,54 @@ function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
 
 /* used by booking.js */
 function guestIdFromReq(req){ const g = guestFromReq(req); return g ? g.id : null; }
-async function bookingConfirmedMail(b){
+/* Full booking confirmation (voucher) as an email — NAS Hotel format, EN/AR */
+function voucherMail(b, v){
+  const ar = b.lang === 'ar', d = ar ? 'rtl' : 'ltr', al = ar ? 'right' : 'left', ar2 = ar ? 'left' : 'right';
+  const sar = n => (Number(n || 0) / 100).toFixed(2);
+  const vurl = b.voucher_token ? siteUrl() + '?lang=' + (ar ? 'ar' : 'en') + '&booking=' + encodeURIComponent(b.ref) + '&vt=' + encodeURIComponent(b.voucher_token) : siteUrl() + '?account=bookings';
+  const fmt = ymd => { try{ return new Date(ymd + 'T12:00:00Z').toLocaleDateString(ar ? 'ar-SA-u-ca-gregory-nu-latn' : 'en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); }catch(e){ return ymd; } };
+  const ksa = ms => { const t = new Date(ms + 3 * 3600000).toISOString(); return t.slice(0, 10) + ' ' + t.slice(11, 16); };
+  const WEB = { suite: ['One-Bedroom Suite', 'جناح بغرفة نوم واحدة'], double: ['Twin Room', 'غرفة بسريرين منفصلين'], single: ['King Room', 'غرفة بسرير كينج'] };
+  const room = WEB[b.room_type] ? WEB[b.room_type][ar ? 1 : 0] : ((ar ? v.roomNameAr : v.roomNameEn) || roomName(b.room_type, b.lang));
+  const name = escH(((v.guest.firstName || '') + ' ' + (v.guest.lastName || '')).trim());
+  const idType = v.guest.idType ? ({ nid: ar ? 'الهوية الوطنية' : 'National ID', national_id: ar ? 'الهوية الوطنية' : 'National ID', passport: ar ? 'جواز السفر' : 'Passport' }[String(v.guest.idType).toLowerCase()] || escH(v.guest.idType)) : '';
+  const row = (k, val, bold) => '<tr><td style="padding:7px 0;color:#6b7280;font-size:14px;text-align:' + al + '">' + k + '</td><td style="padding:7px 0;font-size:14px;color:#111;text-align:' + ar2 + ';' + (bold ? 'font-weight:bold' : '') + '">' + val + '</td></tr>';
+  const sec = (title, inner) => '<tr><td style="padding:18px 28px 4px"><div style="font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#002E6D;font-weight:bold;border-bottom:1px solid #e5e7eb;padding-bottom:6px;margin-bottom:6px">' + title + '</div><table width="100%" cellpadding="0" cellspacing="0" dir="' + d + '">' + inner + '</table></td></tr>';
+  const bf = v.breakfast && v.breakfast.days && v.breakfast.days.length ? v.breakfast : null;
+  const box = (lbl, date, time) => '<td width="50%" style="padding:6px"><div style="border:1px solid #e5e7eb;border-radius:10px;padding:14px;text-align:' + al + '"><div style="font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.08em">' + lbl + '</div><div style="font-size:17px;font-weight:bold;color:#002E6D;margin:4px 0">' + escH(fmt(date)) + '</div><div style="font-size:13px;color:#374151">' + time + '</div></div></td>';
+  const nights = v.nights || 1;
+  let price = '';
+  (v.nightly || []).forEach(n => { if(n && n.date) price += row(escH(fmt(n.date)), sar(n.price != null ? n.price : n.rate) + (ar ? ' ريال' : ' SAR')); });
+  if(!price) price = row((ar ? 'الإقامة' : 'Room') + ' · ' + nights + (ar ? ' ليلة' : ' night(s)'), sar(v.subtotal) + (ar ? ' ريال' : ' SAR'));
+  if(v.discount) price += row((ar ? 'الخصم' : 'Discount') + (v.couponCode ? ' (' + escH(v.couponCode) + ')' : ''), '−' + sar(v.discount) + (ar ? ' ريال' : ' SAR'));
+  if(bf) price += row((ar ? 'الإفطار' : 'Breakfast') + ' · ' + bf.persons + ' × ' + bf.days.length, sar(v.breakfastTotal) + (ar ? ' ريال' : ' SAR'));
+  if(v.tax) price += row((ar ? 'ضريبة القيمة المضافة' : 'VAT') + (v.vatPercent ? ' ' + v.vatPercent + '%' : '') + (v.taxIncluded ? (ar ? ' (مشمولة)' : ' (included)') : ''), sar(v.tax) + (ar ? ' ريال' : ' SAR'));
+  const html = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head><body style="margin:0;background:#f4f1ee;font-family:Arial,Tahoma,sans-serif">'
+    + '<table width="100%" cellpadding="0" cellspacing="0" style="padding:20px 0"><tr><td align="center">'
+    + '<table width="600" cellpadding="0" cellspacing="0" dir="' + d + '" style="max-width:96%;background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 2px 10px rgba(0,0,0,.06)">'
+    + '<tr><td style="padding:24px 28px;border-bottom:4px solid #002E6D"><table width="100%" cellpadding="0" cellspacing="0" dir="' + d + '"><tr>'
+    + '<td style="text-align:' + al + '"><img src="https://hotelnas.com.sa/assets/nas-logo.png" alt="NAS Hotel" width="120" style="display:block;width:120px;height:auto;border:0"></td>'
+    + '<td style="text-align:' + ar2 + ';vertical-align:middle"><span style="display:inline-block;background:#e7f6ec;color:#15803d;font-weight:bold;font-size:13px;padding:6px 14px;border-radius:999px">✓ ' + (ar ? 'مؤكد' : 'Confirmed') + '</span></td></tr></table></td></tr>'
+    + '<tr><td style="padding:22px 28px 6px;text-align:' + al + '"><div style="font-size:22px;color:#002E6D;font-weight:bold">' + (ar ? 'تأكيد الحجز' : 'Booking confirmation') + '</div>'
+    + '<div style="font-size:15px;color:#374151;margin-top:6px">' + (ar ? 'مرحباً ' + name + '، شكراً لاختيارك فندق ناس. حجزك مؤكد.' : 'Dear ' + name + ', thank you for choosing NAS Hotel. Your booking is confirmed.') + '</div>'
+    + '<div style="margin-top:12px;font-size:14px;color:#6b7280">' + (ar ? 'رقم الحجز' : 'Booking reference') + ': <b dir="ltr" style="color:#111;font-size:16px;letter-spacing:.05em">' + escH(b.ref) + '</b></div></td></tr>'
+    + '<tr><td style="padding:10px 22px"><table width="100%" cellpadding="0" cellspacing="0" dir="' + d + '"><tr>' + box(ar ? 'الوصول' : 'Check-in', v.checkIn, ar ? 'من 3:00 مساءً' : 'from 3:00 PM') + box(ar ? 'المغادرة' : 'Check-out', v.checkOut, ar ? 'حتى 12:00 ظهراً' : 'until 12:00 PM') + '</tr></table>'
+    + '<div style="text-align:center;font-size:13px;color:#6b7280;margin-top:4px">' + nights + (ar ? ' ليلة' : (nights > 1 ? ' nights' : ' night')) + '</div></td></tr>'
+    + sec(ar ? 'إقامتك' : 'Your stay', row(ar ? 'الغرفة' : 'Room', escH(room), true) + row(ar ? 'الضيوف' : 'Guests', v.adults + (ar ? ' بالغ' : ' adult(s)')) + row(ar ? 'الإفطار' : 'Breakfast', bf ? bf.persons + (ar ? ' شخص × ' : ' person(s) × ') + bf.days.length + (ar ? ' صباح' : ' morning(s)') : (ar ? 'غير مشمول' : 'Not included')) + (v.notes ? row(ar ? 'ملاحظات' : 'Requests', escH(v.notes)) : ''))
+    + sec(ar ? 'بيانات الضيف' : 'Guest details', row(ar ? 'الاسم' : 'Name', name, true) + (idType ? row(idType, '<span dir="ltr">' + escH(v.guest.idNumber || '') + '</span>') : '') + (v.guest.phone ? row(ar ? 'الجوال' : 'Mobile', '<span dir="ltr">' + escH(v.guest.phone) + '</span>') : '') + row(ar ? 'البريد' : 'Email', escH(v.guest.email || '')))
+    + sec(ar ? 'تفاصيل السعر' : 'Price details', price)
+    + '<tr><td style="padding:10px 28px"><table width="100%" cellpadding="0" cellspacing="0" dir="' + d + '" style="background:#002E6D;border-radius:10px"><tr><td style="padding:14px 18px;color:#fff;font-size:15px;text-align:' + al + '">' + (ar ? 'المبلغ المدفوع' : 'Total paid') + '</td><td style="padding:14px 18px;color:#fff;font-size:20px;font-weight:bold;text-align:' + ar2 + '">' + sar(v.total) + (ar ? ' ريال' : ' SAR') + '</td></tr></table></td></tr>'
+    + sec(ar ? 'الإلغاء وتسجيل الدخول' : 'Cancellation & check-in', (v.freeCancelUntil ? row(ar ? 'إلغاء مجاني حتى' : 'Free cancellation until', '<span dir="ltr">' + ksa(v.freeCancelUntil) + '</span>' + (ar ? ' (بتوقيت السعودية)' : ' (Saudi time)')) : '') + '<tr><td colspan="2" style="padding:7px 0;font-size:14px;color:#374151;text-align:' + al + '">' + (ar ? 'يرجى إحضار هوية سارية (الهوية الوطنية أو جواز السفر) عند تسجيل الدخول.' : 'Please bring a valid ID (National ID or Passport) at check-in.') + '</td></tr>')
+    + '<tr><td align="center" style="padding:22px 28px 8px"><a href="' + escH(vurl) + '" style="background:#002E6D;color:#fff;text-decoration:none;padding:13px 28px;border-radius:999px;display:inline-block;font-size:15px">' + (ar ? 'تنزيل PDF / طباعة' : 'Download PDF / Print') + '</a>'
+    + '<div style="margin-top:12px;font-size:13px"><a href="' + escH(siteUrl() + '?account=bookings') + '" style="color:#002E6D">' + (ar ? 'إدارة الحجز أو إلغاؤه' : 'Manage or cancel booking') + '</a></div></td></tr>'
+    + '<tr><td style="padding:14px 28px 22px;text-align:center;font-size:14px;color:#374151">' + (ar ? 'نتطلع لاستقبالك في فندق ناس.' : 'We look forward to welcoming you at NAS Hotel.') + '</td></tr>'
+    + '<tr><td style="background:#002E6D;color:#cfd8e6;padding:16px 28px;font-size:12px;line-height:1.7;text-align:center">NAS Hotel · ' + (ar ? 'فندق ناس، الخبر' : 'Olaya, Al Khobar, Saudi Arabia') + '<br><span dir="ltr">+966 13 811 1688</span> · <a href="https://hotelnas.com.sa" style="color:#fff">hotelnas.com.sa</a><br>' + (ar ? 'رقم الترخيص' : 'Licence no.') + ' 10006548</td></tr>'
+    + '</table></td></tr></table></body></html>';
+  return html;
+}
+async function bookingConfirmedMail(b, v){
   if(!b || !b.email) return;
+  if(v && v.guest){ const ar = b.lang === 'ar'; return mail(b.email, ar ? 'تأكيد حجزك · فندق ناس ' + b.ref : 'Booking confirmed · NAS Hotel ' + b.ref, voucherMail(b, v)); }
   const ar = b.lang === 'ar', until = new Date(freeCancelUntil(b.check_in) + 3 * 3600000);
   const untilTxt = until.toISOString().slice(0, 10) + ' ' + until.toISOString().slice(11, 16);
   await mail(b.email, ar ? 'تأكيد حجزك · فندق ناس ' + b.ref : 'Booking confirmed · NAS Hotel ' + b.ref, mailHtml(b.lang, ar ? 'تم تأكيد حجزك' : 'Your booking is confirmed', [
@@ -361,8 +407,9 @@ async function bookingConfirmedMail(b){
       return [(ar ? 'الإفطار: ' : 'Breakfast: ') + f.persons + (ar ? ' شخص × ' : ' person(s) × ') + f.days.length + (ar ? ' يوم' : ' morning(s)') + ' · ' + escH(f.days.join(', '))]; })(),
     (ar ? 'المبلغ المدفوع: ' : 'Paid: ') + (b.total / 100).toFixed(2) + (ar ? ' ريال (شامل الضريبة)' : ' SAR (VAT included)'),
     (ar ? 'الإلغاء المجاني حتى: ' : 'Free cancellation until: ') + untilTxt + (ar ? ' (بتوقيت السعودية)' : ' (Saudi time)'),
-    ar ? 'يرجى إحضار هوية سارية عند تسجيل الدخول.' : 'Please bring a valid ID at check-in.'
-  ], ar ? 'إدارة الحجز' : 'Manage booking', siteUrl() + '?account=bookings'));
+    ar ? 'يرجى إحضار هوية سارية عند تسجيل الدخول.' : 'Please bring a valid ID at check-in.',
+    (ar ? 'لإدارة الحجز أو إلغائه: ' : 'To manage or cancel: ') + '<a href="' + escH(siteUrl() + '?account=bookings') + '">' + (ar ? 'حجوزاتي' : 'My bookings') + '</a>'
+  ], ar ? 'عرض وتنزيل تأكيد الحجز' : 'View & download confirmation', b.voucher_token ? siteUrl() + '?lang=' + (ar ? 'ar' : 'en') + '&booking=' + encodeURIComponent(b.ref) + '&vt=' + encodeURIComponent(b.voucher_token) : siteUrl() + '?account=bookings'));
 }
 
 module.exports = { register, guestIdFromReq, bookingConfirmedMail, freeCancelUntil, _send: send };

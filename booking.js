@@ -144,7 +144,8 @@ for(const [col, type] of [['id_type', 'TEXT'], ['id_number', 'TEXT']]){
 }
 // Account / guest-cancel columns (owned by guest-accounts.js, created here too so either module can load first).
 // Breakfast add-on (2026-12): JSON {mode, persons, days[], unit, total} + its amount in halalas (included in total).
-for(const [col, type] of [['breakfast', 'TEXT'], ['breakfast_total', 'INTEGER']]){
+// voucher_token: secret in the guest's return link / email that opens the printable confirmation.
+for(const [col, type] of [['breakfast', 'TEXT'], ['breakfast_total', 'INTEGER'], ['voucher_token', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }
 for(const [col, type] of [['guest_id', 'INTEGER'], ['cancelled_by_guest', 'INTEGER'], ['refund_due', 'INTEGER']]){
@@ -376,7 +377,7 @@ async function onPayLink(l){
     if(!r.changes) return;
     AUDIT.logAudit('system', free ? 'booking.confirmed' : 'booking.paid_no_room', 'booking', b.id, `${b.ref} ${sar(b.total)} SAR`);
     await notifyStaff(getBooking(b.id), free ? `New online booking · ${sar(b.total)} SAR` : `⚠ Paid but no room free · refund or move · ${b.ref}`);
-    if(free){ try{ await require('./guest-accounts').bookingConfirmedMail(getBooking(b.id)); }catch(e){ console.error('booking mail', e && e.message); } }
+    if(free){ try{ await require('./guest-accounts').bookingConfirmedMail(getBooking(b.id), voucherObj(getBooking(b.id))); }catch(e){ console.error('booking mail', e && e.message); } }
   } else if(['EXPIRED', 'DISABLED', 'CANCELLED'].includes(l.status) && b.status === 'PENDING'){
     db.prepare(`UPDATE bk_bookings SET status='EXPIRED' WHERE id=? AND status='PENDING'`).run(b.id);
   }
@@ -428,6 +429,17 @@ function bookingObj(b){
     cancelledAt: b.cancelled_at, cancelledBy: b.cancelled_by, cancelReason: b.cancel_reason, pmsEnteredAt: b.pms_entered_at, pmsEnteredBy: b.pms_entered_by,
     account: !!b.guest_id, cancelledByGuest: !!b.cancelled_by_guest, refundDue: b.refund_due || 0,
     breakfast: safeJson(b.breakfast, null), breakfastTotal: b.breakfast_total || 0 };
+}
+function voucherObj(b){
+  const S = settingsObj(), t = roomType(b.room_type) || {};
+  let freeUntil = null; try{ freeUntil = require('./guest-accounts').freeCancelUntil(b.check_in); }catch(e){}
+  return { ref: b.ref, status: 'confirmed', createdAt: b.created_at, confirmedAt: b.confirmed_at, lang: b.lang,
+    roomType: b.room_type, roomNameEn: t.name_en, roomNameAr: t.name_ar, checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
+    guest: { firstName: b.first_name, lastName: b.last_name, email: b.email, phone: b.phone ? '+' + b.phone_cc + b.phone : null, idType: b.id_type || null, idNumber: b.id_number || null },
+    notes: b.notes || null, breakfast: safeJson(b.breakfast, null), breakfastTotal: b.breakfast_total || 0,
+    nightly: safeJson(b.nightly, []), subtotal: b.subtotal, discount: b.discount, discountLabel: b.discount_label, couponCode: b.coupon_code,
+    tax: b.tax, total: b.total, currency: b.currency, taxIncluded: S.pricesIncludeVat, vatPercent: S.vatPercent,
+    freeCancelUntil: freeUntil, policy: { en: S.policyEn, ar: S.policyAr }, paidOnline: true };
 }
 function publicQuote(q){
   if(!q.available) return { type: q.type, available: false, reason: q.reason, minNights: q.minNights || undefined };
@@ -502,7 +514,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     let returnUrl = null;
     try{ const u = new URL(String(b.returnUrl || '')); if(u.protocol === 'https:' && allowedOrigins().includes(u.origin)) returnUrl = u.origin + u.pathname; }catch(e){}
     if(!returnUrl) return sendPublic(req, res, 400, { error: 'return_invalid' });
-    const now = Date.now(), ref = newRef();
+    const now = Date.now(), ref = newRef(), vtoken = crypto.randomBytes(18).toString('base64url');
     // Price + availability check and the insert run in one synchronous step,
     // so two guests can never take the last room at the same moment.
     const bf = parseBreakfast(b.breakfast, b.checkIn, b.checkOut, adults, S); if(bf.error) return sendPublic(req, res, 400, { error: bf.error });
@@ -514,12 +526,13 @@ function register({ route, authenticate, sendJSON, readBody }){
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'SAR','PENDING',?,?,?,?,?)`).run(ref, t.code, b.checkIn, b.checkOut, q.nights, adults, first, last, phone.cc, phone.number, email, idType, idNumber,
       String(b.notes || '').replace(/[<>]/g, '').trim().slice(0, 500) || null, lang, JSON.stringify(q.nightly), q.subtotal, q.discount, q.discountLabel ? (lang === 'ar' ? q.discountLabel.ar : q.discountLabel.en) : null,
       q.offerId, q.couponId, q.couponCode, q.tax, q.total, now + HOLD_MS, now, who.slice(0, 60), q.breakfast ? JSON.stringify(q.breakfast) : null, q.breakfastTotal || 0);
+    db.prepare('UPDATE bk_bookings SET voucher_token=? WHERE ref=?').run(vtoken, ref);
     const id = Number(info.lastInsertRowid);
     let link;
     try{
       link = await PAY.createInternal({ purpose: 'BOOKING', amount: q.total, guestName: first + ' ' + last,
         description: `NAS Hotel · ${t.name_en} · ${q.nights} night${q.nights > 1 ? 's' : ''} · ${b.checkIn} to ${b.checkOut}${q.breakfast ? ` · breakfast ${q.breakfast.persons}×${q.breakfast.days.length}` : ''} · ${ref}`,
-        expiresHours: 1, source: 'website-booking', sourceId: ref, redirectUrl: returnUrl + '?lang=' + lang + '&booking=' + ref });
+        expiresHours: 1, source: 'website-booking', sourceId: ref, redirectUrl: returnUrl + '?lang=' + lang + '&booking=' + ref + '&vt=' + vtoken });
     }catch(e){
       db.prepare(`UPDATE bk_bookings SET status='FAILED' WHERE id=?`).run(id);
       console.error('booking: payment link failed', e && e.message);
@@ -537,6 +550,16 @@ function register({ route, authenticate, sendJSON, readBody }){
     if(b.status === 'PENDING' && b.pay_link_id){ const l = PAY.getLink(b.pay_link_id); if(l && l.status === 'ACTIVE'){ try{ await PAY.refresh(l); }catch(e){} } b = byRef(p[0]); }
     const map = { CONFIRMED: 'confirmed', PENDING: 'pending', EXPIRED: 'expired', FAILED: 'failed', CANCELLED: 'cancelled', PAID_NO_ROOM: 'paid_review' };
     sendPublic(req, res, 200, { status: map[b.status] || 'pending', ref: b.ref, checkIn: b.check_in, checkOut: b.check_out, roomType: b.room_type, total: b.status === 'CONFIRMED' ? b.total : undefined });
+  });
+  // Printable confirmation (voucher): needs the secret token from the guest's return link or email.
+  route('GET', /^\/api\/guest\/booking\/bookings\/(NB-[A-Z0-9]{8})\/voucher$/, async (req, res, p) => {
+    if(limited('vc:' + ip(req), 60, 10 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
+    const tok = String(new URL(req.url, 'http://x').searchParams.get('t') || '');
+    const b = byRef(p[0]);
+    const ok = b && b.voucher_token && tok.length === b.voucher_token.length && crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(b.voucher_token));
+    if(!ok) return sendPublic(req, res, 404, { error: 'not_found' });
+    if(b.status !== 'CONFIRMED') return sendPublic(req, res, 409, { error: 'not_confirmed', status: b.status });
+    sendPublic(req, res, 200, voucherObj(b));
   });
 
   /* ===== staff (Booking Manager page) ===== */
