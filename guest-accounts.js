@@ -182,7 +182,7 @@ function myBookingObj(b, lang){
   return { ref: b.ref, roomType: b.room_type, roomName: roomName(b.room_type, lang), checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
     total: b.total, discount: b.discount, status: b.status === 'CONFIRMED' ? (b.check_out <= today ? 'completed' : 'upcoming') : b.status === 'CANCELLED' ? 'cancelled' : 'review',
     canCancel: b.status === 'CONFIRMED' && now() < until, freeCancelUntil: until, guestName: b.first_name + ' ' + b.last_name, createdAt: b.created_at,
-    refundDue: b.refund_due || 0 };
+    refundDue: b.refund_due || 0, breakfast: (function(){ try{ return JSON.parse(b.breakfast || 'null'); }catch(e){ return null; } })() };
 }
 
 function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
@@ -357,6 +357,8 @@ async function bookingConfirmedMail(b){
     (ar ? 'الغرفة: ' : 'Room: ') + escH(roomName(b.room_type, b.lang)) + ' · ' + b.adults + (ar ? ' بالغين' : ' adult(s)'),
     (ar ? 'الوصول: ' : 'Check-in: ') + escH(b.check_in) + (ar ? ' من 3:00 مساءً' : ' from 3:00 PM'),
     (ar ? 'المغادرة: ' : 'Check-out: ') + escH(b.check_out) + (ar ? ' حتى 12:00 ظهراً' : ' by 12:00 PM'),
+    ...(function(){ let f = null; try{ f = JSON.parse(b.breakfast || 'null'); }catch(e){} if(!f || !f.days || !f.days.length) return [];
+      return [(ar ? 'الإفطار: ' : 'Breakfast: ') + f.persons + (ar ? ' شخص × ' : ' person(s) × ') + f.days.length + (ar ? ' يوم' : ' morning(s)') + ' · ' + escH(f.days.join(', '))]; })(),
     (ar ? 'المبلغ المدفوع: ' : 'Paid: ') + (b.total / 100).toFixed(2) + (ar ? ' ريال (شامل الضريبة)' : ' SAR (VAT included)'),
     (ar ? 'الإلغاء المجاني حتى: ' : 'Free cancellation until: ') + untilTxt + (ar ? ' (بتوقيت السعودية)' : ' (Saudi time)'),
     ar ? 'يرجى إحضار هوية سارية عند تسجيل الدخول.' : 'Please bring a valid ID at check-in.'
