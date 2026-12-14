@@ -379,7 +379,15 @@ function renderRosterScreen(force){
   else if(v === 'history') h += rHistoryHtml();
   else if(v === 'weekly') h += rWeeklyHtml();
   if(v === 'month' || v === 'week') h += rSheetHtml() + rReviewHtml();
+  // Keep the sideways scroll of the Month / Week grid when the screen is re-drawn
+  // (the app refreshes every few seconds, and tapping a day re-draws too). It resets
+  // only when the user changes view or moves to another month / week (2026-12).
+  const scrollKey = v + '|' + (v === 'month' ? RosterState.monthStart : v === 'week' ? RosterState.weekStart : '');
+  const keep = [...main.querySelectorAll('.rs-scroll')].map(e => e.scrollLeft);
+  const sameView = RosterState._scrollKey === scrollKey;
+  RosterState._scrollKey = scrollKey;
   main.innerHTML = h;
+  if(sameView) main.querySelectorAll('.rs-scroll').forEach((e, i) => { if(keep[i]) e.scrollLeft = keep[i]; });
   if(!RosterState.busy && rNeedsLoad()){ RosterState.busy = true; rLoad().finally(() => { RosterState.busy = false; if(State.activeTab === 'shifts') renderRosterScreen(true); }); }
 }
 function rNeedsLoad(){
