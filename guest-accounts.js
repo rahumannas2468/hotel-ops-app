@@ -327,6 +327,7 @@ function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
     if(!r.changes) return send(req, res, 409, { error: 'not_active' });
     AUDIT.logAudit('website', 'booking.guest_cancel', 'booking', b.id, `${b.ref} refund due ${(b.total / 100).toFixed(2)} SAR`);
     try{ if(notifyStaff) await notifyStaff(db.prepare('SELECT * FROM bk_bookings WHERE id=?').get(b.id), `Guest cancelled ${b.ref} · refund ${(b.total / 100).toFixed(2)} SAR due`); }catch(e){}
+    try{ await require('./booking').staffEmail(db.prepare('SELECT * FROM bk_bookings WHERE id=?').get(b.id), 'guest_cancel'); }catch(e){}
     const ar = g.lang === 'ar';
     await mail(b.email, ar ? 'تم إلغاء حجزك · فندق ناس' : 'Your booking is cancelled · NAS Hotel',
       mailHtml(g.lang, ar ? 'تم إلغاء الحجز' : 'Booking cancelled', [ar ? 'رقم الحجز: <b dir="ltr">' + escH(b.ref) + '</b>' : 'Booking reference: <b>' + escH(b.ref) + '</b>',
@@ -387,7 +388,7 @@ function voucherMail(b, v){
     + '<tr><td style="padding:10px 28px"><table width="100%" cellpadding="0" cellspacing="0" dir="' + d + '" style="background:#002E6D;border-radius:10px"><tr><td style="padding:14px 18px;color:#fff;font-size:15px;text-align:' + al + '">' + (ar ? 'المبلغ المدفوع' : 'Total paid') + '</td><td style="padding:14px 18px;color:#fff;font-size:20px;font-weight:bold;text-align:' + ar2 + '">' + sar(v.total) + (ar ? ' ريال' : ' SAR') + '</td></tr></table></td></tr>'
     + sec(ar ? 'الإلغاء وتسجيل الدخول' : 'Cancellation & check-in', (v.freeCancelUntil ? row(ar ? 'إلغاء مجاني حتى' : 'Free cancellation until', '<span dir="ltr">' + ksa(v.freeCancelUntil) + '</span>' + (ar ? ' (بتوقيت السعودية)' : ' (Saudi time)')) : '') + '<tr><td colspan="2" style="padding:7px 0;font-size:14px;color:#374151;text-align:' + al + '">' + (ar ? 'يرجى إحضار هوية سارية (الهوية الوطنية أو جواز السفر) عند تسجيل الدخول.' : 'Please bring a valid ID (National ID or Passport) at check-in.') + '</td></tr>')
     + '<tr><td align="center" style="padding:22px 28px 8px"><a href="' + escH(vurl) + '" style="background:#002E6D;color:#fff;text-decoration:none;padding:13px 28px;border-radius:999px;display:inline-block;font-size:15px">' + (ar ? 'تنزيل PDF / طباعة' : 'Download PDF / Print') + '</a>'
-    + '<div style="margin-top:12px;font-size:13px"><a href="' + escH(siteUrl() + '?account=bookings') + '" style="color:#002E6D">' + (ar ? 'إدارة الحجز أو إلغاؤه' : 'Manage or cancel booking') + '</a></div></td></tr>'
+    + '<div style="margin-top:12px;font-size:13px"><a href="' + escH(vurl) + '" style="color:#002E6D">' + (ar ? 'إدارة الحجز أو إلغاؤه' : 'Manage or cancel booking') + '</a></div></td></tr>'
     + '<tr><td style="padding:14px 28px 22px;text-align:center;font-size:14px;color:#374151">' + (ar ? 'نتطلع لاستقبالك في فندق ناس.' : 'We look forward to welcoming you at NAS Hotel.') + '</td></tr>'
     + '<tr><td style="background:#002E6D;color:#cfd8e6;padding:16px 28px;font-size:12px;line-height:1.7;text-align:center">NAS Hotel · ' + (ar ? 'فندق ناس، الخبر' : 'Olaya, Al Khobar, Saudi Arabia') + '<br><span dir="ltr">+966 13 811 1688</span> · <a href="https://hotelnas.com.sa" style="color:#fff">hotelnas.com.sa</a><br>' + (ar ? 'رقم الترخيص' : 'Licence no.') + ' 10006548</td></tr>'
     + '</table></td></tr></table></body></html>';
@@ -412,4 +413,23 @@ async function bookingConfirmedMail(b, v){
   ], ar ? 'عرض وتنزيل تأكيد الحجز' : 'View & download confirmation', b.voucher_token ? siteUrl() + '?lang=' + (ar ? 'ar' : 'en') + '&booking=' + encodeURIComponent(b.ref) + '&vt=' + encodeURIComponent(b.voucher_token) : siteUrl() + '?account=bookings'));
 }
 
-module.exports = { register, guestIdFromReq, bookingConfirmedMail, freeCancelUntil, _send: send };
+function manageUrl(b){ return siteUrl() + '?lang=' + (b.lang === 'ar' ? 'ar' : 'en') + '&booking=' + encodeURIComponent(b.ref) + '&vt=' + encodeURIComponent(b.voucher_token); }
+async function bookingCancelledMail(b){
+  if(!b || !b.email) return;
+  const ar = b.lang === 'ar';
+  return mail(b.email, ar ? 'تم إلغاء حجزك · فندق ناس ' + b.ref : 'Your booking is cancelled · NAS Hotel ' + b.ref,
+    mailHtml(b.lang, ar ? 'تم إلغاء الحجز' : 'Booking cancelled', [ar ? 'رقم الحجز: <b dir="ltr">' + escH(b.ref) + '</b>' : 'Booking reference: <b>' + escH(b.ref) + '</b>',
+      (ar ? 'الإقامة: ' : 'Stay: ') + '<span dir="ltr">' + escH(b.check_in) + ' → ' + escH(b.check_out) + '</span>',
+      ar ? 'سيتم استرداد المبلغ ' + (b.total / 100).toFixed(2) + ' ريال إلى البطاقة المستخدمة في الدفع.' : 'We will refund ' + (b.total / 100).toFixed(2) + ' SAR to the card you paid with.',
+      ar ? 'نأمل أن نستقبلك في وقت آخر.' : 'We hope to welcome you another time.'], ar ? 'عرض الحجز' : 'View booking', b.voucher_token ? manageUrl(b) : null));
+}
+async function manageLinkMail(b){
+  if(!b || !b.email || !b.voucher_token) return;
+  const ar = b.lang === 'ar';
+  return mail(b.email, ar ? 'رابط إدارة حجزك · فندق ناس ' + b.ref : 'Manage your booking · NAS Hotel ' + b.ref,
+    mailHtml(b.lang, ar ? 'إدارة الحجز' : 'Manage your booking', [ar ? 'رقم الحجز: <b dir="ltr">' + escH(b.ref) + '</b>' : 'Booking reference: <b>' + escH(b.ref) + '</b>',
+      ar ? 'اضغط الزر لعرض حجزك وتنزيله أو إلغائه أو إرسال طلب للفندق. لا تشارك هذا الرابط.' : 'Use the button to view, download or cancel your booking, or send a request to the hotel. Do not share this link.'],
+      ar ? 'إدارة الحجز' : 'Manage booking', manageUrl(b)));
+}
+
+module.exports = { register, guestIdFromReq, bookingConfirmedMail, bookingCancelledMail, manageLinkMail, freeCancelUntil, _send: send };
