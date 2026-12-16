@@ -2359,6 +2359,7 @@ LEAVE2.register({ route, authenticate, sendJSON, readBody });
 GUESTQR.register({ route, authenticate, sendJSON, readBody, clientIp });
 KITCHEN.register({ route, authenticate, sendJSON, readBody })
 BOOKING.register({ route, authenticate, sendJSON, readBody });
+require('./lobby').register({route,authenticate,requireAdmin,sendJSON,readBody,db});
 BOOKING.start();
 GUESTACC.register({ route, authenticate, sendJSON, readBody, notifyStaff: BOOKING.notifyStaff });
 
@@ -2367,6 +2368,9 @@ const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, `http://${req.headers.host}`);
     const pathname = decodeURIComponent(u.pathname);
 
+    if(req.method==='OPTIONS' && pathname==='/api/lobby/device' && req.headers.origin==='null'){
+      res.writeHead(204,{'Access-Control-Allow-Origin':'null','Access-Control-Allow-Headers':'Authorization, Content-Type','Access-Control-Allow-Methods':'POST','Access-Control-Max-Age':'600'});return res.end()
+    }
     if(req.method === 'OPTIONS'){
       res.writeHead(204, Object.assign({}, corsHeaders(), securityHeaders()));
       return res.end();
