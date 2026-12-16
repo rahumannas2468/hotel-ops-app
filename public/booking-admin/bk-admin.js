@@ -14,7 +14,7 @@ const when = ms => ms ? new Date(ms).toLocaleString('en-GB', { timeZone: 'Asia/R
 const day = ymd => ymd ? new Date(ymd + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) : '—';
 const todayYmd = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const VIEWS = [['bookings', 'Bookings'], ['calendar', 'Availability'], ['rates', 'Rooms & prices'], ['offers', 'Offers & coupons'], ['settings', 'Settings']];
+const VIEWS = [['bookings', 'Bookings'], ['calendar', 'Prices & Availability'], ['rates', 'Rooms & prices'], ['offers', 'Offers & coupons'], ['settings', 'Settings']];
 const STATUS = { CONFIRMED: 'CONFIRMED', PENDING: 'WAITING FOR PAYMENT', PAID_NO_ROOM: 'PAID · NO ROOM FREE', CANCELLED: 'CANCELLED', EXPIRED: 'NOT PAID', FAILED: 'FAILED' };
 const REASONS = { no_rate: 'no price set', closed: 'closed (stop-sell)', sold_out: 'sold out', not_sold: 'not sold online', too_many_guests: 'too many guests', min_nights: 'minimum nights', coupon_invalid: 'code not found', coupon_expired: 'code expired', coupon_not_for_stay: 'code not valid for this stay', coupon_used_up: 'code used up', coupon_already_used: 'code already used by this mobile', coupon_offer_better: 'offer is better than the code',
   dates_invalid: 'invalid dates', dates_past: 'date in the past', too_long: 'stay too long', too_far: 'too far ahead', same_day_closed: 'same-day booking closed' };
@@ -30,11 +30,17 @@ function lock(m){ document.body.innerHTML = '<div class="lock"><img src="/logo.p
 const val = id => { const e = $(id); return e ? e.value.trim() : ''; };
 const checked = sel => [...document.querySelectorAll(sel + ':checked')].map(i => i.value);
 
+let loadId=0;
 async function load(){
+  const request=++loadId;
   try{
-    S.data = await api('GET', '/api/booking/admin');
-    if(S.view === 'bookings') S.list = await api('GET', '/api/booking/admin/bookings?filter=' + S.filter);
+    const data = await api('GET', '/api/booking/admin' + (S.view==='calendar' && S.start ? '?start='+encodeURIComponent(S.start) : ''));
+    if(request!==loadId) return;
+    const list=S.view==='bookings'?await api('GET','/api/booking/admin/bookings?filter='+S.filter):S.list;
+    if(request!==loadId) return;
+    S.data=data; S.list=list;
   }catch(e){
+    if(request!==loadId) return;
     if(e.status === 401) return lock('Please sign in to the OPS app first, then open Online Booking again.');
     if(e.status === 403) return lock('Your account does not have access to Online Booking.');
     $('main').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; return;
@@ -44,6 +50,7 @@ async function load(){
 function render(){
   const D = S.data;
   $('who').textContent = D.user.name + ' · ' + D.user.role;
+  $('main').classList.toggle('calendar',S.view==='calendar');
   $('nav').innerHTML = VIEWS.map(([k, l]) => '<button class="' + (S.view === k ? 'on' : '') + '" id="nav-' + k + '" onclick="go(\'' + k + '\')">' + l + '</button>').join('');
   let h = '';
   if(!D.liteConnected) h += '<div class="banner b-warn">Lite is not connected, so online booking cannot open. The Owner adds LITE_API_KEY in Railway.</div>';
@@ -96,18 +103,101 @@ window.cancelOpen = id => { $('act-' + id).innerHTML = '<input id="cr-' + id + '
 window.cancelGo = async id => { try{ const r = await api('POST', '/api/booking/admin/bookings/' + id + '/cancel', { reason: val('cr-' + id) }); toast('Cancelled. ' + r.note); load(); }catch(e){ toast(e.message); } };
 
 /* ---------- availability ---------- */
+const shiftNight = (date,n) => new Date(Date.parse(date+'T00:00:00Z')+86400000*n).toISOString().slice(0,10);
+const calName = t => ({single:'King Room',double:'Twin Room',suite:'One-Bedroom Suite'}[t.code] || t.nameEn);
+const calEnd = () => shiftNight(todayYmd(),S.data.settings.maxAdvanceDays);
+window.moveCal = date => {
+  if(!date) return;
+  S.start = date < todayYmd() ? todayYmd() : date > calEnd() ? calEnd() : date;
+  load();
+};
+window.filterCal = v => { S.roomFilter=v; render(); };
 function vCalendar(){
-  const D = S.data;
-  let h = '<h1>Availability</h1><div class="sub">Rooms left for online sale and the price per night, next 21 nights. “Closed” = stop-sell.</div><div class="cd tblwrap"><table><tr><th>Night</th>' + D.types.map(t => '<th>' + esc(t.nameEn) + '</th>').join('') + '</tr>';
-  for(const d of D.days){
-    h += '<tr><td>' + day(d.date) + '</td>' + d.rooms.map(r => r.left === null ? '<td class="na">Closed</td>' : '<td class="' + (r.left === 0 ? 'low' : '') + '">' + r.left + ' left · ' + (r.rate ? sar(r.rate) + ' SAR' : '<span class="na">no price</span>') + '</td>').join('') + '</tr>';
+  const D=S.data, end=calEnd(), first=D.days[0].date;
+  const days=D.days.slice(0,10).filter(d=>d.date<=end);
+  const types=D.types.map((t,i)=>({...t,i})).sort((a,b)=>calName(a).localeCompare(calName(b)));
+  const dates=days.map(({date})=>{
+    const w=new Date(date+'T00:00:00Z').getUTCDay();
+    const today=date===todayYmd();
+    return '<th scope="col" class="'+(today?'now':D.settings.weekendDays.includes(w)?'weekend':'')+'">'+(today?'Today':DOW[w])+'<b>'+Number(date.slice(-2))+'</b>'+day(date).split(' ').pop()+'</th>';
+  }).join('');
+  let h='<div class="calbar"><div><h1>Prices &amp; Availability</h1><div class="meta">hotelnas.com.sa · Direct bookings only</div></div>'+
+    '<button class="btn" onclick="go(\'rates\')">Availability rules</button>'+
+    (D.can.rates?'<button class="btn" onclick="editCal(-1,0,0)">Bulk edit</button>':'')+'</div>'+
+    '<div class="calbar"><button class="step" aria-label="Previous 10 days" '+(first<=todayYmd()?'disabled':'')+' onclick="moveCal(\''+shiftNight(first,-10)+'\')">‹</button>'+
+    '<input aria-label="First night" type="date" min="'+todayYmd()+'" max="'+end+'" value="'+first+'" onchange="moveCal(this.value)">'+
+    '<button class="step" aria-label="Next 10 days" '+(days.at(-1).date>=end?'disabled':'')+' onclick="moveCal(\''+shiftNight(first,10)+'\')">›</button>'+
+    '<button class="step" onclick="moveCal(todayYmd())">Today</button><select aria-label="Room filter" onchange="filterCal(this.value)"><option value="">All rooms</option>'+
+    types.map(t=>'<option value="'+esc(t.code)+'" '+(S.roomFilter===t.code?'selected':'')+'>'+esc(calName(t))+'</option>').join('')+
+    '</select><span>Nightly rates in SAR · '+(D.settings.pricesIncludeVat?'VAT included':'before VAT')+' · before offers</span></div>'+
+    '<div class="nightgrid"><table><thead><tr><th>Room type</th>'+dates+'</tr></thead>';
+  for(const t of types){
+    if(S.roomFilter && S.roomFilter!==t.code) continue;
+    h+='<tbody><tr><th colspan="'+(days.length+1)+'"><span>'+esc(calName(t))+(t.active?'':' · Offline')+'</span></th></tr>';
+    for(const price of [0,1]){
+      h+='<tr><th scope="row">'+(price?'Website rate (SAR)':'Rooms available')+'</th>';
+      days.forEach((d,j)=>{
+        const r=d.rooms.find(x=>x.type===t.code);
+        const unavailable=!t.active?'Offline':r.left===null?'Closed':!r.rate?'No rate':r.limit===0?'Off sale':!r.left?'Sold out':'';
+        const label=price?sar(r.rate)+(r.minNights>1?'<small>Min '+r.minNights+' nights</small>':''):unavailable||r.left;
+        const title=calName(t)+' · '+day(d.date)+' · '+(price?'Rate':'Online limit '+r.limit+', booked or held '+r.sold);
+        h+='<td class="'+(price?'':unavailable?'none':'left')+'"><button title="'+esc(title)+'" '+(D.can.rates?'onclick="editCal('+t.i+','+j+','+price+')"':'disabled')+'>'+label+'</button></td>';
+      });
+      h+='</tr>';
+    }
+    h+='</tbody>';
   }
-  h += '</table></div>';
+  h+='</table></div><p class="meta">'+(D.can.rates?'Select a cell or use Bulk edit. ':'')+'Availability excludes confirmed bookings and active holds. Manage existing closures and price overrides in Rooms &amp; prices.</p><dialog id="nightEdit"></dialog>';
   h += '<div class="cd"><h2>Price check</h2><div class="form"><label>Check-in<input type="date" id="pvIn" value="' + (S.pv ? S.pv.checkIn : '') + '"></label><label>Check-out<input type="date" id="pvOut" value="' + (S.pv ? S.pv.checkOut : '') + '"></label>'
     + '<label>Adults<select id="pvAd">' + [1, 2, 3, 4].map(n => '<option' + (S.pv && S.pv.adults == n ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label><label>Coupon code<input id="pvCode" value="' + esc(S.pv ? S.pv.coupon : '') + '"></label>'
     + '<div class="full"><button class="btn" onclick="previewGo()">Show what the guest pays</button></div></div><div id="pvOutBox">' + previewHtml() + '</div></div>';
   return h;
 }
+window.editCal=(i,j,price)=>{
+  const D=S.data;
+  if(!D.can.rates) return;
+  const dialog=$('nightEdit'),date=D.days[j].date;
+  const initial=i<0?Math.max(0,D.types.findIndex(t=>t.code===S.roomFilter)):i;
+  dialog.innerHTML='<form id="nightForm"><h2>'+(i<0?'Bulk edit':'Edit night')+'</h2>'+
+    '<label>Room type<select id="nightRoom">'+D.types.map((t,k)=>'<option value="'+k+'" '+(initial===k?'selected':'')+'>'+esc(calName(t))+'</option>').join('')+'</select></label>'+
+    ['First night','Last night (inclusive)'].map((label,k)=>'<label>'+label+'<input id="night'+k+'" type="date" min="'+todayYmd()+'" max="'+calEnd()+'" value="'+date+'" required></label>').join('')+
+    '<label>Change<select id="nightAction"><option value="limit">Online room limit</option><option value="price">Website rate</option><option value="close">Stop sell</option><option value="reset">Restore default room limit</option></select></label>'+
+    '<div id="nightFields"></div><p role="alert" id="nightError"></p><button type="button" class="step" id="nightCancel">Cancel</button> <button class="btn" id="nightSave">Review changes</button></form>';
+  $('nightAction').value=price?'price':'limit';
+  function fields(){
+    const t=D.types[Number(val('nightRoom'))], r=D.days[j].rooms.find(x=>x.type===t.code);
+    const kind=val('nightAction');
+    $('nightFields').innerHTML=kind==='price'?
+      '<label>Nightly rate (SAR)<input required id="nightValue" type="number" min="1" step="0.01" value="'+(i>=0&&r.rate?r.rate/100:'')+'"></label><label>Minimum nights<input id="nightMin" type="number" required min="1" max="30" value="'+(r.minNights||1)+'"></label><p>Overrides rates and minimum stays for these dates.</p>':
+      kind==='limit'?'<label>Online limit (0–'+t.units+')<input id="nightValue" type="number" required min="0" max="'+t.units+'" value="'+(i>=0?r.limit:'')+'"></label><p>Includes booked and held rooms. '+day(date)+': '+r.sold+' booked or held. Existing closures still apply.</p>':
+      kind==='reset'?'<p>Use the default allotment ('+t.units+'). Existing closures still apply.</p>':'<p>Block new website sales only. Reopen in Rooms &amp; prices.</p>';
+  }
+  $('nightAction').onchange=$('nightRoom').onchange=fields;
+  fields();
+  $('nightCancel').onclick=()=>dialog.close();
+  $('nightForm').onsubmit=async e=>{
+    e.preventDefault();
+    const t=D.types[Number(val('nightRoom'))], action=val('nightAction');
+    const fromDate=val('night0'),toDate=val('night1'),v=val('nightValue');
+    if(toDate<fromDate){$('nightError').textContent='Last night must be on or after the first night.';return;}
+    const body={roomType:t.code,fromDate,toDate};
+    let route='night-limits', summary='Restore default limit';
+    if(action==='price'){
+      route='rates'; Object.assign(body,{roomTypes:[t.code],rate:v,minNights:val('nightMin'),note:'Website calendar'});
+      summary=v+' SAR per night, minimum stay '+body.minNights+' night(s)';
+    }else if(action==='close'){ route='closures';body.reason='Website calendar';summary='Stop sell'; }
+    else {body.limit=action==='reset'?null:Number(v);if(action==='limit') summary='Online limit: '+v;}
+    if(!confirm(calName(t)+' · '+fromDate+' through '+toDate+' (inclusive)\n'+summary+'\nApply to the website?')) return;
+    const save=$('nightSave');if(save.disabled)return;
+    save.disabled=true; $('nightCancel').disabled=true; dialog.oncancel=e=>e.preventDefault();
+    try{
+      await api('POST','/api/booking/admin/'+route,body);
+      dialog.close(); S.preview=null;toast('Website calendar updated');await load();
+    }catch(err){$('nightError').textContent=err.message;save.disabled=false;$('nightCancel').disabled=false;dialog.oncancel=null;}
+  };
+  dialog.showModal();
+};
+
 function previewHtml(){
   if(!S.preview) return '';
   return '<div class="tblwrap"><table><tr><th>Room</th><th>Nights</th><th>Price</th><th>Discount</th><th>VAT</th><th>Guest pays</th></tr>' + S.preview.rooms.map(r => r.available
@@ -221,3 +311,4 @@ window.saveSettings = async () => {
 if(!TOKEN) lock('Please sign in to the OPS app first, then open Online Booking again.');
 else{ const q = new URLSearchParams(location.search); if(q.get('b')) S.filter = 'ALL'; load(); }
 setInterval(() => { if(document.visibilityState === 'visible' && S.view === 'bookings' && !document.activeElement.matches('input,textarea,select')) load(); }, 60000);
+

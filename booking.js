@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS bk_room_types (
   updated_by TEXT,
   updated_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS bk_night_limits (
+  room_type TEXT NOT NULL, night TEXT NOT NULL,
+  units INTEGER NOT NULL CHECK(units >= 0), PRIMARY KEY(room_type,night)
+);
 CREATE TABLE IF NOT EXISTS bk_rates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   room_type TEXT NOT NULL,
@@ -219,6 +223,11 @@ function soldOn(type, night, now, exceptId){
   return db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE room_type=? AND check_in <= ? AND check_out > ? AND id != ?
     AND (status='CONFIRMED' OR (status='PENDING' AND hold_until > ?))`).get(type, night, night, exceptId || 0, now).n;
 }
+// A temporary sales ceiling never expands the allocated inventory.
+function nightLimit(t, night){
+  const row = db.prepare('SELECT units FROM bk_night_limits WHERE room_type=? AND night=?').get(t.code, night);
+  return row ? Math.min(t.units, row.units) : t.units;
+}
 function closedOn(type, night){
   return !!db.prepare('SELECT 1 FROM bk_closures WHERE (room_type IS NULL OR room_type=?) AND from_date <= ? AND to_date >= ? LIMIT 1').get(type, night, night);
 }
@@ -306,7 +315,7 @@ function quote(t, q, now){
     const r = nightRate(t, n, S.weekendDays);
     if(!r.rate) return Object.assign(res, { reason: 'no_rate' });
     if(closedOn(t.code, n)) return Object.assign(res, { reason: 'closed' });
-    if(soldOn(t.code, n, now, q.exceptId) >= t.units) return Object.assign(res, { reason: 'sold_out' });
+    if(soldOn(t.code, n, now, q.exceptId) >= nightLimit(t, n)) return Object.assign(res, { reason: 'sold_out' });
     minNights = Math.max(minNights, r.minNights);
     nightly.push({ date: n, rate: r.rate });
   }
@@ -674,10 +683,18 @@ function register({ route, authenticate, sendJSON, readBody }){
     const u = me(req, res, 'booking.view'); if(!u) return;
     const now = Date.now(), today = todayYmd();
     const types = db.prepare('SELECT * FROM bk_room_types ORDER BY sort, code').all();
-    const days = []; // next 21 nights: rooms left per type
+    const cfg = settingsObj();
+    const requested = new URL(req.url, 'http://x').searchParams.get('start');
+    const start = validYmd(requested) && requested >= today && requested <= addDays(today, cfg.maxAdvanceDays) ? requested : today;
+    const days = [];
     for(let i = 0; i < 21; i++){
-      const d = addDays(today, i);
-      days.push({ date: d, rooms: types.map(t => ({ type: t.code, left: closedOn(t.code, d) ? null : Math.max(0, t.units - soldOn(t.code, d, now)), rate: nightRate(t, d, settingsObj().weekendDays).rate })) });
+      const d = addDays(start, i);
+      days.push({ date: d, rooms: types.map(t => {
+        const limit = nightLimit(t,d), sold = soldOn(t.code,d,now);
+        const rate = nightRate(t,d,cfg.weekendDays);
+        return {type:t.code, limit, sold, minNights:rate.minNights, rate:rate.rate,
+          left:closedOn(t.code,d) ? null : Math.max(0,limit-sold)};
+      }) });
     }
     const k = {
       confirmedToday: db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(total),0) s FROM bk_bookings WHERE status='CONFIRMED' AND confirmed_at >= ?`).get(Date.parse(today + 'T00:00:00Z') - 3 * 3600000),
@@ -783,6 +800,37 @@ function register({ route, authenticate, sendJSON, readBody }){
       .run(nameEn, nameAr, units, maxAdults, base, we, active, u.id, Date.now(), t.code);
     AUDIT.logAudit(u.id, 'booking.type', 'booking_type', t.code, `units ${t.units}→${units}, rate ${t.base_rate == null ? '—' : sar(t.base_rate)}→${base == null ? '—' : sar(base)}, weekend ${t.weekend_rate == null ? '—' : sar(t.weekend_rate)}→${we == null ? '—' : sar(we)}, active ${active}`);
     sendJSON(res, 200, { type: typeObj(roomType(t.code)) });
+  });
+  route('POST', /^\/api\/booking\/admin\/night-limits$/, async (req,res) => {
+    const u = me(req,res,'booking.rates'); if(!u) return;
+    const {roomType:code, fromDate, toDate, limit} = await readBody(req);
+    const t = typeof code === 'string' && roomType(code);
+    const today = todayYmd();
+    if(!t || !validYmd(fromDate) || !validYmd(toDate) || fromDate < today || toDate < fromDate ||
+        toDate > addDays(today,settingsObj().maxAdvanceDays) ||
+        !(limit === null || (Number.isInteger(limit) && limit >= 0 && limit <= t.units))){
+      return sendJSON(res,400,{error:'Check dates and the current online allotment.'});
+    }
+    const dates = nightsOf(fromDate,addDays(toDate,1));
+    const now = Date.now();
+    if(limit !== null && dates.some(d => soldOn(code,d,now) > limit)){
+      return sendJSON(res,409,{error:'Existing bookings or holds exceed this limit. Use Stop sell to block new sales.'});
+    }
+    const remove = db.prepare('DELETE FROM bk_night_limits WHERE room_type=? AND night=?');
+    const set = db.prepare('INSERT OR REPLACE INTO bk_night_limits(room_type,night,units) VALUES(?,?,?)');
+    db.exec('SAVEPOINT night_limits');
+    try {
+      for(const date of dates){
+        if(limit === null) remove.run(code,date);
+        else set.run(code,date,limit);
+      }
+      db.exec('RELEASE night_limits');
+    } catch(e){
+      db.exec('ROLLBACK TO night_limits; RELEASE night_limits');
+      throw e;
+    }
+    AUDIT.logAudit(u.id,'booking.night_limit','booking_type',code,fromDate+' to '+toDate+' limit '+(limit ?? 'default'));
+    sendJSON(res,200,{ok:true});
   });
   route('POST', /^\/api\/booking\/admin\/rates$/, async (req, res) => {
     const u = me(req, res, 'booking.rates'); if(!u) return;
@@ -922,3 +970,4 @@ function register({ route, authenticate, sendJSON, readBody }){
 }
 
 module.exports = { register, start, tick, quote, onPayLink, settingsObj, normPhone, notifyStaff, staffEmail, _nightsOf: nightsOf };
+
