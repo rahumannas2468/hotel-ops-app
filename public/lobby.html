@@ -1,0 +1,194 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NAS Hotel · Lobby Music</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui;background:#f5f6fa;color:#122b4f}header,section,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{background:#002e6d;color:white;padding:15px 5%}strong{font:700 26px Georgia;color:#dba5ab;letter-spacing:3px}main{max-width:1080px;margin:auto;padding:24px}h1,h2,p{margin:6px 0 14px}h1{font:34px Georgia}h2{font-size:18px}button,.add,input{font:inherit;border-radius:9px;border:1px solid #d4dfed;padding:10px 14px;background:white;color:#002e6d}button,.add{cursor:pointer;font-weight:600}button:hover,.add:hover{outline:2px solid #dba5ab}button:disabled{opacity:.5}button.primary,.add{background:#002e6d;color:white}button.pink{background:#edc3c8;border:none} [hidden]{display:none!important}section{align-items:start;display:grid;grid-template-columns:1.3fr 1fr;margin:16px 0}article{background:white;padding:20px;border:1px solid #dde4ee;border-radius:15px;min-width:0;overflow-wrap:anywhere}.line{justify-content:space-between}small,#notice{font-size:14px;color:#526382}#mode{color:#08705c;font-weight:700}#error{color:#a12630}#list{max-height:320px;overflow:auto}#list div,aside div{padding:9px 0;border-bottom:1px solid #edf0f5}#list button{padding:6px 10px;max-width:78%;text-align:start;overflow-wrap:anywhere}input[type=range]{accent-color:#002e6d;width:55%;padding:0}#track{font-size:21px;overflow-wrap:anywhere}aside b{font-variant-numeric:tabular-nums}.active{background:#fbe9eb}audio{width:100%}progress{width:100%;accent-color:#bf7d8a;height:9px}#clock{margin-left:auto}#times{margin-bottom:16px}@media(max-width:740px){section{grid-template-columns:1fr}main{padding:14px}article{padding:14px}button{padding:9px}h1{font-size:28px}}
+</style>
+<header><strong>NAS</strong> Hotel Operations <span id="clock"></span></header>
+<main><div class="line"><h1>Lobby Music</h1><button id="switcher" hidden></button></div>
+<p id="notice"></p><div id="error" role="alert"></div>
+<section><article><div id="mode" role="status">Ready</div><h2 id="track">Add your first track</h2>
+<progress id="progress" max="1" value="0"></progress>
+<p id="timer"></p>
+<div class="line"><button data-act="prev">‹ Previous</button><button class="primary" data-act="play">Play</button><button data-act="pause">Pause</button><button data-act="next">Next ›</button></div>
+<p></p><label class="line">Volume <input type="range" min="0" max="100" value="25" id="volume"><output id="vol">25%</output></label>
+<hr style="border:0;border-top:1px solid #e4e8ef;margin:20px 0">
+<div class="line"><button id="tone">Sound test</button><button class="pink" data-act="test">Test pause · 20 sec</button></div>
+<p><small id="tip">Select the Bluetooth radio as Windows audio output. Keep this tab open and the PC awake.</small></p>
+<div id="library"><div class="line"><h2>Local playlist</h2><label class="add">+ Add music<input id="files" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg" multiple hidden></label></div>
+<small id="count"></small><div id="list"></div></div></article>
+<article><h2>Prayer pauses</h2><small>Al Khobar · Saudi time · estimated Umm al-Qura times</small>
+<aside id="times"></aside>
+<label>Pause for <input type="number" min="1" max="60" value="20" id="minutes" style="width:77px"> min</label> <button id="save">Save</button>
+<p><small>All five prayers. Playback resumes only if it was running. Compare with the local mosque before use.</small></p>
+<details id="manual"><summary>Adjust today’s times on this PC</summary><div id="adjust"></div><button id="apply">Apply today</button> <button id="reset">Reset</button></details>
+<p id="sync"></p><small id="foot"></small></article></section></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),put=(id,text)=>$(id).textContent=text;
+const online=location.protocol==='https:'||location.hostname==='localhost';
+const remote=online&&location.hash!=='#player';
+const names=['Fajr','Dhuhr','Asr','Maghrib','Isha'];
+const hh=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const clockDate=()=>new Date(Date.now()+10800000);
+const ymd=()=>clockDate().toISOString().slice(0,10);
+// Solar declination and equation of time at local noon, 26.28 N 50.21 E.
+function schedule(date){
+ const rad=Math.PI/180,cos=a=>Math.cos(a*rad),sin=a=>Math.sin(a*rad);
+ const n=(Date.parse(date+'T09:00:00Z')-Date.UTC(2000,0,1,12))/86400000;
+ const g=(357.529+0.98560028*n)%360,L=(280.459+0.98564736*n)%360;
+ const sun=L+1.915*sin(g)+0.02*sin(2*g),ob=23.439-0.00000036*n;
+ const dec=Math.asin(sin(ob)*sin(sun))/rad;
+ const ra=Math.atan2(cos(ob)*sin(sun),cos(sun))/rad;
+ const noon=720+180-4*(50.21+((L-ra+540)%360-180));
+ const lat=26.28,offset=alt=>4*Math.acos((sin(alt)-sin(lat)*sin(dec))/(cos(lat)*cos(dec)))/rad;
+ const sunset=Math.ceil(noon+offset(-0.833));
+ const ramadan=Number(new Intl.DateTimeFormat('en-US-u-ca-islamic-umalqura',{month:'numeric',timeZone:'Asia/Riyadh'}).format(new Date(date+'T18:00:00Z')))===9;
+ return [Math.floor(noon-offset(-18.5)),Math.ceil(noon)+1,Math.ceil(noon+offset(Math.atan(1/(1+Math.tan(Math.abs(lat-dec)*rad)))/rad)),sunset,sunset+(ramadan?120:90)];
+}
+let today='',times=[],duration=Number(localStorage.getItem('nasMinutes'))||20,testing=0,blocked=false,wanted=false,idx=0,tracks=[],url='',db,failed=0;
+const audio=new Audio();audio.volume=.25;
+function showVolume(v){$('volume').value=v;put('vol',v+'%')}
+function setDuration(v){duration=v;localStorage.setItem('nasMinutes',v);if(document.activeElement!==$('minutes'))$('minutes').value=v}
+$('minutes').value=duration;
+function drawTimes(){
+ today=ymd();const custom=JSON.parse(localStorage.getItem('nasToday')||'null');
+ times=custom?.date===today?custom.times:schedule(today);
+ $('times').innerHTML=names.map((n,i)=>'<div class="line"><span>'+n+'</span><b>'+hh(times[i])+' – '+hh(times[i]+duration)+'</b></div>').join('');
+ $('adjust').innerHTML=names.map((n,i)=>'<div class="line">'+n+'<input type="time" aria-label="'+n+'" value="'+hh(times[i])+'"></div>').join('');
+ put('foot',today+' · '+(custom?.date===today?'Manual times for today':'Calculated offline')+' · Automatic daily update');
+}
+$('apply').onclick=()=>{const t=[...$('adjust').querySelectorAll('input')].map(x=>x.valueAsNumber/60000);
+ if(t.some((v,i)=>!Number.isFinite(v)||(i&&v<=t[i-1])))return put('error','Check the order of prayer times.');
+ localStorage.setItem('nasToday',JSON.stringify({date:today,times:t}));drawTimes();tick()};
+$('reset').onclick=()=>{localStorage.removeItem('nasToday');drawTimes();tick()};
+function gate(now,table,mins,testEnd){
+ const seconds=now.getUTCHours()*3600+now.getUTCMinutes()*60+now.getUTCSeconds();
+ let left=Math.max(0,Math.ceil((testEnd-(now.getTime()-10800000))/1000)),label=left?'Test pause':'';
+ table.forEach((v,i)=>{const remaining=(v+mins)*60-seconds;if(seconds>=v*60&&remaining>left){left=remaining;label=names[i]+' pause'}});
+ return {left,label};
+}
+function tick(){
+ if(today!==ymd())drawTimes();
+ const now=clockDate();put('clock',now.toISOString().slice(11,19)+' · Riyadh');
+ if(remote)return;
+ const g=gate(now,times,duration,testing),was=blocked;blocked=g.left>0;
+ if(blocked){if(!audio.paused)audio.pause();if(toneCtx)toneCtx.suspend().catch(()=>{});}
+ else if(was&&wanted)start();
+ put('mode',blocked?g.label+' · '+g.left+' s'+(wanted?' · Auto resume':' · Stay paused'):!audio.paused?'Playing':wanted?'Starting…':'Paused');
+ $('progress').value=audio.duration?audio.currentTime/audio.duration:0;
+ const mm=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
+ put('timer',audio.duration?mm(audio.currentTime)+' / '+mm(audio.duration):'');
+}
+function start(){
+ if(blocked||!wanted||!tracks.length)return;
+ const selected=url;
+ audio.play().then(()=>{if(blocked||!wanted)audio.pause()}).catch(e=>{
+ if(selected!==url||e.name==='AbortError'||e.name==='NotSupportedError')return;
+ wanted=false;put('error','Click Play on the lobby computer to allow audio.');});
+}
+function choose(n){
+ if(!tracks.length){audio.pause();audio.removeAttribute('src');if(url)URL.revokeObjectURL(url);url='';wanted=false;put('track','Add your first track');return}
+ idx=(n+tracks.length)%tracks.length;
+ if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(tracks[idx].file);audio.src=url;
+ put('track',tracks[idx].file.name);[...$('list').children].forEach((row,i)=>row.classList.toggle('active',i===idx));
+ tick();start();
+}
+audio.onplaying=()=>{failed=0;tick()};
+audio.onended=()=>choose(idx+1);
+audio.onerror=()=>{if(!url)return;if(++failed>=tracks.length){wanted=false;put('error','Unable to decode these tracks. Try MP3.')}else choose(idx+1)};
+function act(action,value){
+ tick();
+ if(action==='volume'){audio.volume=value/100;showVolume(value)}
+ if(action==='test')testing=Date.now()+20000;
+ if(action==='pause'){wanted=false;audio.pause()}
+ if(action==='play'){
+  if(!tracks.length)return put('error','Add music on the lobby computer first.');
+  put('error','');wanted=true;start();
+ }
+ if(action==='next'||action==='prev')choose(idx+(action==='next'?1:-1));
+ tick();
+}
+let toneCtx;
+$('tone').onclick=async()=>{
+ tick();if(blocked)return;
+ const c=toneCtx=new AudioContext();await c.resume();
+ if(blocked){c.close();return}
+ const g=c.createGain(),o=c.createOscillator();o.connect(g);g.connect(c.destination);
+ g.gain.value=.12*audio.volume;o.frequency.value=440;o.frequency.setValueAtTime(660,c.currentTime+.32);
+ o.start();o.stop(c.currentTime+.7);setTimeout(()=>{c.close();if(toneCtx===c)toneCtx=null},850);
+};
+function renderList(){
+ $('list').replaceChildren();put('count',tracks.length+' tracks · Repeat all · Stored in this browser');
+ tracks.forEach(({file,id},i)=>{
+ const row=document.createElement('div');row.className='line'+(idx===i?' active':'');
+ const b=document.createElement('button');b.textContent=(i+1)+' · '+file.name;b.onclick=()=>{wanted=true;choose(i)};
+ const del=document.createElement('button');del.textContent='×';del.title='Remove from player';del.onclick=()=>{
+ if(!confirm('Remove '+file.name+' from this player?'))return;
+ const tx=db.transaction('songs','readwrite');tx.objectStore('songs').delete(id);
+ tx.oncomplete=()=>{const cur=tracks[idx];tracks.splice(i,1);if(cur.id===id)choose(i);else idx=tracks.indexOf(cur);renderList()};
+ };row.append(b,del);$('list').append(row);
+ });
+}
+function library(){
+ const req=indexedDB.open('nasLobbyV1',1);req.onupgradeneeded=()=>req.result.createObjectStore('songs',{keyPath:'id',autoIncrement:true});
+ req.onerror=()=>put('error','Allow local browser storage and reopen the player.');
+ req.onsuccess=()=>{db=req.result;const get=db.transaction('songs').objectStore('songs').getAll();
+ get.onsuccess=()=>{tracks=get.result;renderList();if(tracks.length)choose(0);$('files').disabled=false}};
+ $('files').disabled=true;
+ $('files').onchange=e=>{
+ const files=[...e.target.files];if(!files.length)return;
+ const tx=db.transaction('songs','readwrite'),store=tx.objectStore('songs'),batch=[];
+ for(const file of files){const req=store.add({file});req.onsuccess=()=>batch.push({id:req.result,file})}
+ tx.oncomplete=()=>{const empty=!tracks.length;tracks.push(...batch);renderList();if(empty)choose(0);put('error','')};
+ tx.onabort=()=>put('error','Local storage is full. Add fewer files.');e.target.value='';
+ };
+}
+const deviceId=online?crypto.randomUUID():'';
+let ack=0,syncing=false,attached=false;
+async function api(path,body,keepalive=false){
+ const token=localStorage.getItem('hotelops_token');if(!token)throw Error('Sign in to OPS and reopen Lobby Music.');
+ const r=await fetch('/api/lobby'+path,{method:body?'POST':'GET',cache:'no-store',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,keepalive,signal:AbortSignal.timeout(8000)});
+ if(!r.ok)throw Error((await r.json()).error||'OPS unavailable');return r.json();
+}
+async function sync(){
+ if(!online||syncing)return;syncing=true;
+ try{
+ const r=remote?await api(''):await api('/sync',{id:deviceId,ack,mode:$('mode').textContent,volume:Math.round(audio.volume*100),count:tracks.length,track:tracks[idx]?.file.name||''});
+ if(r.minutes!==duration){setDuration(r.minutes);drawTimes();tick()}
+ if(remote){
+  put('mode',r.online?r.status.mode:'Player offline');put('track',r.online?r.status.track||'Add music on the player PC':'Open this page on the lobby PC and choose Use this PC.');
+  put('sync',r.online?'Connected · '+r.status.count+' tracks':'Waiting for the player');
+  if(r.online&&document.activeElement!==$('volume'))showVolume(r.status.volume);
+  document.querySelectorAll('[data-act],#volume').forEach(el=>el.disabled=!r.online);
+ }else{
+  attached=true;let changed=false;
+  for(const cmd of r.commands||[]){if(cmd.n<=ack)continue;act(cmd.action,cmd.value);ack=cmd.n;changed=true}
+  put('sync','Connected to NAS OPS');if(changed)setTimeout(sync,300);
+ }
+ }catch(e){put('sync','OPS disconnected · '+e.message);if(remote)put('mode','Connection lost')}
+ finally{syncing=false}
+}
+async function control(action,value){
+ if(!remote&&action!=='minutes'){act(action,value);return}
+ try{
+ if(online)await api('/control',{action,value});
+ if(action==='minutes'){setDuration(value);drawTimes();tick();put('error','Pause duration saved.')}
+ else put('sync','Command queued');
+ }catch(e){put('error',e.message)}
+}
+$('save').onclick=()=>{const v=Number($('minutes').value);if(!Number.isInteger(v)||v<1||v>60)return put('error','Choose 1 to 60 minutes.');control('minutes',v)};
+document.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>control(b.dataset.act));
+$('volume').oninput=e=>{put('vol',e.target.value+'%');if(!remote)act('volume',Number(e.target.value))};
+$('volume').onchange=e=>{if(remote)control('volume',Number(e.target.value))};
+$('switcher').hidden=!online;$('switcher').textContent=remote?'Use this PC as player':'Switch to remote';
+$('switcher').onclick=()=>{location.hash=remote?'player':'remote';location.reload()};
+window.addEventListener('pagehide',()=>{if(attached)api('/sync',{id:deviceId,release:true},true).catch(()=>{})});
+put('notice',remote?'OPS remote · Controls the connected lobby computer.':online?'Lobby PC · Music stays on this device.':'PC trial · Local playback only. No OPS connection.');
+if(remote){
+ for(const id of ['tone','library','manual','progress','timer'])$(id).hidden=true;
+ put('tip','Start playback once on the PC. Remote commands normally take up to 5 seconds. Times below are estimates. Local overrides apply on the player.');
+}else library();
+drawTimes();tick();setInterval(tick,1000);
+document.addEventListener('visibilitychange',tick);
+if(online){sync();setInterval(sync,5000)}
+</script></html>

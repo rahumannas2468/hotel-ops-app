@@ -367,6 +367,7 @@ function serveStatic(req, res, urlPath){
     if(err){ res.writeHead(404, securityHeaders()); return res.end('Not found'); }
     const ext = path.extname(filePath);
     const headers = Object.assign({ 'Content-Type': MIME[ext] || 'application/octet-stream' }, securityHeaders());
+    if(rel==='/lobby.html') headers['Content-Security-Policy'] += "; media-src 'self' blob:";
     // Icons/manifest are versioned via a "?v=" query string in index.html
     // (bump it whenever the logo changes) precisely because phones and
     // browsers cache favicons/home-screen icons very aggressively — a
@@ -2359,6 +2360,7 @@ LEAVE2.register({ route, authenticate, sendJSON, readBody });
 GUESTQR.register({ route, authenticate, sendJSON, readBody, clientIp });
 KITCHEN.register({ route, authenticate, sendJSON, readBody })
 BOOKING.register({ route, authenticate, sendJSON, readBody });
+require('./lobby').register({route,authenticate,sendJSON,readBody,db,PERMS});
 BOOKING.start();
 GUESTACC.register({ route, authenticate, sendJSON, readBody, notifyStaff: BOOKING.notifyStaff });
 
