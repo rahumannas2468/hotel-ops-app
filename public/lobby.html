@@ -80,7 +80,7 @@ async function api(action,extra={}){
 function err(e){put('error',e.message)}
 async function pair(){try{put('pin',(await api('pair')).pin);setTimeout(()=>put('pin',''),300000)}catch(e){err(e)}}
 async function unlink(){if(confirm(t('Disconnect this player?|فصل المشغّل؟')))try{await api('unlink');put('pin','');refresh()}catch(e){err(e)}}
-async function cmd(action,value){try{await api(action,{value});put('error','');put('status',t('Sent · waiting for player|أُرسل الأمر · بانتظار المشغّل'))}catch(e){err(e)}}
+async function cmd(action,value){try{await api(action,{value});setTimeout(refresh,350);put('error','');put('status',t('Sent · waiting for player|أُرسل الأمر · بانتظار المشغّل'))}catch(e){err(e)}}
 function saveMinutes(){const v=+$('minutes').value;if(v<1||v>60||!Number.isInteger(v))return alert('1–60');cmd('minutes',v);dirty.minutes=false}
 $('minutes').oninput=()=>dirty.minutes=true;
 function fields(k){return [...$(k).querySelectorAll('input')]}
@@ -107,18 +107,18 @@ async function upload(el){
  await api('upload',{id,i,p,total,name:f.name,data:btoa(data)});put('progress',Math.round(100*(i+1)/total)+'%')
  }}catch(e){err(e)}finally{busy=false;refresh()}
 }
-async function refresh(){
+let stamp=0,shown=0;async function refresh(){const current=++stamp;
  try{
- const r=await api('status');$('controls').disabled=!r.online;
+ const r=await api('status');if(current<shown)return;shown=current;$('controls').disabled=!r.online;
  put('status',!r.online?t('Offline|غير متصل'):t('Online|متصل')+' · '+(r.busy?t('Transferring|جارٍ النقل'):r.pending?t('Waiting|بانتظار التنفيذ'):r.last==='Failed'?t('Last action failed|فشل آخر إجراء'):t('Connected|تم الربط')));
  if(!r.online)return;
  st=r.state;$('file').disabled=busy||r.busy;if(!busy&&!r.busy)put('progress','');
  put('now',t(lists[st.active])+' · '+st.mode+' · '+st.track+' '+st.error);
- if(document.activeElement!==$('vol'))$('vol').value=st.volume;put('pct',st.volume+'%');put('mute',st.muted?t('Unmute|إلغاء الكتم'):t('Mute|كتم'));
+ if(!r.pending&&!$('vol').matches(':active'))$('vol').value=st.volume;put('pct',st.volume+'%');put('mute',st.muted?t('Unmute|إلغاء الكتم'):t('Mute|كتم'));
  $('auto').checked=st.auto;if(!dirty.minutes)$('minutes').value=st.duration;
  prayerState(r);for(const k of ['slots','times'])if(!dirty[k])fields(k).forEach((e,i)=>e.value=displayTime(st[k][i]));
  songs(false)
- }catch(e){$('controls').disabled=true;put('status',t('Disconnected|غير متصل'));err(e)}
+ }catch(e){if(current<shown)return;$('controls').disabled=true;put('status',t('Disconnected|غير متصل'));err(e)}
 }
-lang(ar);setInterval(refresh,3500)
+lang(ar);setInterval(()=>{if(!document.hidden)refresh()},1000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
 </script></html>
