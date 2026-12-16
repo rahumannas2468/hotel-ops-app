@@ -1,0 +1,87 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NAS · Lobby Music</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f4f5;color:#002e6d;font:16px/1.6 system-ui}header{background:#002e6d;color:white;padding:20px 5%}header a{color:#dba5ab;text-decoration:none;font-size:20px;font-weight:bold;margin-inline-end:auto}main{max-width:1040px;margin:auto;padding:16px}section{display:grid;grid-template-columns:1fr 1fr;gap:14px}article{background:white;border-radius:18px;padding:21px;min-width:0;overflow-wrap:anywhere}h1,h2,p{margin:0 0 12px}h2{font-size:19px}header,div,label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}button,select,input{border:1px solid #ccd5e2;color:#002e6d;background:white;padding:10px;border-radius:10px;font:inherit;max-width:100%}button{cursor:pointer}button:hover,.main{background:#002e6d;color:white}button:disabled{opacity:.5;cursor:default}header button:hover{background:#dba5ab;color:#002e6d}fieldset{padding:0;border:none;min-width:0;margin:0}label{justify-content:space-between;margin:6px 0}#songs div{border-bottom:1px solid #eee;padding:6px 0}#songs span{flex:1;min-width:90px}#songs button{padding:5px 10px}#pin{font:bold 26px monospace;letter-spacing:3px}#error{color:#992636}#status{background:#efdce0;padding:10px;border-radius:9px}#vol{flex:1}#songs{max-height:500px;overflow:auto}@media(max-width:700px){section{grid-template-columns:1fr}}
+</style>
+<header><a href="/">NAS &nbsp; / &nbsp; OPS</a><button onclick="lang(false)">English</button><button onclick="lang(true)">العربية</button></header>
+<main><h1>Lobby Music|موسيقى البهو</h1>
+<article><p id="status"></p><div><button onclick="pair()">Pair player|ربط المشغّل</button><b id="pin"></b><button onclick="unlink()">Disconnect|فصل الجهاز</button></div>
+<small>Enter the code on the lobby PC within 5 minutes. Pairing replaces the previous player.|أدخل الرمز على جهاز البهو خلال 5 دقائق. سيحل الجهاز الجديد محل السابق.</small><p id="error"></p></article><br>
+<fieldset disabled id="controls"><section><article>
+<h2>Now playing|قيد التشغيل</h2><p id="now"></p>
+<div><button onclick="cmd('prev')">⏮</button><button class="main" onclick="cmd('play')">Play|تشغيل</button><button onclick="cmd('pause')">Pause|إيقاف مؤقت</button><button onclick="cmd('next')">⏭</button></div>
+<label><span>Volume|الصوت</span><input type="range" id="vol" onchange="cmd('volume',+this.value)"><output id="pct"></output></label>
+<div><button id="mute" onclick="cmd('mute',!st.muted)"></button><button onclick="cmd('test')">Test pause · 20s|اختبار التوقف ٢٠ ثانية</button><button onclick="cmd('tone')">Sound test|اختبار الصوت</button></div>
+<label><span>Play on open|تشغيل عند الفتح</span><input type="checkbox" id="auto" onchange="cmd('auto',this.checked)"></label>
+<div><span>PC language|لغة المشغّل</span><button onclick="cmd('language','en')">English</button><button onclick="cmd('language','ar')">العربية</button></div>
+</article><article><h2>Al Khobar · Prayer pauses|الخبر · التوقف للصلاة</h2>
+<div><input type="number" min="1" max="60" id="minutes"><span>min|دقيقة</span><button onclick="saveMinutes()">Save|حفظ</button></div>
+<aside id="times"></aside><div><button onclick="saveTimes('times')">Apply today|تطبيق لليوم</button><button onclick="cmd('reset');dirty.times=false">Reset|إعادة ضبط</button></div></article>
+<article><h2>Playlists · MP3|قوائم التشغيل · MP3</h2>
+<select id="list" onchange="songs(true)"></select>
+<p><small>Upload one MP3 at a time, up to 20 MiB. Keep this page open until the song appears.|ارفع ملفًا واحدًا في كل مرة حتى 20 ميجابايت. اترك الصفحة مفتوحة حتى يظهر المقطع.</small></p>
+<input type="file" accept=".mp3" id="file" onchange="upload(this)"><p id="progress"></p><aside id="songs"></aside></article>
+<article><h2>Daily start times · Riyadh|بداية القوائم يوميًا · الرياض</h2><aside id="slots"></aside>
+<button class="main" onclick="saveTimes('slots')">Save schedule|حفظ الجدول</button>
+<p>Night continues until morning. Empty playlists use the first available list. The player must stay open.|تستمر قائمة الليل حتى الصباح. تُستخدم أول قائمة متاحة عند فراغ القائمة. أبقِ المشغّل مفتوحًا.</p>
+<a href="/NAS-Lobby-Music.zip" download id="download" hidden>Download</a></article></section></fieldset></main>
+<script>
+const $=id=>document.getElementById(id),put=(id,t)=>$(id).textContent=t;
+let ar=localStorage.musicLang==='ar',st,signature='',dirty={},busy=false;
+const t=s=>s.split('|')[ar?1:0]||s.split('|')[0],lists=['Morning|الصباح','Afternoon|بعد الظهر','Night|الليل'],labels={slots:lists,times:['Fajr|الفجر','Dhuhr|الظهر','Asr|العصر','Maghrib|المغرب','Isha|العشاء']};
+const nodes=[...document.querySelectorAll('h1,h2,button,small,span,article>p')].filter(e=>!e.children.length&&e.textContent.includes('|')).map(e=>[e,e.textContent]);
+function lang(a){
+ ar=a;localStorage.musicLang=a?'ar':'en';document.documentElement.dir=a?'rtl':'ltr';document.documentElement.lang=a?'ar':'en';nodes.forEach(([e,s])=>e.textContent=t(s));
+ const p=$('list').value||0;$('list').replaceChildren(...lists.map((s,i)=>new Option(t(s),i)));$('list').value=p;
+ for(const k of ['times','slots']){
+ const el=$(k);el.replaceChildren();labels[k].forEach(s=>{const l=document.createElement('label'),i=document.createElement('input');i.type='time';i.oninput=()=>dirty[k]=true;l.append(t(s),i);el.append(l)});dirty[k]=false
+ }signature='';refresh()
+}
+async function api(action,extra={}){
+ const r=await fetch('/api/lobby/admin',{method:'POST',headers:{Authorization:'Bearer '+(localStorage.hotelops_token||''),'Content-Type':'application/json'},body:JSON.stringify({action,...extra}),signal:AbortSignal.timeout(25000)});
+ if(!r.ok)throw Error(r.status===401||r.status===403?t('Sign in to OPS as Owner / Admin|سجّل الدخول بصلاحية المالك أو المسؤول'):t('Command failed. Check connection.|تعذر تنفيذ الأمر. تحقق من الاتصال.'));return r.json()
+}
+function err(e){put('error',e.message)}
+async function pair(){try{put('pin',(await api('pair')).pin);setTimeout(()=>put('pin',''),300000)}catch(e){err(e)}}
+async function unlink(){if(confirm(t('Disconnect this player?|فصل المشغّل؟')))try{await api('unlink');put('pin','');refresh()}catch(e){err(e)}}
+async function cmd(action,value){try{await api(action,{value});put('error','');put('status',t('Sent · waiting for player|أُرسل الأمر · بانتظار المشغّل'))}catch(e){err(e)}}
+function saveMinutes(){const v=+$('minutes').value;if(v<1||v>60||!Number.isInteger(v))return alert('1–60');cmd('minutes',v);dirty.minutes=false}
+$('minutes').oninput=()=>dirty.minutes=true;
+function fields(k){return [...$(k).querySelectorAll('input')]}
+function saveTimes(k){const v=fields(k).map(i=>i.valueAsNumber/60000);if(v.some((n,i)=>!Number.isInteger(n)||(i&&n<=v[i-1])))return alert(t('Use increasing times|رتّب الأوقات تصاعديًا'));cmd(k,v);dirty[k]=false}
+function songs(force){
+ if(!st)return;
+ const p=+$('list').value,rows=st.lists[p],key=JSON.stringify([p,rows,st.active]);if(!force&&signature===key)return;signature=key;
+ $('songs').replaceChildren();
+ rows.forEach(([id,name],i)=>{
+ const row=document.createElement('div'),title=document.createElement('span');title.textContent=name;row.append(title);
+ for(const [a,b,disable] of [['select','▶',st.active!==p],['up','↑',!i],['down','↓',i===rows.length-1],['delete',t('Delete|حذف'),false]]){
+ const btn=document.createElement('button');btn.textContent=b;btn.disabled=disable;btn.onclick=()=>{if(a!=='delete'||confirm(t('Remove from playlist?|حذف من القائمة؟')+' '+name))cmd(a,id)};row.append(btn)}
+ $('songs').append(row)
+ })
+}
+async function upload(el){
+ const f=el.files[0],p=+$('list').value;el.value='';if(!f)return;
+ if(!/\.mp3$/i.test(f.name)||!f.size||f.size>20971520)return alert('MP3 ≤ 20 MiB');
+ busy=true;el.disabled=true;
+ try{const id=crypto.randomUUID(),size=524288,total=Math.ceil(f.size/size);
+ for(let i=0;i<total;i++){
+ const bytes=new Uint8Array(await f.slice(i*size,(i+1)*size).arrayBuffer());let data='';
+ for(let j=0;j<bytes.length;j+=8192)data+=String.fromCharCode(...bytes.subarray(j,j+8192));
+ await api('upload',{id,i,p,total,name:f.name,data:btoa(data)});put('progress',Math.round(100*(i+1)/total)+'%')
+ }}catch(e){err(e)}finally{busy=false;refresh()}
+}
+async function refresh(){
+ try{
+ const r=await api('status');$('controls').disabled=!r.online;
+ put('status',!r.online?t('Offline|غير متصل'):t('Online|متصل')+' · '+(r.busy?t('Transferring|جارٍ النقل'):r.pending?t('Waiting|بانتظار التنفيذ'):r.last==='Failed'?t('Last action failed|فشل آخر إجراء'):t('Connected|تم الربط')));
+ if(!r.online)return;
+ st=r.state;$('file').disabled=busy||r.busy;if(!busy&&!r.busy)put('progress','');
+ put('now',t(lists[st.active])+' · '+st.mode+' · '+st.track+' '+st.error);
+ if(document.activeElement!==$('vol'))$('vol').value=st.volume;put('pct',st.volume+'%');put('mute',st.muted?t('Unmute|إلغاء الكتم'):t('Mute|كتم'));
+ $('auto').checked=st.auto;if(!dirty.minutes)$('minutes').value=st.duration;
+ for(const k of ['slots','times'])if(!dirty[k])fields(k).forEach((e,i)=>e.valueAsNumber=st[k][i]*60000);
+ songs(false)
+ }catch(e){$('controls').disabled=true;put('status',t('Disconnected|غير متصل'));err(e)}
+}
+lang(ar);setInterval(refresh,3500)
+</script></html>
