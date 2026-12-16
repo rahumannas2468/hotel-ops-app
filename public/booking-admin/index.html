@@ -72,6 +72,23 @@ main.calendar{max-width:1660px;padding-inline:clamp(12px,3vw,46px)}
 #nightEdit{width:min(440px,94vw);border:0;border-radius:14px;color:#152e50;padding:22px}#nightEdit::backdrop{background:#00183a80}
 #nightEdit label{display:grid;gap:4px;margin-bottom:10px}#nightEdit input,#nightEdit select{width:100%;min-width:0}#nightError{color:#972436}
 @media(max-width:680px){.calbar div:first-child{width:100%}.calbar span{margin:0}.nightgrid th:first-child{min-width:118px;padding-inline:8px;font-size:12px;white-space:normal}.nightgrid th[colspan] span{white-space:nowrap;font-size:15px}.nightgrid td{min-width:80px}.calbar{gap:6px}.calbar .step{padding-inline:9px}}
+ 
+.nightgrid .nc{min-width:100px;height:44px}
+.counter,.ncBar{display:flex;align-items:center;justify-content:center;gap:4px}
+.nightgrid .counter button{width:30px;min-height:32px;font-size:20px;border-radius:7px;color:#002e6d;background:#ffffffb0}
+.counter output{min-width:23px;font-weight:bold}
+.nightgrid .money{width:94px;text-align:center;border:1px solid transparent;background:transparent;appearance:textfield;padding:5px;font-weight:600}
+.money::-webkit-inner-spin-button,.money::-webkit-outer-spin-button{appearance:none}
+.nightgrid .money:hover,.nightgrid .money:focus{border-color:#002e6d}
+.nightgrid .money[aria-invalid=true]{border-color:#b00020}
+.nightgrid .toggle{font-size:13px;color:#12614d;background:#e2f6ef;min-height:30px;width:92%;margin:auto;border-radius:7px}
+.nightgrid .toggle[aria-pressed=true]{color:#98223d;background:#fce6ea}
+.nightgrid .dirty{background:#fff2b7;box-shadow:inset 0 0 0 2px #eaba43;color:#14213d}
+.ncBar{position:sticky;bottom:0;background:white;padding:10px;z-index:3;border-top:1px solid #dae2ee;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.ncBar span{margin-right:auto;flex:1 1 155px;font-weight:600;color:#002e6d}
+.ncBar button:disabled{opacity:.48;cursor:default}
+.nightgrid thead th{position:sticky;top:0;z-index:2}.nightgrid thead th:first-child{z-index:3}
+.nightgrid{max-height:65vh}
 </style>
 </head>
 <body>
@@ -79,7 +96,8 @@ main.calendar{max-width:1660px;padding-inline:clamp(12px,3vw,46px)}
 <nav id="nav"></nav>
 <main id="main"><div class="empty">Loading…</div></main>
 <div id="toast"></div>
-<script src="bk-admin.js?v=calendar1"></script>
+<script src="bk-admin.js?v=inline2"></script>
 </body>
 </html>
+
 
