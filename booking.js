@@ -49,6 +49,12 @@ CREATE TABLE IF NOT EXISTS bk_room_types (
   updated_by TEXT,
   updated_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS bk_calendar_capacity (
+  room_type TEXT, night TEXT, units INTEGER NOT NULL, PRIMARY KEY(room_type,night)
+);
+CREATE TABLE IF NOT EXISTS bk_calendar_stay (
+  room_type TEXT, night TEXT, rate_id INTEGER, minimum INTEGER NOT NULL, PRIMARY KEY(room_type,night)
+);
 CREATE TABLE IF NOT EXISTS bk_night_limits (
   room_type TEXT NOT NULL, night TEXT NOT NULL,
   units INTEGER NOT NULL CHECK(units >= 0), PRIMARY KEY(room_type,night)
@@ -223,8 +229,10 @@ function soldOn(type, night, now, exceptId){
   return db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE room_type=? AND check_in <= ? AND check_out > ? AND id != ?
     AND (status='CONFIRMED' OR (status='PENDING' AND hold_until > ?))`).get(type, night, night, exceptId || 0, now).n;
 }
-// A temporary sales ceiling never expands the allocated inventory.
+// Explicit calendar allocations apply only on the selected night.
 function nightLimit(t, night){
+  const extra=db.prepare('SELECT units FROM bk_calendar_capacity WHERE room_type=? AND night=?').get(t.code,night);
+  if(extra) return extra.units;
   const row = db.prepare('SELECT units FROM bk_night_limits WHERE room_type=? AND night=?').get(t.code, night);
   return row ? Math.min(t.units, row.units) : t.units;
 }
@@ -236,10 +244,11 @@ function rateRow(type, night){
 }
 function nightRate(t, night, weekend){
   const r = rateRow(t.code, night);
-  if(r) return { rate: r.rate, minNights: r.min_nights || 0 };
+  const override=db.prepare('SELECT minimum FROM bk_calendar_stay WHERE room_type=? AND night=? AND rate_id=?').get(t.code,night,r?.id||0);
+  if(r) return { rate: r.rate, minNights: override?.minimum ?? (r.min_nights || 0) };
   const isWe = weekend.includes(dow(night));
   const rate = isWe && t.weekend_rate ? t.weekend_rate : t.base_rate;
-  return { rate: rate || null, minNights: 0 };
+  return { rate: rate || null, minNights: override?.minimum || 0 };
 }
 
 /* ---------- offers & coupons ---------- */
@@ -510,6 +519,12 @@ function discountInput(b){
   return { kind, value };
 }
 
+function calendarNight(t,d,now,weekend){
+  const limit=nightLimit(t,d), sold=soldOn(t.code,d,now);
+  const rate=nightRate(t,d,weekend), closed=closedOn(t.code,d);
+  const rangeClosed=closed && !!db.prepare('SELECT 1 FROM bk_closures WHERE (room_type IS NULL OR room_type=?) AND from_date<=? AND to_date>=? AND (room_type IS NULL OR from_date<>to_date)').get(t.code,d,d);
+  return {type:t.code,limit,sold,baseUnits:t.units,rangeClosed,minNights:rate.minNights,rate:rate.rate,left:closed?null:Math.max(0,limit-sold)};
+}
 function register({ route, authenticate, sendJSON, readBody }){
   const me = (req, res, perm) => {
     const a = authenticate(req); if(!a){ sendJSON(res, 401, { error: 'Not authenticated.' }); return null; }
@@ -689,12 +704,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     const days = [];
     for(let i = 0; i < 21; i++){
       const d = addDays(start, i);
-      days.push({ date: d, rooms: types.map(t => {
-        const limit = nightLimit(t,d), sold = soldOn(t.code,d,now);
-        const rate = nightRate(t,d,cfg.weekendDays);
-        return {type:t.code, limit, sold, minNights:rate.minNights, rate:rate.rate,
-          left:closedOn(t.code,d) ? null : Math.max(0,limit-sold)};
-      }) });
+      days.push({date:d,rooms:types.map(t=>calendarNight(t,d,now,cfg.weekendDays))});
     }
     const k = {
       confirmedToday: db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(total),0) s FROM bk_bookings WHERE status='CONFIRMED' AND confirmed_at >= ?`).get(Date.parse(today + 'T00:00:00Z') - 3 * 3600000),
@@ -801,6 +811,63 @@ function register({ route, authenticate, sendJSON, readBody }){
     AUDIT.logAudit(u.id, 'booking.type', 'booking_type', t.code, `units ${t.units}→${units}, rate ${t.base_rate == null ? '—' : sar(t.base_rate)}→${base == null ? '—' : sar(base)}, weekend ${t.weekend_rate == null ? '—' : sar(t.weekend_rate)}→${we == null ? '—' : sar(we)}, active ${active}`);
     sendJSON(res, 200, { type: typeObj(roomType(t.code)) });
   });
+  route('POST', /^\/api\/booking\/admin\/calendar$/, async (req,res) => {
+    const u=me(req,res,'booking.rates'); if(!u) return;
+    const changes=(await readBody(req))?.changes;
+    const fail=(error,status=400)=>sendJSON(res,status,{error});
+    if(!Array.isArray(changes)||!changes.length||changes.length>100) return fail('Invalid change list.');
+    const now=Date.now(), today=todayYmd(), cfg=settingsObj(), seen=new Set(), plan=[];
+    for(const item of changes){
+      const {code,date,before,values}=item||{};
+      const t=typeof code==='string' && roomType(code), key=code+'@'+date;
+      if(!t || !t.active || !validYmd(date) || date<today || date>addDays(today,cfg.maxAdvanceDays) ||
+         seen.has(key) || !before || !values || !Object.keys(values).length ||
+         Object.keys(values).some(k=>!['available','rate','min','stop'].includes(k))) return fail('Invalid calendar cell.');
+      seen.add(key);
+      const state=calendarNight(t,date,now,cfg.weekendDays);
+      if(['limit','sold','rate','minNights','left','rangeClosed','baseUnits'].some(k=>before[k]!==state[k]))
+        return fail('Availability or rates changed. Cancel edits and reload the calendar.',409);
+      const {available,rate,min,stop}=values;
+      if(available!==undefined && (!Number.isInteger(available)||available<0||available+state.sold>45))
+        return fail('Check the room count including existing bookings.');
+      if(rate!==undefined && (!Number.isInteger(rate)||rate<100||rate>10000000)) return fail('Invalid nightly rate.');
+      if(min!==undefined && (!Number.isInteger(min)||min<1||min>30)) return fail('Minimum stay must be 1–30 nights.');
+      if(stop!==undefined && (typeof stop!=='boolean'||state.rangeClosed)) return fail('Manage this closure in Rooms & prices.');
+      plan.push({code,date,values,state});
+    }
+    db.exec('SAVEPOINT calendar_batch');
+    try{
+      for(const {code,date,values:v,state} of plan){
+        if(v.available!==undefined){
+          const units=v.available+state.sold;
+          db.prepare('DELETE FROM bk_night_limits WHERE room_type=? AND night=?').run(code,date);
+          db.prepare('DELETE FROM bk_calendar_capacity WHERE room_type=? AND night=?').run(code,date);
+          if(units>state.baseUnits) db.prepare('INSERT INTO bk_calendar_capacity VALUES(?,?,?)').run(code,date,units);
+          else if(units<state.baseUnits) db.prepare('INSERT INTO bk_night_limits VALUES(?,?,?)').run(code,date,units);
+        }
+        if(v.rate!==undefined){
+          db.prepare('INSERT INTO bk_rates(room_type,from_date,to_date,rate,min_nights,note,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)')
+            .run(code,date,date,v.rate,v.min??(state.minNights||1),'Inline calendar',u.id,now);
+        }else if(v.min!==undefined){
+          db.prepare('INSERT OR REPLACE INTO bk_calendar_stay VALUES(?,?,?,?)').run(code,date,rateRow(code,date)?.id||0,v.min);
+        }
+        if(v.stop===true && state.left!==null)
+          db.prepare('INSERT INTO bk_closures(room_type,from_date,to_date,reason,created_by,created_at) VALUES(?,?,?,?,?,?)').run(code,date,date,'Calendar stop sell',u.id,now);
+        if(v.stop===false)
+          db.prepare('DELETE FROM bk_closures WHERE room_type=? AND from_date=? AND to_date=?').run(code,date,date);
+      }
+      for(const date of new Set(plan.filter(p=>p.values.available!==undefined).map(p=>p.date))){
+        if(activeTypes().reduce((sum,t)=>sum+nightLimit(t,date),0)>45) throw Error('Hotel capacity exceeded');
+      }
+      AUDIT.logAudit(u.id,'booking.calendar','booking_type','website',JSON.stringify(changes.map(({code,date,values})=>({code,date,values}))));
+      db.exec('RELEASE calendar_batch');
+    }catch(e){
+      db.exec('ROLLBACK TO calendar_batch; RELEASE calendar_batch');
+      if(e.message==='Hotel capacity exceeded') return fail('Total website allocation exceeds 45 rooms.');
+      throw e;
+    }
+    sendJSON(res,200,{ok:true});
+  });
   route('POST', /^\/api\/booking\/admin\/night-limits$/, async (req,res) => {
     const u = me(req,res,'booking.rates'); if(!u) return;
     const {roomType:code, fromDate, toDate, limit} = await readBody(req);
@@ -821,6 +888,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     db.exec('SAVEPOINT night_limits');
     try {
       for(const date of dates){
+        db.prepare('DELETE FROM bk_calendar_capacity WHERE room_type=? AND night=?').run(code,date);
         if(limit === null) remove.run(code,date);
         else set.run(code,date,limit);
       }
@@ -970,4 +1038,5 @@ function register({ route, authenticate, sendJSON, readBody }){
 }
 
 module.exports = { register, start, tick, quote, onPayLink, settingsObj, normPhone, notifyStaff, staffEmail, _nightsOf: nightsOf };
+
 
