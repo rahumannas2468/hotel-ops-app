@@ -15,7 +15,9 @@
 <div><span>PC language|لغة المشغّل</span><button onclick="cmd('language','en')">English</button><button onclick="cmd('language','ar')">العربية</button></div>
 </article><article><h2>Al Khobar · Prayer pauses|الخبر · التوقف للصلاة</h2>
 <div><input type="number" min="1" max="60" id="minutes"><span>min|دقيقة</span><button onclick="saveMinutes()">Save|حفظ</button></div>
-<aside id="times"></aside><div><button onclick="saveTimes('times')">Apply today|تطبيق لليوم</button><button onclick="cmd('reset');dirty.times=false">Reset|إعادة ضبط</button></div></article>
+<p><small>Times update daily. Manual changes expire at midnight in Riyadh. Automatic restores today's calculated times.|تتحدث الأوقات يوميًا. ينتهي التعديل اليدوي عند منتصف الليل بتوقيت الرياض. يعيد الوضع التلقائي أوقات اليوم المحسوبة.</small></p>
+<div><button id="editPrayer" class="main" onclick="editPrayerTimes(true)">Edit today|تعديل اليوم</button><button id="resetPrayer" onclick="sendPrayer(true)">Automatic|تلقائي</button></div>
+<aside id="times" dir="ltr"></aside><div id="prayerActions" style="display:none"><button class="main" onclick="sendPrayer(false)">Save today's times|حفظ أوقات اليوم</button><button onclick="editPrayerTimes(false)">Cancel|إلغاء</button></div><p id="prayerNote" role="status"></p></article>
 <article><h2>Playlists · MP3|قوائم التشغيل · MP3</h2>
 <select id="list" onchange="songs(true)"></select>
 <p><small>Upload one MP3 at a time, up to 20 MiB. Keep this page open until the song appears.|ارفع ملفًا واحدًا في كل مرة حتى 20 ميجابايت. اترك الصفحة مفتوحة حتى يظهر المقطع.</small></p>
@@ -29,12 +31,47 @@ const $=id=>document.getElementById(id),put=(id,t)=>$(id).textContent=t;
 let ar=localStorage.musicLang==='ar',st,signature='',dirty={},busy=false;
 const t=s=>s.split('|')[ar?1:0]||s.split('|')[0],lists=['Morning|الصباح','Afternoon|بعد الظهر','Night|الليل'],labels={slots:lists,times:['Fajr|الفجر','Dhuhr|الظهر','Asr|العصر','Maghrib|المغرب','Isha|العشاء']};
 const nodes=[...document.querySelectorAll('h1,h2,button,small,span,article>p')].filter(e=>!e.children.length&&e.textContent.includes('|')).map(e=>[e,e.textContent]);
+let sendingPrayer=null;
+function displayTime(n){return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')}
+function editPrayerTimes(edit){
+ dirty.times=edit;
+ $('prayerActions').style.display=edit?'flex':'none';
+ $('editPrayer').disabled=edit||!!sendingPrayer;
+ $('resetPrayer').disabled=!!sendingPrayer;
+ fields('times').forEach((e,i)=>{e.disabled=!edit;if(st)e.value=displayTime(st.times[i])});
+ $('times').querySelectorAll('button').forEach(b=>b.disabled=!edit);
+ put('prayerNote',edit?t('Editing · 24-hour time · HH:MM|تعديل · نظام 24 ساعة'):'')
+}
+async function sendPrayer(reset){
+ if(sendingPrayer)return;
+ const v=fields('times').map(e=>/^([01]\d|2[0-3]):[0-5]\d$/.test(e.value.trim())?e.value.trim().slice(0,2)*60+Number(e.value.trim().slice(-2)):NaN);
+ if(!reset&&v.some((n,i)=>!Number.isInteger(n)||(i&&n<=v[i-1])))return put('prayerNote',t('Use HH:MM in increasing order, e.g. 18:20|أدخل الأوقات بالترتيب مثل 18:20'));
+ if(!confirm(t('Changing prayer times may pause or resume music immediately. Continue?|قد يؤدي التغيير إلى توقف الموسيقى أو استئنافها فورًا. هل تريد المتابعة؟')))return;
+ sendingPrayer={reset,v,at:Date.now(),sent:false};
+ $('prayerActions').style.display='none';$('resetPrayer').disabled=$('editPrayer').disabled=true;
+ $('times').querySelectorAll('input,button').forEach(e=>e.disabled=true);
+ put('prayerNote',t('Waiting for player…|بانتظار المشغّل…'));
+ try{await api(reset?'reset':'times',reset?{}:{value:v});sendingPrayer.sent=true}
+ catch(e){sendingPrayer=null;editPrayerTimes(false);err(e)}
+}
+function prayerState(r){
+ const p=sendingPrayer;if(!p?.sent)return;
+ if((r.pending||r.last!=='OK'||(!p.reset&&String(st.times)!==String(p.v)))&&Date.now()-p.at<65000)return;
+ sendingPrayer=null;editPrayerTimes(false);
+ put('prayerNote',Date.now()-p.at>=65000?t('Could not confirm. Check times.|تعذر التأكيد. تحقق من الأوقات'):p.reset?t('Automatic times restored|تمت استعادة الأوقات التلقائية'):t('Saved for today|تم الحفظ لليوم'))
+}
 function lang(a){
  ar=a;localStorage.musicLang=a?'ar':'en';document.documentElement.dir=a?'rtl':'ltr';document.documentElement.lang=a?'ar':'en';nodes.forEach(([e,s])=>e.textContent=t(s));
  const p=$('list').value||0;$('list').replaceChildren(...lists.map((s,i)=>new Option(t(s),i)));$('list').value=p;
  for(const k of ['times','slots']){
- const el=$(k);el.replaceChildren();labels[k].forEach(s=>{const l=document.createElement('label'),i=document.createElement('input');i.type='time';i.oninput=()=>dirty[k]=true;l.append(t(s),i);el.append(l)});dirty[k]=false
- }signature='';refresh()
+ const el=$(k);el.replaceChildren();labels[k].forEach(s=>{const l=document.createElement('label'),i=document.createElement('input');i.type='time';i.oninput=()=>dirty[k]=true;i.onfocus=()=>dirty[k]=true;
+ if(k==='times'){
+ i.type='text';i.maxLength=5;i.style.width='85px';i.setAttribute('aria-label',t(s));
+ const group=document.createElement('div');group.dir='ltr';
+ const step=n=>{const b=document.createElement('button');b.textContent=n>0?'+':'−';b.onclick=()=>{const [h,m]=i.value.split(':').map(Number);const v=h*60+m;if(Number.isInteger(v))i.value=displayTime((v+n+1440)%1440)};return b};
+ group.append(step(-1),i,step(1));l.append(t(s),group)
+ }else l.append(t(s),i);el.append(l)});dirty[k]=false
+ }editPrayerTimes(false);signature='';refresh()
 }
 async function api(action,extra={}){
  const r=await fetch('/api/lobby/admin',{method:'POST',headers:{Authorization:'Bearer '+(localStorage.hotelops_token||''),'Content-Type':'application/json'},body:JSON.stringify({action,...extra}),signal:AbortSignal.timeout(25000)});
@@ -79,7 +116,7 @@ async function refresh(){
  put('now',t(lists[st.active])+' · '+st.mode+' · '+st.track+' '+st.error);
  if(document.activeElement!==$('vol'))$('vol').value=st.volume;put('pct',st.volume+'%');put('mute',st.muted?t('Unmute|إلغاء الكتم'):t('Mute|كتم'));
  $('auto').checked=st.auto;if(!dirty.minutes)$('minutes').value=st.duration;
- for(const k of ['slots','times'])if(!dirty[k])fields(k).forEach((e,i)=>e.valueAsNumber=st[k][i]*60000);
+ prayerState(r);for(const k of ['slots','times'])if(!dirty[k])fields(k).forEach((e,i)=>e.value=displayTime(st[k][i]));
  songs(false)
  }catch(e){$('controls').disabled=true;put('status',t('Disconnected|غير متصل'));err(e)}
 }
