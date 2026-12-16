@@ -53,6 +53,25 @@ td.na{color:#B0B6C3}td.low{color:var(--bad);font-weight:700}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#14213d;color:#fff;padding:10px 16px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20}#toast.on{opacity:1}
 .lock{max-width:420px;margin:80px auto;text-align:center;padding:20px}
 [dir=rtl]{font-family:"Segoe UI",Tahoma,sans-serif}
+main.calendar{max-width:1660px;padding-inline:clamp(12px,3vw,46px)}
+.calbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:18px 0}
+.calbar div:first-child{margin-right:auto}.calbar h1{font-size:clamp(22px,2vw,32px);color:#002e6d;margin:0 0 4px}
+.calbar span{margin-left:auto;color:#526682}.step{background:white;border:1px solid var(--line);color:#002e6d;font:inherit;font-weight:600;padding:9px 14px;border-radius:8px;cursor:pointer}
+.step:disabled{opacity:.45}.nightgrid{overflow:auto;border:1px solid var(--line);border-radius:12px;background:white}
+.nightgrid table{border-collapse:separate;border-spacing:0;font-size:15px}
+.nightgrid th,.nightgrid td{border-inline-end:1px solid #dae2ee;padding:0;text-align:center;color:#152e50}
+.nightgrid th{font-size:14px;padding:12px 0;background:white}
+.nightgrid th:first-child{text-align:start;position:sticky;left:0;padding-inline:16px;min-width:185px;z-index:1}
+.nightgrid thead b{display:block;font-size:21px}.nightgrid .weekend{background:#fbf0f2}
+.nightgrid .now{background:#002e6d;color:white}
+.nightgrid th[colspan]{background:#e7eef8;position:static;color:#002e6d;font-size:17px;border-inline-start:5px solid #dba5ab}
+.nightgrid th[colspan] span{position:sticky;left:14px}
+.nightgrid td{min-width:88px}.nightgrid button{cursor:pointer;background:transparent;border:0;display:block;width:100%;min-height:52px;font:inherit;font-weight:600;color:inherit}
+.nightgrid button:disabled{cursor:default}.nightgrid button:enabled:hover,.nightgrid button:focus-visible{box-shadow:inset 0 0 0 2px #002e6d}
+.nightgrid small{display:block;font-size:11px}.nightgrid .none{background:#fce9ec;color:#972436}.nightgrid .left{background:#e9f8f4;color:#116556}
+#nightEdit{width:min(440px,94vw);border:0;border-radius:14px;color:#152e50;padding:22px}#nightEdit::backdrop{background:#00183a80}
+#nightEdit label{display:grid;gap:4px;margin-bottom:10px}#nightEdit input,#nightEdit select{width:100%;min-width:0}#nightError{color:#972436}
+@media(max-width:680px){.calbar div:first-child{width:100%}.calbar span{margin:0}.nightgrid th:first-child{min-width:118px;padding-inline:8px;font-size:12px;white-space:normal}.nightgrid th[colspan] span{white-space:nowrap;font-size:15px}.nightgrid td{min-width:80px}.calbar{gap:6px}.calbar .step{padding-inline:9px}}
 </style>
 </head>
 <body>
@@ -60,6 +79,7 @@ td.na{color:#B0B6C3}td.low{color:var(--bad);font-weight:700}
 <nav id="nav"></nav>
 <main id="main"><div class="empty">Loading…</div></main>
 <div id="toast"></div>
-<script src="bk-admin.js"></script>
+<script src="bk-admin.js?v=calendar1"></script>
 </body>
 </html>
+
