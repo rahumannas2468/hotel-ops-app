@@ -1,13 +1,20 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NAS · Lobby Music</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f6f4f5;color:#002e6d;font:16px/1.6 system-ui}header{background:#002e6d;color:white;padding:20px 5%}header a{color:#dba5ab;text-decoration:none;font-size:20px;font-weight:bold;margin-inline-end:auto}main{max-width:1040px;margin:auto;padding:16px}section{display:grid;grid-template-columns:1fr 1fr;gap:14px}article{background:white;border-radius:18px;padding:21px;min-width:0;overflow-wrap:anywhere}h1,h2,p{margin:0 0 12px}h2{font-size:19px}header,div,label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}button,select,input{border:1px solid #ccd5e2;color:#002e6d;background:white;padding:10px;border-radius:10px;font:inherit;max-width:100%}button{cursor:pointer}button:hover,.main{background:#002e6d;color:white}button:disabled{opacity:.5;cursor:default}header button:hover{background:#dba5ab;color:#002e6d}fieldset{padding:0;border:none;min-width:0;margin:0}label{justify-content:space-between;margin:6px 0}#songs div{border-bottom:1px solid #eee;padding:6px 0}#songs span{flex:1;min-width:90px}#songs button{padding:5px 10px}#pin{font:bold 26px monospace;letter-spacing:3px}#error{color:#992636}#status{background:#efdce0;padding:10px;border-radius:9px}#vol{flex:1}#songs{max-height:500px;overflow:auto}@media(max-width:700px){section{grid-template-columns:1fr}}
+
+#meter{display:flex;align-items:end;flex-wrap:nowrap;gap:clamp(1px,.23vw,3px);height:74px;background:linear-gradient(#071329,#102848);border-radius:12px;padding:9px 12px;margin:0 0 16px;overflow:hidden;direction:ltr}
+#meter i{flex:1;height:100%;position:relative;transform-origin:bottom;transform:scaleY(.055);background:linear-gradient(to top,#44ec55,#bafa22 38%,#ffed27 76%,#ffb932);border-radius:2px 2px 0 0;opacity:.6}
+#meter.live i{opacity:1;animation:musicLevel var(--speed) ease-in-out var(--phase) infinite alternate}
+#meter.live i:after{content:"";position:absolute;top:-5px;left:0;right:0;height:2px;background:#ffd260}
+@keyframes musicLevel{0%{transform:scaleY(.17)}22%{transform:scaleY(var(--peak))}47%{transform:scaleY(.32)}68%{transform:scaleY(.81)}84%{transform:scaleY(.46)}100%{transform:scaleY(var(--peak))}}
+@media(prefers-reduced-motion:reduce){#meter.live i{animation:none;transform:scaleY(var(--peak))}}
 </style>
 <header><a href="/">NAS &nbsp; / &nbsp; OPS</a><button onclick="lang(false)">English</button><button onclick="lang(true)">العربية</button></header>
 <main><h1>Lobby Music|موسيقى البهو</h1>
 <article><p id="status"></p><div><button onclick="pair()">Pair player|ربط المشغّل</button><b id="pin"></b><button onclick="unlink()">Disconnect|فصل الجهاز</button></div>
 <small>Enter the code on the lobby PC within 5 minutes. Pairing replaces the previous player.|أدخل الرمز على جهاز البهو خلال 5 دقائق. سيحل الجهاز الجديد محل السابق.</small><p id="error"></p></article><br>
 <fieldset disabled id="controls"><section><article>
-<h2>Now playing|قيد التشغيل</h2><p id="now"></p>
+<h2>Now playing|قيد التشغيل</h2><p id="now"></p><div id="meter" aria-hidden="true"></div>
 <div><button onclick="cmd('prev')">⏮</button><button class="main" onclick="cmd('play')">Play|تشغيل</button><button onclick="cmd('pause')">Pause|إيقاف مؤقت</button><button onclick="cmd('next')">⏭</button></div>
 <label><span>Volume|الصوت</span><input type="range" id="vol" onchange="cmd('volume',+this.value)"><output id="pct"></output></label>
 <div><button id="mute" onclick="cmd('mute',!st.muted)"></button><button onclick="cmd('test')">Test pause · 20s|اختبار التوقف ٢٠ ثانية</button><button onclick="cmd('tone')">Sound test|اختبار الصوت</button></div>
@@ -107,9 +114,21 @@ async function upload(el){
  await api('upload',{id,i,p,total,name:f.name,data:btoa(data)});put('progress',Math.round(100*(i+1)/total)+'%')
  }}catch(e){err(e)}finally{busy=false;refresh()}
 }
+const meter=$('meter');
+for(let i=0;i<48;i++){
+ const bar=document.createElement('i');
+ bar.style.setProperty('--speed',(710+i*137%540)+'ms');
+ bar.style.setProperty('--phase',-(i*197%1120)+'ms');
+ bar.style.setProperty('--peak',(.54+.42*Math.abs(Math.sin(i*.38))).toFixed(3));
+ meter.append(bar)
+}
+function showMeter(r){
+ const player=r?.state;
+ meter.classList.toggle('live',!!(r?.online&&player?.track&&['Playing','قيد التشغيل'].includes(player.mode)&&!player.muted&&player.volume>0&&!/unable to decode|تعذر تشغيل المقاطع/i.test(player.error||'')));
+}
 let stamp=0,shown=0;async function refresh(){const current=++stamp;
  try{
- const r=await api('status');if(current<shown)return;shown=current;$('controls').disabled=!r.online;
+ const r=await api('status');if(current<shown)return;shown=current;showMeter(r);$('controls').disabled=!r.online;
  put('status',!r.online?t('Offline|غير متصل'):t('Online|متصل')+' · '+(r.busy?t('Transferring|جارٍ النقل'):r.pending?t('Waiting|بانتظار التنفيذ'):r.last==='Failed'?t('Last action failed|فشل آخر إجراء'):t('Connected|تم الربط')));
  if(!r.online)return;
  st=r.state;$('file').disabled=busy||r.busy;if(!busy&&!r.busy)put('progress','');
@@ -118,7 +137,7 @@ let stamp=0,shown=0;async function refresh(){const current=++stamp;
  $('auto').checked=st.auto;if(!dirty.minutes)$('minutes').value=st.duration;
  prayerState(r);for(const k of ['slots','times'])if(!dirty[k])fields(k).forEach((e,i)=>e.value=displayTime(st[k][i]));
  songs(false)
- }catch(e){if(current<shown)return;$('controls').disabled=true;put('status',t('Disconnected|غير متصل'));err(e)}
+ }catch(e){if(current<shown)return;showMeter(null);$('controls').disabled=true;put('status',t('Disconnected|غير متصل'));err(e)}
 }
 lang(ar);setInterval(()=>{if(!document.hidden)refresh()},1000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
 </script></html>
