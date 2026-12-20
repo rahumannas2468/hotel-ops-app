@@ -85,6 +85,7 @@ const PROFILE = require('./profile'); // My Profile (2026-11): own name, photo, 
 const ROSTER = require('./roster'); // 3-Month Staff Roster, Phase 1 (2026-10) — inert unless ROSTER_V2_ALLOWED=1 and the flag is on
 const LEAVE2 = require('./leave2'); // Employee self-service leave, Phase 3 (2026-10) — inert unless enabled (dev only)
 const GUESTQR = require('./guestqr'); // Guest QR Services (2026-10) — public routes inert unless GUEST_QR_ENABLED=1
+const GUESTTV = require('./guesttv'); // In-room TV requests (2026-12) — public /api/tv/* routes inert unless GUEST_TV_ENABLED=1 and GUEST_QR_ENABLED=1
 const KITCHEN = require('./kitchen') // NAS Kitchen Hub (2026-12): kitchen, coffee shop, purchasing, invoices, inventory - additive kc_* tables only, KITCHEN_HUB=0 switches it off
 const BOOKING = require('./booking'); // Online Booking (2026-12): NAS own booking engine for the website, paid with Lite (payments.js) - additive bk_* tables only, closed until the Owner opens it
 const GUESTACC = require('./guest-accounts'); // Guest accounts for the website (2026-12): Google / email sign-in, My bookings - additive gx_* tables
@@ -2357,6 +2358,7 @@ PAYMENTS.start();
 ROSTER.register({ route, authenticate, sendJSON, readBody });
 LEAVE2.register({ route, authenticate, sendJSON, readBody });
 GUESTQR.register({ route, authenticate, sendJSON, readBody, clientIp });
+GUESTTV.register({ route, authenticate, sendJSON, readBody, clientIp });
 KITCHEN.register({ route, authenticate, sendJSON, readBody })
 BOOKING.register({ route, authenticate, sendJSON, readBody });
 require('./lobby').register({route,authenticate,requireAdmin,sendJSON,readBody,db});
@@ -2371,6 +2373,7 @@ const server = http.createServer(async (req, res) => {
     if(req.method==='OPTIONS' && pathname==='/api/lobby/device' && req.headers.origin==='null'){
       res.writeHead(204,{'Access-Control-Allow-Origin':'null','Access-Control-Allow-Headers':'Authorization, Content-Type','Access-Control-Allow-Methods':'POST','Access-Control-Max-Age':'600'});return res.end()
     }
+    if(GUESTTV.preflight(req, res, pathname)) return;
     if(req.method === 'OPTIONS'){
       res.writeHead(204, Object.assign({}, corsHeaders(), securityHeaders()));
       return res.end();
@@ -2381,7 +2384,7 @@ const server = http.createServer(async (req, res) => {
     // every staff API answer 404 on that host, so guests never see staff screens.
     const GUEST_HOST = String(process.env.GUEST_HOST || '').toLowerCase();
     if(GUEST_HOST && String(req.headers.host || '').toLowerCase().split(':')[0] === GUEST_HOST){
-      const guestApi = /^\/api\/(guest|stay)\//.test(pathname);
+      const guestApi = /^\/api\/(guest|stay|tv)\//.test(pathname);
       const guestPage = pathname === '/' || /^\/(g|f)\/[A-Za-z0-9_-]{16,64}\/?$/.test(pathname) || /^\/guest\//.test(pathname) || /^\/(favicon\.ico|hotel-bg\.jpg|icons\/[a-z0-9-]+\.png)$/.test(pathname);
       if(pathname.startsWith('/api/') && !guestApi) return sendJSON(res, 404, { error:'Not found.' });
       if(!pathname.startsWith('/api/') && !guestPage){ res.writeHead(404, Object.assign({ 'Content-Type':'text/plain' }, securityHeaders())); return res.end('Not found'); }

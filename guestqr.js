@@ -1190,4 +1190,4 @@ function register({ route, authenticate, sendJSON, readBody, clientIp: serverCli
   });
 }
 
-module.exports = { menuLoadPos, POS_MENU, createOrder, onPayLink, staffOrders, staffMarkPaid, staffOrderForTask, PAY_METHODS, menuAdminList, menuSave, menuAdd, menuAvailability, menuPhoto, menuPublish, register, enabled, resolve, createRequest, track, session, catalog, rate, feedback, ackRating, vatSplit, VAT_RATE, adminList, adminRegenerate, adminSetEnabled, clock, LIMITS, hits, sweepHits, PHOTO_CAPS, canSeeTaskPhoto, guestIpFrom };
+module.exports = { menuPublished, MENU_CATS, menuLoadPos, POS_MENU, createOrder, onPayLink, staffOrders, staffMarkPaid, staffOrderForTask, PAY_METHODS, menuAdminList, menuSave, menuAdd, menuAvailability, menuPhoto, menuPublish, register, enabled, resolve, createRequest, track, session, catalog, rate, feedback, ackRating, vatSplit, VAT_RATE, adminList, adminRegenerate, adminSetEnabled, clock, LIMITS, hits, sweepHits, PHOTO_CAPS, canSeeTaskPhoto, guestIpFrom };
