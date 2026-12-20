@@ -4,6 +4,8 @@
    as branded A4 sheets (browser "Save as PDF"), enable / disable /
    regenerate, and shows 30-day scan and request counts. */
 const GqrState = { rooms: null, enabled: false, loading: false, error: null, busy: null };
+// Room TVs (2026-12): Samsung TV app -> same requests as the room's QR page (guesttv.js).
+const GtvState = { tvs: null, rooms: [], enabled: false, error: null };
 
 function gqrMatrix(text){
   const q = qrcode(0, 'M'); q.addData(text); q.make();
@@ -40,7 +42,28 @@ function renderGqrScreen(){
       + '<button onclick="App.gqrToggle(' + r.room + ',' + (r.enabled ? 'false' : 'true') + ')">' + (r.enabled ? 'Disable' : 'Enable') + '</button>'
       + '<button class="danger" onclick="App.gqrRegenerate(' + r.room + ')">Regenerate</button></div></div></div>';
   }).join('') + '</div>';
+  h += gtvSectionHtml();
   main.innerHTML = h;
+}
+
+function gtvSectionHtml(){
+  const s = GtvState;
+  let h = '<div class="section-title" style="margin-top:22px;">Room TVs</div>';
+  h += '<div class="empty-state" style="text-align:left;padding:8px 2px;font-size:12.5px;">NAS Hotel TV app: guests send the same requests as the QR page with the TV remote. A new TV appears here as <b>waiting</b> after it is switched on — choose its room once.</div>';
+  if(s.error) return h + '<div class="banner-error">' + escapeHtml(s.error) + '</div>';
+  if(!s.tvs) return h + '<div class="empty-state" style="padding:12px 16px;">Loading…</div>';
+  if(!s.enabled) h += '<div class="banner-error" style="background:#FFF3DE;color:#8a5200;border-color:#F2D29B">TV requests are switched off on this server (GUEST_TV_ENABLED and GUEST_QR_ENABLED). TVs can be assigned now; requests start when it is switched on.</div>';
+  if(!s.tvs.length) return h + '<div class="empty-state" style="padding:12px 16px;">No TVs yet. Switch on a TV with the NAS Hotel app — it will appear here.</div>';
+  const opts = (sel) => '<option value="">Room…</option>' + s.rooms.map(n => '<option value="' + n + '"' + (n === sel ? ' selected' : '') + '>' + n + '</option>').join('');
+  const when = (t) => t ? new Date(t).toLocaleString() : '—';
+  h += '<div class="gtv-list">' + s.tvs.map(t => {
+    const id = escapeHtml(t.duid);
+    return '<div class="gtv-row' + (t.room ? '' : ' wait') + '"><div><b>' + (t.room ? 'Room ' + t.room : 'Waiting') + '</b> <small>TV ' + id + (t.appVersion ? ' · app ' + escapeHtml(t.appVersion) : '') + ' · last seen ' + when(t.lastSeen) + '</small></div>'
+      + '<div class="gtv-act"><select id="gtv-room-' + id + '">' + opts(t.room) + '</select><button onclick="App.gtvAssign(\'' + id + '\')">Save room</button>'
+      + (t.room ? '<button onclick="App.gtvAction(\'' + id + '\',\'' + (t.enabled ? 'disable' : 'enable') + '\')">' + (t.enabled ? 'Disable' : 'Enable') + '</button>' : '')
+      + '<button class="danger" onclick="App.gtvAction(\'' + id + '\',\'remove\')">Remove</button></div></div>';
+  }).join('') + '</div>';
+  return h;
 }
 
 function gqrPrintHtml(rooms){
@@ -57,6 +80,13 @@ function gqrPrintHtml(rooms){
 .gqr-sum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:6px 0}
 .gqr-sum div{background:var(--surface,#fff);border:1px solid var(--border,#E4E7F0);border-radius:12px;padding:10px;text-align:center}
 .gqr-sum b{display:block;font-size:22px;color:#002E6D;font-variant-numeric:tabular-nums}.gqr-sum span{font-size:11.5px;color:#666666}
+.gtv-list{display:flex;flex-direction:column;gap:8px}
+.gtv-row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;background:var(--surface,#fff);border:1px solid var(--border,#E4E7F0);border-radius:12px;padding:10px 12px}
+.gtv-row.wait{border-color:#DBA5AB;background:#FFF7F8}
+.gtv-row small{color:#666;font-size:11.5px}
+.gtv-act{display:flex;gap:6px;flex-wrap:wrap}
+.gtv-act button,.gtv-act select{padding:6px 10px;border-radius:8px;border:1px solid var(--border,#E4E7F0);background:#fff;font-size:12.5px}
+.gtv-act button.danger{color:#b00020}
 .gqr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
 .gqr-card{display:flex;gap:10px;align-items:center;background:var(--surface,#fff);border:1px solid var(--border,#E4E7F0);border-radius:14px;padding:10px}
 .gqr-card img{width:96px;height:96px;image-rendering:pixelated;flex:none}
@@ -92,7 +122,22 @@ Object.assign(App, {
     OpsState.view = 'gqr'; GqrState.error = null; renderOpsScreen();
     try{ const r = await api('GET', '/api/admin/guest-qr'); GqrState.rooms = r.rooms; GqrState.enabled = r.enabled; }
     catch(e){ GqrState.error = e.message; }
+    try{ const t = await api('GET', '/api/admin/guest-tv'); GtvState.tvs = t.tvs; GtvState.rooms = t.rooms; GtvState.enabled = t.enabled; GtvState.error = null; }
+    catch(e){ GtvState.error = e.message; }
     if(OpsState.view === 'gqr') renderOpsScreen();
+  },
+  async gtvAssign(duid){
+    const sel = document.getElementById('gtv-room-' + duid); const room = sel ? Number(sel.value) : 0;
+    if(!room){ showToast('Choose a room first'); return; }
+    try{ await api('POST', '/api/admin/guest-tv', { duid, room }); showToast('TV ' + duid + ' is now Room ' + room); }
+    catch(e){ showToast(e.message); }
+    App.gqrOpen();
+  },
+  async gtvAction(duid, action){
+    if(action === 'remove' && !confirm('Remove TV ' + duid + '? It will show "not set up" until it is assigned again.')) return;
+    try{ await api('POST', '/api/admin/guest-tv/' + duid + '/' + action); showToast('TV ' + duid + ': ' + action + 'd'); }
+    catch(e){ showToast(e.message); }
+    App.gqrOpen();
   },
   gqrDownload(room){
     const r = GqrState.rooms.find(x => x.room === room); if(!r) return;
