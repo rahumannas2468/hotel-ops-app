@@ -47,7 +47,18 @@ const API_URL = () => {
 };
 const MODEL = () => String(process.env.ASSISTANT_MODEL || 'claude-haiku-5-5');
 const LOG_DAYS = () => { const n = Number(process.env.ASSIST_LOG_DAYS); return Number.isFinite(n) && n >= 1 && n <= 365 ? n : 30; };
-const enabled = () => process.env.GUEST_ASSISTANT === '1' && !!process.env.ANTHROPIC_API_KEY && GUESTQR.enabled();
+// Which AI answers: ASSISTANT_PROVIDER=claude | gemini (default: claude when its key is set, else gemini).
+const PROVIDER = () => { const p = String(process.env.ASSISTANT_PROVIDER || '').toLowerCase(); if(p === 'claude' || p === 'gemini') return p; return process.env.ANTHROPIC_API_KEY ? 'claude' : 'gemini'; };
+const providerKey = () => PROVIDER() === 'gemini' ? process.env.GEMINI_API_KEY : process.env.ANTHROPIC_API_KEY;
+const GEMINI_BASE = () => {
+  const u = String(process.env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com/v1beta');
+  return /^https:\/\//.test(u) || /^http:\/\/127\.0\.0\.1:\d+\//.test(u) ? u.replace(/\/+$/, '') : 'https://generativelanguage.googleapis.com/v1beta';
+};
+const GEMINI_MODEL = () => String(process.env.GEMINI_MODEL || 'gemini-3.5-flash').replace(/[^a-z0-9.\-]/gi, '');
+// Natural spoken replies (instead of the phone's robotic voice): Gemini text-to-speech, only when a Gemini key is set and ASSISTANT_TTS != 0.
+const TTS_MODEL = () => String(process.env.GEMINI_TTS_MODEL || 'gemini-3.1-flash-tts-preview').replace(/[^a-z0-9.\-]/gi, '');
+const ttsOn = () => !!process.env.GEMINI_API_KEY && process.env.ASSISTANT_TTS !== '0';
+const enabled = () => process.env.GUEST_ASSISTANT === '1' && !!providerKey() && GUESTQR.enabled();
 const wakeAllowed = () => process.env.ASSISTANT_WAKE === '1';
 
 const MAX_TURNS = 12, MAX_CHARS = 600, MAX_TOOL_ROUNDS = 4, DRAFT_MS = 10 * 60000;
@@ -271,6 +282,87 @@ async function callClaude(body){
   finally{ clearTimeout(t); }
 }
 
+/* ---------- Gemini (Google) — same tools, same draft / yes rules ---------- */
+function geminiSchema(x){
+  if(Array.isArray(x)) return x.map(geminiSchema);
+  if(!x || typeof x !== 'object') return x;
+  const o = {};
+  for(const [k, v] of Object.entries(x)) if(k !== 'additionalProperties') o[k] = geminiSchema(v);
+  return o;
+}
+const GEMINI_TOOLS = () => [{ functionDeclarations: TOOLS.map(t => ({ name: t.name, description: t.description, parameters: geminiSchema(t.input_schema) })) }];
+async function callGemini(path, body){
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 25000);
+  try{
+    const r = await fetch(GEMINI_BASE() + path, { method: 'POST', signal: ctl.signal,
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => null);
+    if(!r.ok || !d) return { error: 'upstream', status: r.status };
+    return { data: d };
+  }catch(e){ return { error: 'upstream' }; }
+  finally{ clearTimeout(t); }
+}
+async function runGemini(messages, system, ctx){
+  const contents = messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+  for(let round = 0; round <= MAX_TOOL_ROUNDS; round++){
+    const res = await callGemini(`/models/${GEMINI_MODEL()}:generateContent`, { systemInstruction: { parts: [{ text: system }] }, contents, tools: GEMINI_TOOLS(), generationConfig: { maxOutputTokens: 400 } });
+    if(res.error) return { error: true };
+    const content = res.data.candidates && res.data.candidates[0] && res.data.candidates[0].content;
+    const parts = content && Array.isArray(content.parts) ? content.parts : [];
+    const texts = parts.filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join(' ').trim();
+    const calls = parts.filter(p => p.functionCall);
+    if(!calls.length || round === MAX_TOOL_ROUNDS) return { reply: texts };
+    contents.push({ role: 'model', parts });   // returned as-is (keeps Gemini's thought signatures)
+    const out = [];
+    for(const c of calls){
+      let r; try{ r = await runTool(c.functionCall.name, c.functionCall.args, ctx); }catch(e){ r = { error: 'Tool failed.' }; }
+      out.push({ functionResponse: { name: c.functionCall.name, response: r && typeof r === 'object' ? r : { result: r } } });
+    }
+    contents.push({ role: 'user', parts: out });
+  }
+  return { reply: '' };
+}
+
+// Spoken reply as WAV (Gemini TTS returns 24 kHz 16-bit mono PCM).
+function pcmToWav(pcm, rate){
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVE', 8); h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28);
+  h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
+const TTS_LIMIT = [80, 60 * 60000];
+async function speak(token, body, ip){
+  if(!enabled() || !ttsOn()) return fail(404, 'Not found.');
+  const r0 = GUESTQR.resolve(token); if(r0.error) return r0;
+  if(over('tts:' + r0.qr.room, ...TTS_LIMIT) || over('ttsip:' + sha(ip).slice(0, 16), ...TTS_LIMIT)) return fail(429, 'Too many.');
+  const text = clean(body && body.text, 600);
+  if(!text) return fail(400, 'No text.');
+  const ar = /[\u0600-\u06FF]/.test(text);
+  const style = ar ? 'Say this warmly and clearly, in a natural Saudi Arabic accent, like a friendly hotel concierge:' : 'Say this warmly and clearly, like a friendly hotel concierge:';
+  const res = await callGemini(`/models/${TTS_MODEL()}:generateContent`, { contents: [{ parts: [{ text: style + '\n' + text }] }],
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: process.env.GEMINI_TTS_VOICE || 'Kore' } } } } });
+  if(res.error) return fail(502, 'Voice not available.');
+  const part = ((res.data.candidates || [])[0] || {}).content;
+  const inline = part && (part.parts || []).map(p => p.inlineData || p.inline_data).filter(Boolean)[0];
+  if(!inline || !inline.data) return fail(502, 'Voice not available.');
+  const rate = Number((/rate=(\d+)/.exec(inline.mimeType || inline.mime_type || '') || [])[1]) || 24000;
+  const pcm = Buffer.from(inline.data, 'base64');
+  if(pcm.length > 8 * 1024 * 1024) return fail(502, 'Voice not available.');
+  // Kept in memory for 2 minutes and fetched from this same site (the page's security policy allows no blob: audio).
+  const id = crypto.randomBytes(16).toString('hex');
+  clips.set(id, { wav: pcmToWav(pcm, rate), room: r0.qr.room, at: Date.now() });
+  return { url: `/api/guest/${token}/assistant/audio/${id}` };
+}
+const clips = new Map();
+setInterval(() => { const now = Date.now(); for(const [k, c] of clips) if(now - c.at > 2 * 60000) clips.delete(k); }, 60000).unref();
+function clip(token, id){
+  const r0 = GUESTQR.resolve(token); if(r0.error) return r0;
+  const c = clips.get(id);
+  if(!c || c.room !== r0.qr.room || Date.now() - c.at > 2 * 60000) return fail(404, 'Not found.');
+  return { wav: c.wav };
+}
+
 async function chat(token, body, ip){
   if(!enabled()) return fail(404, 'Not found.');
   const r0 = GUESTQR.resolve(token); if(r0.error) return r0;
@@ -313,7 +405,10 @@ async function chat(token, body, ip){
   const convo = messages.map(m => ({ role: m.role, content: m.content }));
   if(pending) convo[convo.length - 1].content += `\n\n[System note: a draft is waiting for the guest's yes/no: "${pending.summaryEn}". If the guest changes it, propose the new version.]`;
   let reply = '';
-  for(let round = 0; round <= MAX_TOOL_ROUNDS; round++){
+  if(PROVIDER() === 'gemini'){
+    const g = await runGemini(convo, systemPrompt(qr.room, lang), ctx);
+    reply = g.error ? say('down') : g.reply;
+  } else for(let round = 0; round <= MAX_TOOL_ROUNDS; round++){
     const res = await callClaude({ model: MODEL(), max_tokens: 400, system: systemPrompt(qr.room, lang), tools: TOOLS, messages: convo });
     if(res.error){ reply = say('down'); break; }
     const content = Array.isArray(res.data.content) ? res.data.content : [];
@@ -337,12 +432,24 @@ function register({ route, authenticate, sendJSON, readBody, clientIp }){
   route('GET', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/assistant$/, async (req, res, p) => {
     if(!enabled()) return sendJSON(res, 200, { enabled: false });
     const r0 = GUESTQR.resolve(p[0]); if(r0.error) return sendJSON(res, r0.code || 404, { error: r0.error });
-    sendJSON(res, 200, { enabled: true, keepDays: LOG_DAYS(), wake: wakeAllowed(), langs: Object.keys(LANGS) });
+    sendJSON(res, 200, { enabled: true, keepDays: LOG_DAYS(), wake: wakeAllowed(), langs: Object.keys(LANGS), voice: ttsOn() });
   });
   route('POST', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/assistant$/, async (req, res, p) => {
     const out = await chat(p[0], await readBody(req), clientIp(req));
     if(out.error) return sendJSON(res, out.code || 400, { error: out.error });
     sendJSON(res, 200, out);
+  });
+  // Natural spoken reply (Gemini TTS). Audio is made from the reply TEXT only; nothing from the guest's microphone.
+  route('POST', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/assistant\/speak$/, async (req, res, p) => {
+    const out = await speak(p[0], await readBody(req), clientIp(req));
+    if(out.error) return sendJSON(res, out.code || 400, { error: out.error });
+    sendJSON(res, 200, out);
+  });
+  route('GET', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/assistant\/audio\/([a-f0-9]{32})$/, async (req, res, p) => {
+    const out = clip(p[0], p[1]);
+    if(out.error) return sendJSON(res, out.code || 404, { error: out.error });
+    res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': out.wav.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(out.wav);
   });
   // Owner / Admin: review conversation text (kept ASSIST_LOG_DAYS days).
   route('GET', /^\/api\/admin\/guest-assistant\/log$/, async (req, res) => {
@@ -355,4 +462,4 @@ function register({ route, authenticate, sendJSON, readBody, clientIp }){
   });
 }
 
-module.exports = { register, enabled, chat, TOOLS, EMERGENCY, yesNo };
+module.exports = { register, enabled, chat, speak, TOOLS, EMERGENCY, yesNo, PROVIDER };
