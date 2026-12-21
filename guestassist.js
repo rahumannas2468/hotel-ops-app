@@ -48,7 +48,7 @@ const API_URL = () => {
 const MODEL = () => String(process.env.ASSISTANT_MODEL || 'claude-haiku-5-5');
 const LOG_DAYS = () => { const n = Number(process.env.ASSIST_LOG_DAYS); return Number.isFinite(n) && n >= 1 && n <= 365 ? n : 30; };
 // Which AI answers: ASSISTANT_PROVIDER=claude | gemini (default: claude when its key is set, else gemini).
-const PROVIDER = () => { const p = String(process.env.ASSISTANT_PROVIDER || '').toLowerCase(); if(p === 'claude' || p === 'gemini') return p; return process.env.ANTHROPIC_API_KEY ? 'claude' : 'gemini'; };
+const PROVIDER = () => { const p = String(process.env.ASSISTANT_PROVIDER || '').trim().toLowerCase(); if(p === 'claude' || p === 'gemini') return p; return process.env.ANTHROPIC_API_KEY ? 'claude' : 'gemini'; };
 const providerKey = () => PROVIDER() === 'gemini' ? process.env.GEMINI_API_KEY : process.env.ANTHROPIC_API_KEY;
 const GEMINI_BASE = () => {
   const u = String(process.env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com/v1beta');
@@ -307,9 +307,13 @@ async function callGemini(path, body){
     const r = await fetch(GEMINI_BASE() + path, { method: 'POST', signal: ctl.signal,
       headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify(body) });
     const d = await r.json().catch(() => null);
-    if(!r.ok || !d) return { error: 'upstream', status: r.status };
+    if(!r.ok || !d){
+      const msg = d && d.error && d.error.message ? String(d.error.message).slice(0, 200) : '';
+      console.error(`[assistant] Claude call failed: HTTP ${r.status} ${msg}`);
+      return { error: 'upstream', status: r.status };
+    }
     return { data: d };
-  }catch(e){ return { error: 'upstream' }; }
+  }catch(e){ console.error(`[assistant] Claude call failed: ${e.name}`); return { error: 'upstream' }; }
   finally{ clearTimeout(t); }
 }
 async function runGemini(messages, system, ctx){
@@ -443,6 +447,8 @@ async function chat(token, body, ip){
 }
 
 function register({ route, authenticate, sendJSON, readBody, clientIp }){
+  // One startup line so the live setup can be checked in the logs (names only, never keys).
+  console.log(`[assistant] ${enabled() ? 'on' : 'off'}: provider=${PROVIDER()} model=${PROVIDER() === 'gemini' ? GEMINI_MODEL() : MODEL()} key=${providerKey() ? 'set' : 'missing'} voice=${ttsOn() ? 'on' : 'off'}`);
   route('GET', /^\/api\/guest\/([A-Za-z0-9_-]{16,64})\/assistant$/, async (req, res, p) => {
     if(!enabled()) return sendJSON(res, 200, { enabled: false });
     const r0 = GUESTQR.resolve(p[0]); if(r0.error) return sendJSON(res, r0.code || 404, { error: r0.error });
