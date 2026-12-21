@@ -86,6 +86,7 @@ const ROSTER = require('./roster'); // 3-Month Staff Roster, Phase 1 (2026-10) �
 const LEAVE2 = require('./leave2'); // Employee self-service leave, Phase 3 (2026-10) — inert unless enabled (dev only)
 const GUESTQR = require('./guestqr'); // Guest QR Services (2026-10) — public routes inert unless GUEST_QR_ENABLED=1
 const GUESTTV = require('./guesttv'); // In-room TV requests (2026-12) — public /api/tv/* routes inert unless GUEST_TV_ENABLED=1 and GUEST_QR_ENABLED=1
+const GUESTASSIST = require('./guestassist'); // Guest assistant (2026-12) — off unless GUEST_ASSISTANT=1 and ANTHROPIC_API_KEY
 const KITCHEN = require('./kitchen') // NAS Kitchen Hub (2026-12): kitchen, coffee shop, purchasing, invoices, inventory - additive kc_* tables only, KITCHEN_HUB=0 switches it off
 const BOOKING = require('./booking'); // Online Booking (2026-12): NAS own booking engine for the website, paid with Lite (payments.js) - additive bk_* tables only, closed until the Owner opens it
 const GUESTACC = require('./guest-accounts'); // Guest accounts for the website (2026-12): Google / email sign-in, My bookings - additive gx_* tables
@@ -2359,6 +2360,7 @@ ROSTER.register({ route, authenticate, sendJSON, readBody });
 LEAVE2.register({ route, authenticate, sendJSON, readBody });
 GUESTQR.register({ route, authenticate, sendJSON, readBody, clientIp });
 GUESTTV.register({ route, authenticate, sendJSON, readBody, clientIp });
+GUESTASSIST.register({ route, authenticate, sendJSON, readBody, clientIp });
 KITCHEN.register({ route, authenticate, sendJSON, readBody })
 BOOKING.register({ route, authenticate, sendJSON, readBody });
 require('./lobby').register({route,authenticate,requireAdmin,sendJSON,readBody,db});
