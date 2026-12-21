@@ -32,6 +32,9 @@ const mock = http.createServer((req, res) => {
   let b = ''; req.on('data', c => b += c); req.on('end', () => {
     let body = {}; try{ body = JSON.parse(b); }catch(e){}
     seen.push({ url: req.url, headers: req.headers, raw: b, body });
+    // Like the real Gemini API: an OBJECT schema with no properties is refused (HTTP 400).
+    const decl = body.tools && body.tools[0] && body.tools[0].functionDeclarations || [];
+    if(decl.some(f => f.parameters && f.parameters.type === 'object' && !Object.keys(f.parameters.properties || {}).length)){ res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end('{"error":{"code":400,"message":"properties: should be non-empty for OBJECT type"}}'); }
     if(failNext){ failNext = false; res.writeHead(429, { 'Content-Type': 'application/json' }); return res.end('{"error":{"code":429}}'); }
     res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(mockGenerate(req.url, body)));
   });
@@ -62,6 +65,7 @@ const mock = http.createServer((req, res) => {
     log('Plain message answered by Gemini', hi.status === 200 && hi.data.reply === 'Hello from Gemini mock');
     log('Calls generateContent on the default model with the key only in x-goog-api-key', /\/v1beta\/models\/gemini-3\.5-flash:generateContent$/.test(first.url) && first.headers['x-goog-api-key'] === 'test-gkey' && !first.raw.includes('test-gkey'));
     log('System instruction carries the room; tools sent as function declarations (no additionalProperties)', String(first.body.systemInstruction.parts[0].text).includes(`room: ${ROOM}`) && first.body.tools[0].functionDeclarations.some(f => f.name === 'propose_service_request') && !first.raw.includes('additionalProperties'));
+    log('Tools without inputs send no parameters (Gemini refuses empty objects)', first.body.tools[0].functionDeclarations.filter(f => f.name === 'list_services' || f.name === 'handoff_to_reception' ? false : !f.parameters).length >= 1 && first.body.tools[0].functionDeclarations.every(f => !f.parameters || Object.keys(f.parameters.properties || {}).length));
 
     await ask('LIST');
     const lastCall = seen[seen.length - 1].body;
