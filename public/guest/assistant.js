@@ -69,6 +69,8 @@
   function onBar(){
     // iPhone / Safari: speech output must be unlocked inside the tap itself.
     try{ if(TTS && !S.unlocked){ var u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); S.unlocked = true; } }catch(e){}
+    // Natural voice from the server: unlock one audio player inside this tap (iPhone rule).
+    try{ if(S.voice && !S.audio){ S.audio = new Audio(); S.audio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='; var pr = S.audio.play(); if(pr && pr.catch) pr.catch(function(){}); } }catch(e){}
     if(S.mode === 'listen' || S.mode === 'answer'){ stopListen(); setMode('idle'); return; }
     openSheet();
     if(SR && !S.fallback) listen(false); else { S.typing = true; render(); var i = $('asstText'); if(i) i.focus(); }
@@ -147,14 +149,34 @@
     };
     try{ r.start(); }catch(e){ S.rec = null; setMode('idle'); }
   }
-  function stopListen(){ var r = S.rec; S.rec = null; try{ if(r) r.abort(); }catch(e){} }
+  function stopListen(){ var r = S.rec; S.rec = null; try{ if(r) r.abort(); }catch(e){} try{ if(S.audio && !S.audio.paused) S.audio.pause(); }catch(e){} }
 
   /* ---------------- voice out ---------------- */
   function pickVoice(l){
     try{ var vs = speechSynthesis.getVoices(); var want = l === 'en' ? /^en/i : /^ar/i;
       return vs.filter(function(v){ return /ar-SA/i.test(v.lang) && l !== 'en'; })[0] || vs.filter(function(v){ return want.test(v.lang); })[0] || null; }catch(e){ return null; }
   }
+  // Natural hotel voice (server, Gemini TTS); falls back to the phone's own voice.
   function speak(text, then){
+    if(S.spoken && S.voice && S.audio && text.trim()){
+      var done = false, a = S.audio;
+      var fin = function(){ if(done) return; done = true; if(S.mode === 'speak') S.mode = 'idle'; render(); if(then && S.open) then(); };
+      S.mode = 'speak'; render();
+      fetch(API + '/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', credentials: 'omit', body: JSON.stringify({ text: text }) })
+        .then(function(r){ if(!r.ok) throw new Error('tts'); return r.json(); })
+        .then(function(d){
+          if(!d || typeof d.url !== 'string' || d.url.indexOf('/api/guest/') !== 0) throw new Error('tts');
+          var fallback = function(){ if(done) return; done = true; S.mode = 'idle'; deviceSpeak(text, then); };
+          a.onended = fin; a.onerror = fallback;
+          a.src = d.url; var pr = a.play(); if(pr && pr.catch) pr.catch(fallback);
+          setTimeout(fin, 20000 + text.length * 120);
+        })
+        .catch(function(){ if(done) return; done = true; S.mode = 'idle'; deviceSpeak(text, then); });
+      return;
+    }
+    deviceSpeak(text, then);
+  }
+  function deviceSpeak(text, then){
     if(!S.spoken || !TTS){ if(then) setTimeout(then, 300); return; }
     try{
       speechSynthesis.cancel();
@@ -209,7 +231,7 @@
   function start(){
     fetch(API, { cache: 'no-store', credentials: 'omit' }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
       if(!d || !d.enabled) return;
-      S.on = true; S.keepDays = d.keepDays || 30; S.wakeAllowed = !!d.wake;
+      S.on = true; S.keepDays = d.keepDays || 30; S.wakeAllowed = !!d.wake; S.voice = !!d.voice;
       if(!SR) S.fallback = 'nomic';
       var p = document.createElement('div'); p.className = 'asst-panel'; p.id = 'asstPanel'; p.setAttribute('role', 'dialog');
       document.body.appendChild(p);
