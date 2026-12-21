@@ -45,7 +45,7 @@ const API_URL = () => {
   // Only the real HTTPS API, or a local mock (test suite).
   return /^https:\/\//.test(u) || /^http:\/\/127\.0\.0\.1:\d+\//.test(u) ? u : 'https://api.anthropic.com/v1/messages';
 };
-const MODEL = () => String(process.env.ASSISTANT_MODEL || 'claude-haiku-4-5');
+const MODEL = () => String(process.env.ASSISTANT_MODEL || 'claude-haiku-5-5');
 const LOG_DAYS = () => { const n = Number(process.env.ASSIST_LOG_DAYS); return Number.isFinite(n) && n >= 1 && n <= 365 ? n : 30; };
 const enabled = () => process.env.GUEST_ASSISTANT === '1' && !!process.env.ANTHROPIC_API_KEY && GUESTQR.enabled();
 const wakeAllowed = () => process.env.ASSISTANT_WAKE === '1';
