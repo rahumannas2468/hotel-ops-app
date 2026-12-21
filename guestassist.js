@@ -56,6 +56,8 @@ const GEMINI_BASE = () => {
 };
 const GEMINI_MODEL = () => String(process.env.GEMINI_MODEL || 'gemini-3.5-flash').replace(/[^a-z0-9.\-]/gi, '');
 // Natural spoken replies (instead of the phone's robotic voice): Gemini text-to-speech, only when a Gemini key is set and ASSISTANT_TTS != 0.
+// Short hotel answers need little thinking; 'low' keeps replies fast (Gemini 3). Set GEMINI_THINKING=high to change.
+const GEMINI_THINKING = () => String(process.env.GEMINI_THINKING || 'low');
 const TTS_MODEL = () => String(process.env.GEMINI_TTS_MODEL || 'gemini-3.1-flash-tts-preview').replace(/[^a-z0-9.\-]/gi, '');
 const ttsOn = () => !!process.env.GEMINI_API_KEY && process.env.ASSISTANT_TTS !== '0';
 const enabled = () => process.env.GUEST_ASSISTANT === '1' && !!providerKey() && GUESTQR.enabled();
@@ -279,11 +281,11 @@ async function callClaude(body){
     if(!r.ok || !d){
       // Status and Google's short message only (never the key or the guest's words).
       const msg = d && d.error && d.error.message ? String(d.error.message).slice(0, 200) : '';
-      console.error(`[assistant] Gemini ${path.split(':').pop()} failed: HTTP ${r.status} ${msg}`);
+      console.error(`[assistant] Claude call failed: HTTP ${r.status} ${msg}`);
       return { error: 'upstream', status: r.status };
     }
     return { data: d };
-  }catch(e){ console.error(`[assistant] Gemini call failed: ${e.name}`); return { error: 'upstream' }; }
+  }catch(e){ console.error(`[assistant] Claude call failed: ${e.name}`); return { error: 'upstream' }; }
   finally{ clearTimeout(t); }
 }
 
@@ -309,11 +311,11 @@ async function callGemini(path, body){
     const d = await r.json().catch(() => null);
     if(!r.ok || !d){
       const msg = d && d.error && d.error.message ? String(d.error.message).slice(0, 200) : '';
-      console.error(`[assistant] Claude call failed: HTTP ${r.status} ${msg}`);
+      console.error(`[assistant] Gemini ${path.split(':').pop()} failed: HTTP ${r.status} ${msg}`);
       return { error: 'upstream', status: r.status };
     }
     return { data: d };
-  }catch(e){ console.error(`[assistant] Claude call failed: ${e.name}`); return { error: 'upstream' }; }
+  }catch(e){ console.error(`[assistant] Gemini call failed: ${e.name}`); return { error: 'upstream' }; }
   finally{ clearTimeout(t); }
 }
 async function runGemini(messages, system, ctx){
@@ -321,7 +323,7 @@ async function runGemini(messages, system, ctx){
   for(let round = 0; round <= MAX_TOOL_ROUNDS; round++){
     const last = round === MAX_TOOL_ROUNDS;
     // On the last round tools are switched off, so Gemini must answer in words.
-    const res = await callGemini(`/models/${GEMINI_MODEL()}:generateContent`, { systemInstruction: { parts: [{ text: system }] }, contents, tools: GEMINI_TOOLS(), toolConfig: { functionCallingConfig: { mode: last ? 'NONE' : 'AUTO' } }, generationConfig: { maxOutputTokens: 2048 } });   // room for Gemini's hidden thinking; replies stay short by the prompt
+    const res = await callGemini(`/models/${GEMINI_MODEL()}:generateContent`, { systemInstruction: { parts: [{ text: system }] }, contents, tools: GEMINI_TOOLS(), toolConfig: { functionCallingConfig: { mode: last ? 'NONE' : 'AUTO' } }, generationConfig: { maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: GEMINI_THINKING() } } });   // room for Gemini's hidden thinking; replies stay short by the prompt
     if(res.error) return { error: true };
     const content = res.data.candidates && res.data.candidates[0] && res.data.candidates[0].content;
     const parts = content && Array.isArray(content.parts) ? content.parts : [];

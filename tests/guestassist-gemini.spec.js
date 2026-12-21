@@ -74,6 +74,7 @@ const mock = http.createServer((req, res) => {
     await ask('LIST');
     const lastCall = seen[seen.length - 1].body;
     log('Tool result goes back as functionResponse; the model turn is returned as-is (thought signature kept)', JSON.stringify(lastCall.contents).includes('"functionResponse"') && JSON.stringify(lastCall.contents).includes('sig-list_services') && JSON.stringify(lastCall.contents).includes('hk_towels'));
+    log('Asks Gemini for low thinking so replies come fast', first.body.generationConfig.thinkingConfig.thinkingLevel === 'low');
     log('functionResponse carries the call id (Gemini 3 pairs them by id)', lastCall.contents.some(c => (c.parts || []).some(x => x.functionResponse && x.functionResponse.id === 'id-list_services')));
     const lp = await ask('LOOP please');
     const lpCalls = seen.filter(x => /generateContent/.test(x.url) && /LOOP please/.test(x.raw));
