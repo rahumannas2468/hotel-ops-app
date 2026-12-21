@@ -315,12 +315,16 @@ async function callGemini(path, body){
 async function runGemini(messages, system, ctx){
   const contents = messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
   for(let round = 0; round <= MAX_TOOL_ROUNDS; round++){
-    const res = await callGemini(`/models/${GEMINI_MODEL()}:generateContent`, { systemInstruction: { parts: [{ text: system }] }, contents, tools: GEMINI_TOOLS(), generationConfig: { maxOutputTokens: 400 } });
+    const res = await callGemini(`/models/${GEMINI_MODEL()}:generateContent`, { systemInstruction: { parts: [{ text: system }] }, contents, tools: GEMINI_TOOLS(), generationConfig: { maxOutputTokens: 2048 } });   // room for Gemini's hidden thinking; replies stay short by the prompt
     if(res.error) return { error: true };
     const content = res.data.candidates && res.data.candidates[0] && res.data.candidates[0].content;
     const parts = content && Array.isArray(content.parts) ? content.parts : [];
     const texts = parts.filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join(' ').trim();
     const calls = parts.filter(p => p.functionCall);
+    if(!texts && !calls.length){
+      const c0 = res.data.candidates && res.data.candidates[0];
+      console.error(`[assistant] Gemini gave no text: finish=${(c0 && c0.finishReason) || (res.data.promptFeedback && res.data.promptFeedback.blockReason) || 'none'}`);
+    }
     if(!calls.length || round === MAX_TOOL_ROUNDS) return { reply: texts };
     contents.push({ role: 'model', parts });   // returned as-is (keeps Gemini's thought signatures)
     const out = [];
