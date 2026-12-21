@@ -19,10 +19,14 @@ function mockGenerate(path, body){
     return reply([{ inlineData: { mimeType: 'audio/L16;codec=pcm;rate=24000', data: pcm.toString('base64') } }]);
   }
   const last = body.contents[body.contents.length - 1];
+  const first = String((body.contents[0].parts[0] || {}).text || '');
+  const toolsOff = body.toolConfig && body.toolConfig.functionCallingConfig && body.toolConfig.functionCallingConfig.mode === 'NONE';
+  // A model that keeps calling tools: only answers in words once tools are switched off.
+  if(/^LOOP/.test(first)) return toolsOff ? reply([{ text: 'Answer after tools off' }]) : reply([{ functionCall: { id: 'c' + body.contents.length, name: 'list_services', args: {} } }]);
   const fr = last.parts.find(p => p.functionResponse);
   if(fr) return reply([{ text: 'RESULT ' + JSON.stringify(fr.functionResponse.response) }]);
   const text = String((last.parts[0] || {}).text || '').split('\n\n[System note')[0];
-  const call = (name, args) => reply([{ functionCall: { name, args }, thoughtSignature: 'sig-' + name }]);
+  const call = (name, args) => reply([{ functionCall: { id: 'id-' + name, name, args }, thoughtSignature: 'sig-' + name }]);
   if(/^LIST/.test(text)) return call('list_services', {});
   if(/^TOWELS/.test(text)) return call('propose_service_request', { service_key: 'hk_towels', note: '2 towels', summary_en: 'Extra towels × 2', summary_ar: 'مناشف إضافية × 2' });
   if(/^HANDOFF/.test(text)) return call('handoff_to_reception', { reason: 'guest asked' });
@@ -70,6 +74,10 @@ const mock = http.createServer((req, res) => {
     await ask('LIST');
     const lastCall = seen[seen.length - 1].body;
     log('Tool result goes back as functionResponse; the model turn is returned as-is (thought signature kept)', JSON.stringify(lastCall.contents).includes('"functionResponse"') && JSON.stringify(lastCall.contents).includes('sig-list_services') && JSON.stringify(lastCall.contents).includes('hk_towels'));
+    log('functionResponse carries the call id (Gemini 3 pairs them by id)', lastCall.contents.some(c => (c.parts || []).some(x => x.functionResponse && x.functionResponse.id === 'id-list_services')));
+    const lp = await ask('LOOP please');
+    const lpCalls = seen.filter(x => /generateContent/.test(x.url) && /LOOP please/.test(x.raw));
+    log('A model stuck calling tools still answers in words: last round switches tools off', lp.status === 200 && lp.data.reply === 'Answer after tools off' && lpCalls.length >= 2 && lpCalls[lpCalls.length - 1].body.toolConfig.functionCallingConfig.mode === 'NONE' && lpCalls[0].body.toolConfig.functionCallingConfig.mode === 'AUTO');
 
     const n0 = count();
     const pr = await ask('TOWELS');
