@@ -16,7 +16,7 @@
     en: { ask: 'ASK NAS', tap: '“Tap and speak…”', tapType: 'Tap and type your request', listening: 'Listening…', answer: 'Listening for your answer…', sayYes: 'Say “yes” to send, or “no”',
       thinking: 'One moment…', speaking: 'NAS is speaking…', idle: 'Tap the mic to talk', title: 'Ask NAS', you: 'You', nas: 'NAS',
       hello: 'Hello! What can I do for you? For example: “two extra towels” or “a cappuccino to my room”.',
-      langs: 'English · Saudi Arabic · Fusha — or type, or pick below', draft: 'Waiting for your “yes”', sent: 'Sent', type: 'Type instead', ph: 'Type your request…', send: 'Send',
+      langs: 'Speak English or Arabic — or type, or pick below', draft: 'Waiting for your “yes”', sent: 'Sent', type: 'Type instead', ph: 'Type your request…', send: 'Send',
       menu: 'Services menu', rec: 'Reception, call me', recText: 'Please ask Reception to call my room.', again: 'Say it again', close: 'Close', sound: 'Sound', wake: 'Hands-free “Hey NAS”',
       noMic: 'Voice is not available in this browser. Please type, or pick from the menu.', denied: 'Microphone access is off. Please type, or allow the microphone in your browser settings.',
       unclear: 'Sorry, I did not catch that. Say it again, type it, or I can ask Reception to call you.', askAgain: 'Shall I send it? Please say yes or no.',
@@ -25,19 +25,19 @@
     ar: { ask: 'اسأل ناس', tap: '«اضغط وتكلّم…»', tapType: 'اضغط واكتب طلبك', listening: 'جارٍ الاستماع…', answer: 'بانتظار ردّك…', sayYes: 'قل «نعم» للإرسال أو «لا»',
       thinking: 'لحظة من فضلك…', speaking: 'ناس يتكلم…', idle: 'اضغط على الميكروفون للتحدث', title: 'اسأل ناس', you: 'أنت', nas: 'ناس',
       hello: 'أهلاً! وش أقدر أخدمك؟ مثلاً: «منشفتين زيادة» أو «كابتشينو للغرفة».',
-      langs: 'سعودي · فصحى · English — أو اكتب، أو اختر من الأسفل', draft: 'بانتظار «نعم» منك', sent: 'تم الإرسال', type: 'اكتب بدلاً من ذلك', ph: 'اكتب طلبك…', send: 'إرسال',
+      langs: 'تكلّم بالعربي أو الإنجليزي — أو اكتب، أو اختر من الأسفل', draft: 'بانتظار «نعم» منك', sent: 'تم الإرسال', type: 'اكتب بدلاً من ذلك', ph: 'اكتب طلبك…', send: 'إرسال',
       menu: 'قائمة الخدمات', rec: 'الاستقبال يتصل بي', recText: 'أبي الاستقبال يتصل على غرفتي.', again: 'أعد المحاولة', close: 'إغلاق', sound: 'الصوت', wake: 'بدون لمس «يا ناس»',
       noMic: 'الصوت غير متاح في هذا المتصفح. اكتب طلبك أو اختر من القائمة.', denied: 'الميكروفون مقفل. اكتب طلبك، أو اسمح بالميكروفون من إعدادات المتصفح.',
       unclear: 'عذراً، ما وضح لي. أعد الطلب، أو اكتبه، أو أطلب من الاستقبال يتصل فيك.', askAgain: 'أرسله؟ قل نعم أو لا.',
       notice: 'نحتفظ بنص هذه المحادثة لمدة {d} يوماً لمراجعة الطلبات. الصوت يتحول إلى نص عبر خدمة الكلام في جوالك، والفندق لا يستلم التسجيلات ولا يحتفظ بها.', ok: 'حسناً',
       err: 'حدث خطأ. حاول مرة أخرى أو اتصل بالاستقبال.' }
   };
-  var LANG_CHOICES = [['en', 'English'], ['ar-SA', 'سعودي'], ['ar', 'فصحى']];
   var S = { on: false, open: false, msgs: [], keepDays: 30, wakeAllowed: false, mode: 'idle', draft: null, spoken: true, typing: false, retry: 0, rec: null, wakeRec: null, note: '', fallback: false };
 
   function store(k, v){ try{ if(v === undefined) return localStorage.getItem('nas_asst_' + k); localStorage.setItem('nas_asst_' + k, v); }catch(e){ return null; } }
   function pageLang(){ return document.documentElement.lang === 'ar' ? 'ar' : 'en'; }
-  function lang(){ var l = store('lang'); if(l === 'en' || l === 'ar' || l === 'ar-SA') return l; return pageLang() === 'ar' ? 'ar-SA' : 'en'; }
+  // Follows the language the guest picked on the page: Arabic → Saudi style (NAS answers in Fusha if the guest speaks Fusha).
+  function lang(){ return pageLang() === 'ar' ? 'ar-SA' : 'en'; }
   function ui(){ return lang() === 'en' ? 'en' : 'ar'; }
   function t(k){ return L[ui()][k]; }
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
@@ -94,9 +94,8 @@
     var help = S.fallback ? '<div class="asst-help"><p>' + esc(S.fallback === 'denied' ? t('denied') : S.fallback === 'nomic' ? t('noMic') : t('unclear')) + '</p>' +
       '<div class="asst-opts">' + (SR && S.fallback === 'unclear' ? '<button type="button" id="asstAgain">' + esc(t('again')) + '</button>' : '') +
       '<button type="button" id="asstMenu">' + esc(t('menu')) + '</button><button type="button" id="asstRec">' + esc(t('rec')) + '</button></div></div>' : '';
-    var langs = '<div class="asst-lang" role="group">' + LANG_CHOICES.map(function(c){ return '<button type="button" data-lang="' + c[0] + '" class="' + (lang() === c[0] ? 'on' : '') + '">' + esc(c[1]) + '</button>'; }).join('') + '</div>';
     var wake = S.wakeAllowed && SR ? '<label class="asst-wake"><input type="checkbox" id="asstWake"' + (store('wake') === '1' ? ' checked' : '') + '> ' + esc(t('wake')) + '</label>' : '';
-    p.innerHTML = '<div class="asst-head"><b>' + esc(t('title')) + '</b>' + langs +
+    p.innerHTML = '<div class="asst-head"><b>' + esc(t('title')) + '</b><span style="flex:1"></span>' +
       '<button type="button" class="asst-icon' + (S.spoken ? ' on' : '') + '" id="asstSpeak" aria-label="' + esc(t('sound')) + '">' + ICON.vol + '</button>' +
       '<button type="button" class="asst-icon" id="asstClose" aria-label="' + esc(t('close')) + '">' + ICON.x + '</button></div>' +
       notice + '<div class="asst-list" id="asstList">' + list + draft + help + '</div>' +
@@ -108,7 +107,6 @@
     var l = $('asstList'); l.scrollTop = l.scrollHeight;
     $('asstClose').onclick = closeSheet;
     $('asstSpeak').onclick = function(){ S.spoken = !S.spoken; if(!S.spoken){ try{ speechSynthesis.cancel(); }catch(e){} } render(); };
-    Array.prototype.forEach.call(p.querySelectorAll('[data-lang]'), function(b){ b.onclick = function(){ store('lang', b.getAttribute('data-lang')); stopListen(); setMode('idle'); }; });
     var mic = $('asstMic'); if(mic) mic.onclick = function(){ if(S.mode === 'listen' || S.mode === 'answer'){ stopListen(); setMode('idle'); } else listen(!!S.draft); };
     var ty = $('asstType'); if(ty) ty.onclick = function(){ stopListen(); S.typing = true; setMode('idle'); var i = $('asstText'); if(i) i.focus(); };
     var f = $('asstForm'); if(f) f.onsubmit = function(e){ e.preventDefault(); send($('asstText').value); };
