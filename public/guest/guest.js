@@ -185,6 +185,7 @@
     const n = S.mine.filter(r => r.status !== 'COMPLETED' && r.status !== 'CANCELLED').length;
     return header() + `<section class="dash-hero"><h1>${esc(t('gs'))}</h1><p>${esc(t('gsSub'))}</p><span class="chip" id="roomChip">${svg('bed')}${esc(t('room', { r: S.session.room }))}</span></section>
       <main class="page">
+        <div id="asstSlot" class="asst-slot"></div>
         ${(() => { const r = S.mine.filter(x => x.canRate).sort((a, b) => b.createdAt - a.createdAt)[0];
           return r ? `<button class="ratebanner" data-track="${esc(r.ref)}" id="rateBanner">${starsRow(5, 'xs')}<span><b>${esc(t('ratePending'))}</b><small>${esc(S.lang === 'ar' ? r.titleAr : r.titleEn)} · ${esc(r.ref)}</small></span>${svg('chev', 'go')}</button>` : ''; })()}
         <div class="tiles">${TILES.map(([d, ic, k, ks]) => `<button class="tile" data-dept="${d}" id="tile-${k}">${svg(ic)}<b>${esc(t(k))}</b><small>${esc(t(ks))}</small></button>`).join('')}</div>
@@ -577,6 +578,6 @@
       setInterval(() => { if(document.visibilityState === 'visible' && !S.busy) refresh(); }, 10000);
     }catch(e){ S.view = 'error'; S.fatal = e.data && e.data.error; render(); }
   }
-  window.GuestApp = { state: S, render, refresh, go };
+  window.GuestApp = { state: S, render, refresh, go, remember };
   start();
 })();
