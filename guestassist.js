@@ -319,7 +319,9 @@ async function callGemini(path, body){
 async function runGemini(messages, system, ctx){
   const contents = messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
   for(let round = 0; round <= MAX_TOOL_ROUNDS; round++){
-    const res = await callGemini(`/models/${GEMINI_MODEL()}:generateContent`, { systemInstruction: { parts: [{ text: system }] }, contents, tools: GEMINI_TOOLS(), generationConfig: { maxOutputTokens: 2048 } });   // room for Gemini's hidden thinking; replies stay short by the prompt
+    const last = round === MAX_TOOL_ROUNDS;
+    // On the last round tools are switched off, so Gemini must answer in words.
+    const res = await callGemini(`/models/${GEMINI_MODEL()}:generateContent`, { systemInstruction: { parts: [{ text: system }] }, contents, tools: GEMINI_TOOLS(), toolConfig: { functionCallingConfig: { mode: last ? 'NONE' : 'AUTO' } }, generationConfig: { maxOutputTokens: 2048 } });   // room for Gemini's hidden thinking; replies stay short by the prompt
     if(res.error) return { error: true };
     const content = res.data.candidates && res.data.candidates[0] && res.data.candidates[0].content;
     const parts = content && Array.isArray(content.parts) ? content.parts : [];
@@ -329,12 +331,16 @@ async function runGemini(messages, system, ctx){
       const c0 = res.data.candidates && res.data.candidates[0];
       console.error(`[assistant] Gemini gave no text: finish=${(c0 && c0.finishReason) || (res.data.promptFeedback && res.data.promptFeedback.blockReason) || 'none'}`);
     }
-    if(!calls.length || round === MAX_TOOL_ROUNDS) return { reply: texts };
+    if(last && calls.length) console.error(`[assistant] Gemini still calling tools on the last round: ${calls.map(c => c.functionCall.name).join(',')}`);
+    if(!calls.length || last) return { reply: texts };
     contents.push({ role: 'model', parts });   // returned as-is (keeps Gemini's thought signatures)
     const out = [];
     for(const c of calls){
       let r; try{ r = await runTool(c.functionCall.name, c.functionCall.args, ctx); }catch(e){ r = { error: 'Tool failed.' }; }
-      out.push({ functionResponse: { name: c.functionCall.name, response: r && typeof r === 'object' ? r : { result: r } } });
+      // Gemini 3 matches each answer to its call by id.
+      const fr = { name: c.functionCall.name, response: r && typeof r === 'object' ? r : { result: r } };
+      if(c.functionCall.id) fr.id = c.functionCall.id;
+      out.push({ functionResponse: fr });
     }
     contents.push({ role: 'user', parts: out });
   }
