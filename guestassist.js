@@ -276,9 +276,14 @@ async function callClaude(body){
       headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify(body) });
     const d = await r.json().catch(() => null);
-    if(!r.ok || !d) return { error: 'upstream', status: r.status };
+    if(!r.ok || !d){
+      // Status and Google's short message only (never the key or the guest's words).
+      const msg = d && d.error && d.error.message ? String(d.error.message).slice(0, 200) : '';
+      console.error(`[assistant] Gemini ${path.split(':').pop()} failed: HTTP ${r.status} ${msg}`);
+      return { error: 'upstream', status: r.status };
+    }
     return { data: d };
-  }catch(e){ return { error: 'upstream' }; }
+  }catch(e){ console.error(`[assistant] Gemini call failed: ${e.name}`); return { error: 'upstream' }; }
   finally{ clearTimeout(t); }
 }
 
@@ -287,10 +292,15 @@ function geminiSchema(x){
   if(Array.isArray(x)) return x.map(geminiSchema);
   if(!x || typeof x !== 'object') return x;
   const o = {};
-  for(const [k, v] of Object.entries(x)) if(k !== 'additionalProperties') o[k] = geminiSchema(v);
+  for(const [k, v] of Object.entries(x)) if(k !== 'additionalProperties' && k !== 'maxLength') o[k] = geminiSchema(v);
   return o;
 }
-const GEMINI_TOOLS = () => [{ functionDeclarations: TOOLS.map(t => ({ name: t.name, description: t.description, parameters: geminiSchema(t.input_schema) })) }];
+// Gemini refuses an OBJECT with no properties, so tools without inputs send no parameters at all.
+const GEMINI_TOOLS = () => [{ functionDeclarations: TOOLS.map(t => {
+  const f = { name: t.name, description: t.description };
+  if(Object.keys((t.input_schema && t.input_schema.properties) || {}).length) f.parameters = geminiSchema(t.input_schema);
+  return f;
+}) }];
 async function callGemini(path, body){
   const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 25000);
   try{
@@ -407,7 +417,7 @@ async function chat(token, body, ip){
   let reply = '';
   if(PROVIDER() === 'gemini'){
     const g = await runGemini(convo, systemPrompt(qr.room, lang), ctx);
-    reply = g.error ? say('down') : g.reply;
+    reply = g.error || !g.reply ? say('down') : g.reply;
   } else for(let round = 0; round <= MAX_TOOL_ROUNDS; round++){
     const res = await callClaude({ model: MODEL(), max_tokens: 400, system: systemPrompt(qr.room, lang), tools: TOOLS, messages: convo });
     if(res.error){ reply = say('down'); break; }
