@@ -1,5 +1,5 @@
 'use strict';
-// Attendance / Check-in & Check-out (Phase 1 Feature Expansion, 2026-09-20).
+// Attendance / Check-in & Check-out.
 // One-tap self check-in/out, plus an Admin/Manager grid across all staff.
 // Deliberately does not touch the `shifts` table (a shift is a planned
 // schedule; an attendance row is what actually happened) — a shift_id is

@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Guest assistant "Ask NAS" (2026-12) — voice-first on the room QR page.
+   Guest assistant "Ask NAS" — voice-first on the room QR page.
 
    The guest taps the Ask NAS bar and speaks (the phone's own speech service
    turns voice into text in the browser). The text comes here; Claude

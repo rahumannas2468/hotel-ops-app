@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Payments — Lite payment links inside Ops (2026-11)
+   Payments — Lite payment links inside Ops
 
    Reception / Accounts create a Lite payment link (guest, mobile, amount,
    purpose), share it on WhatsApp from their own phone (or copy it), and Ops

@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Employee Self-Service Leave — Phase 3 (2026-10, design v0.3)
+   Employee Self-Service Leave — Phase 3 (design v0.3)
 
    Workflow (separate from shift changes):
      Employee applies for OWN leave
@@ -127,7 +127,7 @@ const CATEGORIES = [
   { code: 'EMERGENCY_VAC', name: 'Emergency Vacation', icon: '✈!' },
   { code: 'UNPAID', name: 'Unpaid Leave', icon: '○' },
   { code: 'OTHER', name: 'Other Leave', icon: '•' },
-  // Added 2026-11 from the Accounts leave sheet. Names match the schedule's leave types (roster.js).
+  // From the Accounts leave sheet. Names match the schedule's leave types (roster.js).
   { code: 'MATERNITY', name: 'Maternity Leave', icon: '🤰' },
   { code: 'PATERNITY', name: 'Paternity Leave (new baby)', icon: '👶' },
   { code: 'MARRIAGE', name: 'Marriage Leave', icon: '💍' },
@@ -135,7 +135,7 @@ const CATEGORIES = [
   { code: 'HAJJ', name: 'Hajj Leave', icon: '🕋' },
 ];
 const CODES = CATEGORIES.map(c => c.code);
-/* Hotel leave sheet from Accounts (2026-11). Only the leave form uses this:
+/* Hotel leave sheet from Accounts. Only the leave form uses this:
    it decides which types staff can pick, shows the allowed days, and warns
    (never blocks) when a request is longer. It does not touch any balance.
    Types marked N/A on the sheet are hidden from the form; requests already

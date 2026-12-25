@@ -1,5 +1,5 @@
 'use strict';
-// WhatsApp Guest Services (2026-10) — bilingual (Arabic / English) guest texts.
+// WhatsApp Guest Services — bilingual (Arabic / English) guest texts.
 // Bilingual guest texts. WhatsApp limits: reply button title <= 20, list button <= 20,
 // list row title <= 24, row description <= 72, section title <= 24 (checked by tests).
 

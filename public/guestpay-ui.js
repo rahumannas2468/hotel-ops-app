@@ -1,5 +1,5 @@
 /* =========================================================
-   Guest Coffee Shop orders — how they are paid (2026-11)
+   Guest Coffee Shop orders — how they are paid
    Shown in two places:
    - the task's detail (Coffee Shop staff): "Paid – cash" / "Paid – card"
      for pay-on-delivery orders;

@@ -23,7 +23,7 @@ update already-cached icons. -->
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="NAS Hotel Ops">
 
-<!-- Login/Splash redesign (2026-09) fonts. Used only by #splashScreen and
+<!-- Login/Splash redesign fonts. Used only by #splashScreen and
 #loginScreen rules in style.css — every other screen keeps the existing
 system font stack untouched. -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -32,7 +32,7 @@ system font stack untouched. -->
 </head>
 <body>
 
-<!-- SPLASH SCREEN (2026-09) — shown once on app open, before the Login
+<!-- SPLASH SCREEN — shown once on app open, before the Login
 Screen. Pure presentational overlay: it sits on top of #loginScreen and
 fades out on its own after ~2.5s (driven by login-enhance.js). It does
 not delay, block, or touch #loginScreen's own DOM/JS in any way, so the
@@ -85,7 +85,7 @@ by renderEmergencyUi() in app.js; empty/hidden otherwise. -->
 </div>
 </div>
 <div class="topbar-right">
-<!-- Emergency Alert (Feature Expansion Plan Phase 2 #17, 2026-09-20).
+<!-- Emergency Alert.
 Reachable from every screen (not just the Ops hub) — "any role Create
 (trigger)" per the plan. Pulses via renderEmergencyUi() in app.js
 whenever there's an active alert anywhere on the property. -->
@@ -154,8 +154,7 @@ the feature private. -->
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M9.5 13h5M9.5 16.5h5"/></svg>
 REPORTS
 </button>
-<!-- Owner/Admin, plus Housekeeping for Task Type Management only
-(2026-09 permission change). Visibility is toggled by app.js
+<!-- Owner/Admin, plus Housekeeping for Task Type Management only. Visibility is toggled by app.js
 (canManageTaskTypes() check, not a CSS class) — the real
 access control is server-side: every /api/users/* endpoint
 still rejects non-admins outright, and the /api/admin/task-types*
@@ -166,7 +165,7 @@ this button is not what makes any of it private. -->
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/></svg>
 ADMIN
 </button>
-<!-- Leave Management (2026-09). Visible to everyone signed in —
+<!-- Leave Management. Visible to everyone signed in —
 requester roles use it to submit/track their own requests,
 Accounts/Manager/Owner-Admin also see an Approvals queue in
 it, and Owner/Admin additionally gets full Leave Management +
@@ -179,7 +178,7 @@ overdue-tasks bell. -->
 LEAVE
 <span class="nav-badge hidden" id="leaveBadge">0</span>
 </button>
-<!-- Ops Hub (Feature Expansion Plan Phase 1, 2026-09-20). Visible to
+<!-- Ops Hub. Visible to
 every logged-in user, same as LEAVE — Attendance/Announcements/Shift
 Handover/Staff Availability are for everyone, and the hub itself
 hides the Owner/Admin/Manager/Accounts/Reception-only cards
@@ -191,7 +190,7 @@ attendance.js/documents.js/complaints.js/qr.js and their server.js
 routes), so hiding a card here is not what makes any of it private.
 The badge mirrors #leaveBadge's pattern (Announcements unread +
 own-department unacknowledged Shift Handovers). -->
-<!-- Payments (Lite payment links, 2026-11): shown to roles with payments.view; server checks every call. -->
+<!-- Payments (Lite payment links): shown to roles with payments.view; server checks every call. -->
 <button class="nav-btn" data-tab="payments" id="navPayBtn" style="display:none" onclick="App.switchTab('payments')">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/></svg>
 PAY
@@ -222,7 +221,7 @@ OPS
 <script src="/permissions-ui.js"></script>
 <script src="/guestpay-ui.js"></script>
 <script src="/payments-ui.js"></script>
-<!-- Login/Splash redesign (2026-09): purely additive UI layer. Adds the
+<!-- Login/Splash redesign: purely additive UI layer. Adds the
 splash-screen intro animation and a password show/hide toggle on the
 login form. Does NOT modify app.js, does NOT touch any auth/API call,
 and does NOT read or alter password values — see file header comment. -->

@@ -1,5 +1,5 @@
 'use strict';
-// WhatsApp Guest Services (2026-10) — the guest-facing side of NAS Hotel Ops.
+// WhatsApp Guest Services — the guest-facing side of NAS Hotel Ops.
 //
 // Guests message the hotel's official WhatsApp number (Meta WhatsApp Cloud
 // API). Verified requests become ordinary Hotel Ops tasks in the right

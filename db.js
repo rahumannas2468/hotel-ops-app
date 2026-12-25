@@ -140,15 +140,10 @@ if(!userCols.includes('email')){
   db.exec('ALTER TABLE users ADD COLUMN email TEXT');
 }
 
-// tasks.assigned_at / due_at / sla_min_snapshot: added via guarded ALTER
-// TABLE (Task Timer Logic, 2026-09) so existing historical rows are never
-// touched or deleted. New logic: the "working" timer starts the moment an
-// employee is assigned (assigned_at), due_at = assigned_at + the Task
-// Type's Expected Completion Time (minutes) snapshotted at that exact
-// moment onto sla_min_snapshot — so a later Admin edit to a Task Type's
-// default SLA never retroactively changes an already-assigned task's due
-// time. Old started_at/accepted_at columns are left in place, untouched,
-// purely for historical/legacy rows created before this change.
+// Task timer: it starts when an employee is assigned (assigned_at).
+// due_at = assigned_at + the task type's expected minutes, copied to
+// sla_min_snapshot at that moment, so editing a task type later never moves the
+// due time of an assigned task. Older rows have these columns empty.
 const taskCols = db.prepare("PRAGMA table_info(tasks)").all().map(c => c.name);
 if(!taskCols.includes('assigned_at')){
   db.exec('ALTER TABLE tasks ADD COLUMN assigned_at INTEGER');
@@ -194,14 +189,9 @@ const SEED_USERS = [
     schedule:[sh('09:00','17:00'),sh('09:00','17:00'),sh('09:00','17:00'),sh('09:00','17:00'),sh('09:00','17:00'),OFF,OFF] },
 ];
 
-// Production hardening note: earlier prototype builds of this app seeded
-// every account with the SAME hardcoded temporary password
-// ('Temp-1234'), which is fine for a disposable local demo but is a real
-// credential-stuffing risk once the app is reachable from the public
-// internet — anyone could guess it before an employee's first login. Each
-// seeded account now gets its own randomly generated temp password (same
-// mechanism already used for accounts Admin creates later), printed once
-// to the server console / INITIAL_CREDENTIALS.txt on first boot only.
+// Every seeded account gets its own random temporary password, never a shared
+// default that could be guessed before the first login. They are printed once, to
+// the server console and INITIAL_CREDENTIALS.txt, on first boot only.
 
 function seedIfEmpty(){
   const countRow = db.prepare('SELECT COUNT(*) AS c FROM users').get();

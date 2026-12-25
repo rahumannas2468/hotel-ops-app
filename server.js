@@ -33,16 +33,16 @@ const SHARED = require('./shared-data');
 const CONFIG = require('./config'); // floors/rooms/task types/dashboard cards — server/admin-controlled
 const REPORTS = require('./reports');
 const EMAIL = require('./email');
-const LEAVE = require('./leave'); // Leave Request / Leave Management (2026-09)
+const LEAVE = require('./leave'); // Leave Request / Leave Management
 
-// ---- Feature Expansion Plan, Phase 1 (2026-09-20) ----
+// ---- Feature Expansion Plan, Phase 1 ----
 // Each module below owns its own additive schema (CREATE TABLE IF NOT
 // EXISTS / guarded ALTER), exactly like LEAVE and CONFIG above — requiring
 // it here is what makes its migration run on boot. See each file's own
 // header comment for what it adds and why.
 const ATTACHMENTS = require('./attachments');
 const AUDIT = require('./audit');
-// Role x Permission matrix (2026-11): every former hard-coded role check is a
+// Role x Permission matrix: every former hard-coded role check is a
 // can(user, '<perm>') against the Admin-controlled matrix — see permissions.js.
 const PERMS = require('./permissions');
 const can = PERMS.can;
@@ -53,7 +53,7 @@ const DOCUMENTS = require('./documents');
 const COMPLAINTS = require('./complaints');
 const QR = require('./qr');
 
-// ---- Feature Expansion Plan, Phase 2 (2026-09-20) ----
+// ---- Feature Expansion Plan, Phase 2 ----
 // Same additive-migration-per-module principle as Phase 1 above. NOTIFY and
 // SCHEDULER are new shared infrastructure (a generalized notify/notifyRole
 // primitive, and this codebase's first background-job scheduler) that
@@ -71,25 +71,25 @@ const TRANSPORT = require('./transport');
 const RECURRING_TASKS = require('./recurring-tasks');
 const ESCALATION = require('./escalation');
 
-// ---- WhatsApp Guest Services (2026-10) ----
+// ---- WhatsApp Guest Services ----
 // Guest-facing WhatsApp (Meta Cloud API) that turns verified guest requests
 // into ordinary tasks here and messages the guest when staff start/complete
 // them. Additive wa_* tables only; fully inert unless WHATSAPP_ENABLED=1.
 // See whatsapp.js for the trust model (Reception verification, no QR/OTP).
 const WHATSAPP = require('./whatsapp');
-const PUSH = require('./push'); // Lock-screen alerts / Web Push (2026-11) — inert until VAPID keys are set
-const PLANS = require('./plans'); // Plans calendar (2026-12): Owner / Admin page at /plans — new plan_* tables only
-const MGMT = require('./management'); // Management Dashboard (2026-12) — new tables only
-const PAYMENTS = require('./payments'); // Lite payment links (2026-11) — inert until LITE_API_KEY is set
-const PROFILE = require('./profile'); // My Profile (2026-11): own name, photo, birthday — additive users columns
-const ROSTER = require('./roster'); // 3-Month Staff Roster, Phase 1 (2026-10) — inert unless ROSTER_V2_ALLOWED=1 and the flag is on
-const LEAVE2 = require('./leave2'); // Employee self-service leave, Phase 3 (2026-10) — inert unless enabled (dev only)
-const GUESTQR = require('./guestqr'); // Guest QR Services (2026-10) — public routes inert unless GUEST_QR_ENABLED=1
-const GUESTTV = require('./guesttv'); // In-room TV requests (2026-12) — public /api/tv/* routes inert unless GUEST_TV_ENABLED=1 and GUEST_QR_ENABLED=1
-const GUESTASSIST = require('./guestassist'); // Guest assistant (2026-12) — off unless GUEST_ASSISTANT=1 and ANTHROPIC_API_KEY
-const KITCHEN = require('./kitchen') // NAS Kitchen Hub (2026-12): kitchen, coffee shop, purchasing, invoices, inventory - additive kc_* tables only, KITCHEN_HUB=0 switches it off
-const BOOKING = require('./booking'); // Online Booking (2026-12): NAS own booking engine for the website, paid with Lite (payments.js) - additive bk_* tables only, closed until the Owner opens it
-const GUESTACC = require('./guest-accounts'); // Guest accounts for the website (2026-12): Google / email sign-in, My bookings - additive gx_* tables
+const PUSH = require('./push'); // Lock-screen alerts / Web Push — inert until VAPID keys are set
+const PLANS = require('./plans'); // Plans calendar: Owner / Admin page at /plans — new plan_* tables only
+const MGMT = require('./management'); // Management Dashboard — new tables only
+const PAYMENTS = require('./payments'); // Lite payment links — inert until LITE_API_KEY is set
+const PROFILE = require('./profile'); // My Profile: own name, photo, birthday — additive users columns
+const ROSTER = require('./roster'); // 3-Month Staff Roster, Phase 1 — inert unless ROSTER_V2_ALLOWED=1 and the flag is on
+const LEAVE2 = require('./leave2'); // Employee self-service leave, Phase 3 — inert unless enabled (dev only)
+const GUESTQR = require('./guestqr'); // Guest QR Services — public routes inert unless GUEST_QR_ENABLED=1
+const GUESTTV = require('./guesttv'); // In-room TV requests — public /api/tv/* routes inert unless GUEST_TV_ENABLED=1 and GUEST_QR_ENABLED=1
+const GUESTASSIST = require('./guestassist'); // Guest assistant — off unless GUEST_ASSISTANT=1 and ANTHROPIC_API_KEY
+const KITCHEN = require('./kitchen') // NAS Kitchen Hub: kitchen, coffee shop, purchasing, invoices, inventory - additive kc_* tables only, KITCHEN_HUB=0 switches it off
+const BOOKING = require('./booking'); // Online Booking: NAS own booking engine for the website, paid with Lite (payments.js) - additive bk_* tables only, closed until the Owner opens it
+const GUESTACC = require('./guest-accounts'); // Guest accounts for the website: Google / email sign-in, My bookings - additive gx_* tables
 
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -183,7 +183,7 @@ function taskObj(r){
     createdBy:r.created_by, createdAt:r.created_at,
     acceptedAt:r.accepted_at, acceptedBy:r.accepted_by,
     startedAt:r.started_at, completedAt:r.completed_at, completedBy:r.completed_by,
-    // Task Timer Logic (2026-09): the working timer's real basis. assignedAt
+    // Task Timer Logic: the working timer's real basis. assignedAt
     // is set the exact moment an employee is (first) assigned; dueAt is
     // assignedAt + the Task Type's Expected Completion Time in minutes,
     // snapshotted onto slaMinSnapshot at that same moment so a later Admin
@@ -201,7 +201,7 @@ function taskObj(r){
     // Guest Request Categories (Phase 2 #28): null unless a Reception-
     // originated guest request task was tagged with one at creation time.
     guestRequestCategory:r.guest_request_category || null,
-    // Housekeeping Multi-Staff Task Assignment (2026-09): empty array for
+    // Housekeeping Multi-Staff Task Assignment: empty array for
     // every existing/legacy single-assignee task (nothing about those rows
     // changes at all — they keep using assignedId/status above exactly as
     // before). Only tasks explicitly created/staffed with 2+ employees have
@@ -292,7 +292,7 @@ function sendJSON(res, status, obj){
   res.writeHead(status, Object.assign({
     'Content-Type':'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
-    // API data is live: never let a phone or proxy serve an old copy (2026-11).
+    // API data is live: never let a phone or proxy serve an old copy.
     'Cache-Control': 'no-store',
   }, corsHeaders(), securityHeaders()));
   res.end(body);
@@ -357,11 +357,11 @@ function serveStatic(req, res, urlPath){
   let rel = urlPath === '/' ? '/index.html' : (urlPath === '/privacy' || urlPath === '/privacy/') ? '/privacy.html' : urlPath;
   // Guest QR page: /g/<room token> always serves the guest app; the token is read client-side.
   if(/^\/g\/[A-Za-z0-9_-]{16,64}\/?$/.test(urlPath)) rel = '/guest/index.html';
-  // Management Dashboard (2026-12): opened in its own window from the OPS app.
+  // Management Dashboard: opened in its own window from the OPS app.
   if(urlPath === '/management' || urlPath === '/management/') rel = '/management/index.html';
-  // Online Booking (2026-12): Booking Manager page, opened from OPS and from booking alerts.
+  // Online Booking: Booking Manager page, opened from OPS and from booking alerts.
   if(urlPath === '/booking-admin' || urlPath === '/booking-admin/') rel = '/booking-admin/index.html';
-  // Plans calendar (2026-12): opened in its own window from the OPS app.
+  // Plans calendar: opened in its own window from the OPS app.
   if(urlPath === '/plans' || urlPath === '/plans/') rel = '/plans/index.html';
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
   if(!filePath.startsWith(PUBLIC_DIR)){ res.writeHead(403, securityHeaders()); return res.end('Forbidden'); }
@@ -377,16 +377,8 @@ function serveStatic(req, res, urlPath){
     if(rel.startsWith('/icons/') || rel === '/manifest.json'){
       headers['Cache-Control'] = 'public, max-age=3600, must-revalidate';
     }
-    // The app shell (HTML/JS/CSS) must NEVER be served from a stale cache —
-    // this is what previously let a phone (especially one "Added to Home
-    // Screen" as a standalone PWA, which caches far more aggressively than
-    // a normal browser tab) keep showing an old bundle after a deploy (e.g.
-    // a New Task screen missing a floor/department that server/admin-side
-    // data already had). Root-caused during the 2026-09 admin-config
-    // rollout — see the Tamil deployment report for the full trail
-    // (shared-data.js -> /api/constants -> loadConstants() -> here).
-    // 2026-11: every page, script and stylesheet (roster-ui.js, leave2-ui.js …
-    // were missing from the old list), plus the default hotel photo.
+    // Pages, scripts and styles must never come from a stale cache: a phone with
+    // the app on its home screen would keep running the old version after a deploy.
     else if(/\.(html|js|css)$/.test(rel) || rel.startsWith('/guest/') || rel === '/hotel-bg.jpg'){
       headers['Cache-Control'] = 'no-cache, must-revalidate';
     }
@@ -543,7 +535,7 @@ route('POST', /^\/api\/reset-password$/, async (req,res) => {
 });
 
 // ---- Authenticated ----
-// App version (2026-11): open apps compare this and reload themselves after a
+// App version: open apps compare this and reload themselves after a
 // deploy, so nobody keeps running an old copy (no logout / cookie clearing).
 const BUILD_ID = process.env.RAILWAY_DEPLOYMENT_ID || process.env.RAILWAY_GIT_COMMIT_SHA || ('start-' + Date.now());
 route('GET', /^\/api\/version$/, async (req,res) => { sendJSON(res, 200, { version: BUILD_ID }); });
@@ -610,7 +602,7 @@ route('GET', /^\/api\/tasks$/, async (req,res) => {
   if(can(u, 'tasks.supervise') || u.department === 'Reception'){
     rows = db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all();
   } else if(u.department === 'Housekeeping' || u.department === 'Maintenance' || u.department === 'Coffee Shop' || u.department === 'Laundry'){
-    // Multi-Staff (2026-09): a task with rows in task_assignees is NOT
+    // Multi-Staff: a task with rows in task_assignees is NOT
     // "unassigned" even though assigned_id is NULL for it — it has real,
     // specific assignees — so it must be excluded from the generic
     // "unassigned task in my department" bucket (or every department
@@ -654,14 +646,9 @@ route('POST', /^\/api\/tasks$/, async (req,res) => {
   // when the caller sends one — every other task is unaffected.
   const guestRequestCategory = GUEST_REQUESTS.normalizeGuestRequestCategory(body);
 
-  // Housekeeping Multi-Staff Task Assignment (2026-09). Deliberately scoped
-  // as narrowly as possible so the pre-existing single-assignee path is
-  // untouched byte-for-byte: this branch only ever runs when the caller
-  // explicitly sends 2+ ids AND the task's department is Housekeeping (the
-  // department this feature ships for first — see SHARED.MULTI_STAFF_DEPTS
-  // for how a future department gets opted in). Exactly 0 or 1 ids —
-  // whether sent via assignedIds or the classic assignedId — always falls
-  // straight through to the original single-assignee code below, unchanged.
+  // Multi-staff: only for 2+ ids in a department listed in
+  // SHARED.MULTI_STAFF_DEPTS. With 0 or 1 id, sent either way, the
+  // single-assignee path below is used.
   let assignedIds = Array.isArray(body.assignedIds) ? body.assignedIds.map(String) : [];
   assignedIds = Array.from(new Set(assignedIds)); // de-dupe
   const isMultiStaff = assignedIds.length >= 2 && SHARED.MULTI_STAFF_DEPTS.includes(dept);
@@ -684,15 +671,10 @@ route('POST', /^\/api\/tasks$/, async (req,res) => {
   }
 
   const now = Date.now();
-  // Task Timer Logic: if an employee (or, for Housekeeping, a staff team) is
-  // assigned right at creation, the working timer starts immediately — no
-  // separate accept/start step. The Task Type's CURRENT Expected Completion
-  // Time is snapshotted onto this task row right now so a later Admin edit
-  // to the Task Type's default SLA never retroactively changes this task's
-  // due time. Left unassigned, the task stays NEW with no timer fields set
-  // until someone is assigned. This is exactly one task-level timer shared
-  // by the whole team on a multi-staff task — an individual employee's
-  // later Accept never touches assignedAt/dueAt/slaMinSnapshot.
+  // Task timer: starts now if someone is assigned at creation; otherwise the task
+  // stays NEW with no timer until someone is. The expected minutes are copied to
+  // the task, so editing the task type later does not move the due time. A
+  // multi-staff task has one shared timer, which a later Accept does not touch.
   let status = 'NEW';
   let assignedAt = null, dueAt = null, slaSnapshot = null, acceptedAt = null, acceptedBy = null;
   if(assignedId || isMultiStaff){
@@ -843,7 +825,7 @@ route('POST', /^\/api\/tasks\/(\d+)\/complete$/, async (req,res,params) => {
 });
 
 /* ---------------------------------------------------------
-   Housekeeping Multi-Staff Task Assignment (2026-09)
+   Housekeeping Multi-Staff Task Assignment
    Each assigned employee tracks their OWN Assigned -> Accepted -> Completed
    lifecycle here, entirely separate from the task-level status/timer
    (tasks.status/assigned_at/due_at/sla_min_snapshot), which was already set
@@ -990,7 +972,7 @@ function requirePerm(auth, res, perm, message){
 }
 
 // Task Type Management is the one Admin-tab capability also granted to the
-// Housekeeping role by default (2026-09) — now the task_types.manage
+// Housekeeping role by default — now the task_types.manage
 // permission. Every other /api/admin/* route stays gated by requireAdmin().
 function requireTaskTypeAccess(auth, res){
   return requirePerm(auth, res, 'task_types.manage', 'Task Type Management access required.');
@@ -1098,7 +1080,7 @@ route('PATCH', /^\/api\/users\/([a-z0-9._-]+)\/name$/, async (req,res,params) =>
   sendJSON(res, 200, { user: adminUserObj(getUserById(row.id)) });
 });
 
-// Owner / Admin places a Manager in a department (2026-11) so the Manager shows
+// Owner / Admin places a Manager in a department so the Manager shows
 // on that department's schedule. Only Manager accounts may sit outside their
 // role's home department; every other role keeps the department its role sets.
 // Changing the role later resets the department as before.
@@ -1196,15 +1178,8 @@ route('DELETE', /^\/api\/admin\/roles\/(.+)$/, async (req,res,params) => {
 });
 
 // ---- Reports (reports.view; Owner/Admin always) ----
-// Daily / Weekly / Monthly / Yearly / Custom-range Operations Report.
-// Scoped by task creation date, never "today" implicitly — so a past
-// period always reproduces the same report, and nothing here reads/writes
-// anything but the existing tasks and users tables (no data is ever
-// deleted, reset, or reseeded by this). The old single-day-only Daily
-// Operations Report and its "Daily Email Report" settings/scheduler have
-// been removed per the 2026-09 request — no email report of any kind is
-// sent by this app anymore; this endpoint only ever returns data for the
-// in-app Reports screen (view + client-side print/PDF download).
+// Daily / Weekly / Monthly / Yearly / Custom-range Operations Report, scoped by
+// task creation date, so a past period always gives the same report. Read-only.
 route('GET', /^\/api\/reports\/summary$/, async (req,res) => {
   const auth = authenticate(req);
   if(!requirePerm(auth, res, 'reports.view', 'Reports access required.')) return;
@@ -1247,8 +1222,7 @@ route('PUT', /^\/api\/admin\/dashboard-cards$/, async (req,res) => {
 });
 
 // ---- Admin: Task Type Management ----
-// Also reachable by the Housekeeping role (2026-09 permission change) — see
-// requireTaskTypeAccess() above. No other /api/admin/* route is affected.
+// Also reachable by the Housekeeping role; see requireTaskTypeAccess() above.
 route('GET', /^\/api\/admin\/task-types$/, async (req,res) => {
   const auth = authenticate(req);
   if(!requireTaskTypeAccess(auth, res)) return;
@@ -1352,7 +1326,7 @@ route('POST', /^\/api\/admin\/rooms\/(\d+)\/(enable|disable)$/, async (req,res,p
   sendJSON(res, 200, { floors: CONFIG.listFloorsAdmin() });
 });
 
-// ---- Dashboard Image (NAS UI Redesign, 2026-09) ----
+// ---- Dashboard Image (NAS UI Redesign) ----
 // GET is available to every authenticated user (read-only) — the Home
 // screen's hero banner for ALL staff, not just Admin. PUT is Owner/Admin
 // only via requireAdmin(), which returns 403 to anyone else — this is
@@ -1363,7 +1337,7 @@ route('GET', /^\/api\/dashboard-image$/, async (req,res) => {
   const auth = authenticate(req);
   if(!auth) return sendJSON(res, 401, { error:'Not authenticated.' });
   // ?known=<updatedAt>: the app checks every minute / when it comes back to the
-  // front; send the (large) image only when it actually changed (2026-11).
+  // front; send the (large) image only when it actually changed.
   const known = new URL(req.url, 'http://x').searchParams.get('known');
   const row = db.prepare('SELECT updated_at FROM dashboard_image WHERE id=1').get();
   const current = row && row.updated_at != null ? String(row.updated_at) : '';
@@ -1380,7 +1354,7 @@ route('PUT', /^\/api\/admin\/dashboard-image$/, async (req,res) => {
 });
 
 /* ---------------------------------------------------------
-   Leave Request / Leave Management (2026-09)
+   Leave Request / Leave Management
    Every rule below is enforced HERE, independent of whatever the
    frontend shows or hides — a direct API call from any role that
    doesn't satisfy these checks gets 401/403, never a silent allow.
@@ -1557,7 +1531,7 @@ route('POST', /^\/api\/leave\/notifications\/read$/, async (req,res) => {
 });
 
 /* ===========================================================
-   Feature Expansion Plan — Phase 1 routes (2026-09-20)
+   Feature Expansion Plan — Phase 1 routes
    Every route below enforces its own role check server-side, the same
    principle used throughout this file: a direct API call from a role that
    doesn't satisfy the check gets 401/403, never a silent allow just
@@ -1844,7 +1818,7 @@ route('GET', /^\/api\/rooms\/scan\/([a-f0-9]+)$/, async (req,res,params) => {
 });
 
 /* ===========================================================
-   Feature Expansion Plan — Phase 2 routes (2026-09-20)
+   Feature Expansion Plan — Phase 2 routes
    Same principle as every route above and every Phase 1 route: each one
    enforces its own role check server-side, so a direct API call from a
    role the RBAC matrix doesn't grant gets 401/403 regardless of what the
@@ -2192,7 +2166,7 @@ route('GET', /^\/api\/admin\/escalation-log$/, async (req,res) => {
 
 
 /* ---------------------------------------------------------
-   WhatsApp Guest Services (2026-10)
+   WhatsApp Guest Services
    Public: Meta webhook (signature-checked on the RAW body — this handler
    reads the request stream itself instead of readBody()).
    Staff: Reception verification, linked numbers, inbox (Reception +
@@ -2351,9 +2325,9 @@ PROFILE.register({ route, authenticate, sendJSON, readBody, requireAdmin });
 PUSH.register({ route, authenticate, sendJSON, readBody });
 PUSH.start();
 PAYMENTS.register({ route, authenticate, sendJSON, readBody });
-// Management Dashboard (2026-12): a separate page at /management; MGMT_DASHBOARD=0 switches it off.
+// Management Dashboard: a separate page at /management; MGMT_DASHBOARD=0 switches it off.
 MGMT.register({ route, authenticate, sendJSON, readBody, liteConnected: PAYMENTS.isConnected });
-// Plans calendar (2026-12): shared Owner / Admin calendar at /plans; PLANS_CALENDAR=0 switches it off.
+// Plans calendar: shared Owner / Admin calendar at /plans; PLANS_CALENDAR=0 switches it off.
 PLANS.register({ route, authenticate, sendJSON, readBody });
 PAYMENTS.start();
 ROSTER.register({ route, authenticate, sendJSON, readBody });

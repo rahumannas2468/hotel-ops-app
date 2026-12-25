@@ -1,5 +1,5 @@
 /* =========================================================
-   Management Dashboard — page script (2026-12, Phase 1)
+   Management Dashboard — page script (Phase 1)
    Same sign-in as OPS (the OPS session token in this browser).
    Display + simple forms only; the server checks every permission.
 ========================================================= */

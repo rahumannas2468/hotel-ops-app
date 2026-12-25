@@ -1,6 +1,5 @@
 // Task-category flow (Reception -> Category -> Task Type, Fourth Floor
 // 401-406, Coffee Shop department) end-to-end regression.
-// Formalized from /tmp/category_test.js (18/18 passing this session).
 const { chromium } = require('playwright');
 const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./helpers/login');
 

@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Guest QR Services (2026-10, prototype)
+   Guest QR Services (prototype)
 
    A guest scans the QR sticker in the room -> https://<host>/g/<token>
    -> the guest page (public/guest/) shows that room, no login, no app.
@@ -29,8 +29,8 @@ const { db } = require('./db');
 const CONFIG = require('./config');
 const NOTIFY = require('./notify');
 const AUDIT = require('./audit');
-const PERMS = require('./permissions'); // role x permission matrix (2026-11)
-const PAYMENTS = require('./payments');   // Lite payment links (2026-11) — online payment of Coffee Shop orders
+const PERMS = require('./permissions'); // role x permission matrix
+const PAYMENTS = require('./payments');   // Lite payment links — online payment of Coffee Shop orders
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS guest_qr (
@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS guest_qr_scans (
 );
 `);
 
-// Coffee Shop order payment (2026-11), guarded ALTERs — older rows have none (confirm-by-phone orders).
+// Coffee Shop order payment, guarded ALTERs — older rows have none (confirm-by-phone orders).
 //   pay_method: ONLINE (Lite, paid before the order reaches the Coffee Shop) | ON_DELIVERY (cash / card at the door) | ROOM (charge to room)
 //   pay_status: ONLINE → AWAITING_PAYMENT, PAID, EXPIRED · ON_DELIVERY → COLLECT, PAID_CASH, PAID_CARD · ROOM → TO_POST, POSTED
 for(const [col, type] of [['pay_method', 'TEXT'], ['pay_status', 'TEXT'], ['pay_link_id', 'INTEGER'], ['pay_done_by', 'TEXT'], ['pay_done_at', 'INTEGER']]){
@@ -364,7 +364,7 @@ CREATE TABLE IF NOT EXISTS guest_menu (
 );
 CREATE TABLE IF NOT EXISTS guest_qr_settings (key TEXT PRIMARY KEY, value TEXT);
 `);
-// guest_menu.shop: added via guarded ALTER (Laundry, 2026-10). Existing rows are the Coffee Shop menu.
+// guest_menu.shop: added via guarded ALTER (Laundry). Existing rows are the Coffee Shop menu.
 if(!db.prepare('PRAGMA table_info(guest_menu)').all().some(c => c.name === 'shop')){
   db.exec("ALTER TABLE guest_menu ADD COLUMN shop TEXT NOT NULL DEFAULT 'coffee'");
 }

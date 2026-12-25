@@ -1,14 +1,6 @@
 'use strict';
-// Housekeeping Room Status (Feature Expansion Plan, Phase 2 #7, 2026-09-20).
-// Replaces the old "derive room status from whether an open Housekeeping
-// task exists for that room" guess with a real, explicitly-set status per
-// room — while keeping that same derivation as the fallback for any room
-// that has never been explicitly set (so a freshly-migrated database, with
-// zero rows in this new table, produces the exact same Room Status grid it
-// would have shown before this feature existed).
-//
-// Additive only (CREATE TABLE IF NOT EXISTS) — a brand new table, no ALTER
-// on rooms/tasks.
+// Housekeeping room status, set per room. A room that was never set falls back to
+// a status derived from its open Housekeeping tasks.
 const { db } = require('./db');
 const CONFIG = require('./config');
 const NOTIFY = require('./notify');

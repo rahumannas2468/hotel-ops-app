@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   In-room TV requests (2026-12, prototype)
+   In-room TV requests (prototype)
 
    The NAS Hotel Samsung TV app (Tizen web app, NASHotelTV) lets a guest send
    the same service requests as the room's Guest QR page — housekeeping,
@@ -21,7 +21,7 @@
 
    Scope:
    - free service requests (housekeeping, maintenance, reception);
-   - Coffee Shop orders (v2.3, 2026-12) — only when the Coffee Shop menu is
+   - Coffee Shop orders (v2.3) — only when the Coffee Shop menu is
      PUBLISHED in OPS, with the published names and prices; payment only
      "pay on delivery" or "charge to room" (no online payment on the TV);
      staff call the room to confirm, exactly like a Guest QR order;

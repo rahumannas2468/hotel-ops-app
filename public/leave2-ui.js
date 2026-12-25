@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Employee Self-Service Leave — Phase 3 UI (2026-10)
+   Employee Self-Service Leave — Phase 3 UI
    Takes over the LEAVE tab ONLY when /api/leave2/status says enabled;
    otherwise the existing Leave screens in app.js render as before.
    Every rule is enforced again on the server.

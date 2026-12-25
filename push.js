@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Lock-screen alerts — Web Push (2026-11)
+   Lock-screen alerts — Web Push
 
    Staff phones get a notification (with the phone's notification sound)
    for new tasks even when the screen is locked or the app is closed.
@@ -119,7 +119,7 @@ function onShiftNow(userId, now = Date.now()){
   return false;
 }
 
-/* ---------- task watcher + Uber-style repeating alerts (2026-11) ----------
+/* ---------- task watcher + Uber-style repeating alerts ----------
    Every new task for someone becomes an "alert" (task_alerts). An open alert
    rings on the lock screen (push) right away and again every ALERT_REPEAT_MS
    (default 1 minute), at most ALERT_MAX_SENDS times (default 5), until:

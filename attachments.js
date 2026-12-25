@@ -1,21 +1,6 @@
 'use strict';
-// File Attachments (Phase 1 Feature Expansion, 2026-09-20). A general-purpose
-// "attach a file to any record" primitive used by later Phase 2/3/4 features
-// (Incident Report, Asset Register, Purchase Requests, SOP Library, ...).
-//
-// Storage: the Feature Expansion Plan recommends object storage for this
-// table specifically (base64-in-SQLite is kept only for the two small,
-// already-proven, low-volume cases: tasks.photo and dashboard_image). This
-// deploy ships the SQLite-blob fallback first (zero new infrastructure, zero
-// new npm dependency, works immediately) so Phase 1 can go live today; the
-// storage backend is intentionally abstracted behind storeFile()/readFile()
-// so swapping in an S3-compatible bucket later (once one is provisioned) is
-// a change inside this file only — no route, no DB column, and no caller
-// anywhere else in the app needs to change.
-//
-// Schema is CREATE TABLE IF NOT EXISTS, exactly like every other feature
-// module (leave.js, config.js) — purely additive, nothing here ever touches
-// an existing table.
+// File attachments: attach a file to any record by entityType + entityId.
+// Files are stored as data URIs in SQLite; the size cap below bounds each row.
 const { db } = require('./db');
 
 db.exec(`

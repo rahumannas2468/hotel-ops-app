@@ -1,5 +1,5 @@
 /* =========================================================
-   Plans calendar — page script (2026-12)
+   Plans calendar — page script
    Same sign-in as OPS (the OPS session token in this browser).
    The server checks the plans.view permission on every request.
 ========================================================= */

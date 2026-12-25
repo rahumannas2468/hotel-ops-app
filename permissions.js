@@ -1,27 +1,14 @@
 'use strict';
-// Role x Permission matrix (2026-11). Every authorization rule that used to be
-// a hard-coded role check (`role === 'Reception'`, `canViewRoomStatus(role)`,
-// `MENU_EDIT_ROLES.includes(u.role)`, LEAVE_REQUESTER_ROLES, ...) is now a
-// named permission here, toggled per ROLE (every user of a role shares them)
-// from the Admin > Permissions screen.
+// Role x permission matrix, toggled per role from Admin > Permissions.
 //
-// What is deliberately NOT in this catalog (stays requireAdmin / Owner-Admin
-// only, no toggle, so nobody can be handed a way to grant themselves more):
-// user/login management, the Permissions screen and roles, and every system /
-// configuration setting that was requireAdmin before (dashboard cards, floors &
-// rooms, dashboard image, email, WhatsApp settings, Guest QR admin, room QR,
-// recurring tasks, escalation rules, checklist template editing, guest request
-// categories, leave types / leave admin, shifts and roster admin ...). The leave
-// approval chain (Accounts -> Manager -> Owner) and the roster
-// propose/approve flow keep their own role/stage identity on purpose, and
-// department-based behaviour (task queues, 9-hour rule, multi-staff, Guest QR
-// routing) stays department-based.
+// Not in this catalog on purpose, so nobody can be handed a way to grant
+// themselves more: user and login management, the Permissions screen, roles, and
+// system settings. Those stay Owner / Admin only (requireAdmin). The leave and
+// roster approval chains keep their own role checks, and department-based rules
+// (task queues, 9-hour rule, multi-staff, Guest QR routing) stay by department.
 //
-// Schema is additive only (CREATE TABLE IF NOT EXISTS) and seeded with
-// INSERT OR IGNORE from each catalog entry's defaults, which reproduce
-// exactly what the code did before this feature — so the first boot changes
-// nobody's access, and a catalog entry added later gets its default without
-// ever overwriting a toggle an Admin already changed.
+// Defaults are seeded with INSERT OR IGNORE, so a new catalog entry gets its
+// default without overwriting a toggle an Admin has changed.
 const { db } = require('./db');
 const SHARED = require('./shared-data');
 const AUDIT = require('./audit');
@@ -102,13 +89,13 @@ const CATALOG = [
   { key: 'leave.request', group: 'Leave', label: 'Submit leave requests', description: 'Request leave in the classic Leave tab (approvals keep their fixed Accounts → Manager → Owner chain; the Owner is never a requester).', defaults: on('Reception', 'Housekeeping', 'Maintenance', 'Coffee Shop', 'Laundry', 'Accounts'), adminValue: false },
   // ---- Checklists
   { key: 'checklist.templates_view', group: 'Checklists', label: 'View checklist templates', description: 'See the checkout inspection checklists (editing stays Admin-only).', defaults: on('Manager') },
-  // ---- Payments (Lite payment links, 2026-11)
+  // ---- Payments (Lite payment links)
   { key: 'payments.view', group: 'Payments', label: 'View payments', description: 'Open the Payments tab: payment links, who paid, today’s totals, and the “payment received” alert.', defaults: on('Reception', 'Accounts', 'Manager') },
   { key: 'payments.create', group: 'Payments', label: 'Create & send payment links', description: 'Create a Lite payment link for a guest, share it on WhatsApp, disable a waiting link.', defaults: on('Reception', 'Accounts') },
   { key: 'payments.refund', group: 'Payments', label: 'Refund payments', description: 'Refund a paid link in full or in part (Owner by default).', defaults: on() },
   { key: 'payments.collect', group: 'Payments', label: 'Coffee orders: mark paid on delivery', description: 'Mark a guest’s Coffee Shop order as paid in cash or by card at the door.', defaults: on('Coffee Shop', 'Reception', 'Accounts', 'Manager') },
   { key: 'payments.room_charge', group: 'Payments', label: 'Coffee orders: post room charges', description: 'See Coffee Shop orders the guest charged to the room and confirm each one is posted in Jaras.', defaults: on('Reception', 'Accounts') },
-  // ---- Management Dashboard (2026-12): a separate page (/management) for management only.
+  // ---- Management Dashboard: a separate page (/management) for management only.
   { key: 'mgmt.view', group: 'Management Dashboard', label: 'Open the Management Dashboard', description: 'Open the Management Dashboard window: overview, tasks, competitor rates and integrations status.', defaults: on('Manager') },
   { key: 'mgmt.revenue', group: 'Management Dashboard', label: 'See and enter hotel revenue', description: 'See revenue, occupancy, ADR and RevPAR, and enter the Night Audit figures by hand until Jaras is connected.', defaults: on('Manager') },
   { key: 'mgmt.competitors', group: 'Management Dashboard', label: 'Manage competitor rates', description: 'Add or remove competitor hotels and enter the rates seen for them and for NAS Hotel.', defaults: on('Manager') },
@@ -116,9 +103,9 @@ const CATALOG = [
   { key: 'mgmt.social', group: 'Management Dashboard', label: 'Social media figures', description: 'Type in follower / reach figures for TikTok, Snapchat, X, YouTube (Instagram and Facebook come from Meta once connected).', defaults: on('Manager') },
   { key: 'payments.reports', group: 'Management Dashboard', label: 'Payment reports', description: 'See daily / monthly online payment collections in the Management Dashboard and download them as CSV.', defaults: on('Manager', 'Accounts') },
   { key: 'integrations.manage', group: 'Management Dashboard', label: 'Manage integrations', description: 'See integration settings (connection status, last sync, errors). Secret keys are never shown.', defaults: on() },
-  // ---- Plans calendar (2026-12): shared management calendar at /plans (Owner / Admin; no other role by default).
+  // ---- Plans calendar: shared management calendar at /plans (Owner / Admin; no other role by default).
   { key: 'plans.view', group: 'Plans Calendar', label: 'Use the Plans calendar', description: 'Open the shared Plans calendar: add and edit plans, change their status (Planning, Processing, In progress, Done, On hold) and comment.', defaults: on() },
-// ---- Online Booking (2026-12): the hotel's own booking engine for the website (booking.js, /booking-admin/).
+// ---- Online Booking: the hotel's own booking engine for the website (booking.js, /booking-admin/).
 { key: 'booking.view', group: 'Online Booking', label: 'View online bookings', description: 'Open Online Booking: website bookings, availability and prices, and the new-booking alert.', defaults: on('Reception', 'Accounts', 'Manager') },
 { key: 'booking.act', group: 'Online Booking', label: 'Handle online bookings', description: 'Mark a website booking as entered in Jaras, and cancel a booking (refunds stay in Payments).', defaults: on('Reception') },
 { key: 'booking.rates', group: 'Online Booking', label: 'Rooms, prices & booking settings', description: 'Rooms for sale online, prices, date prices, closed dates, taxes, policy, and opening or closing online booking (Owner by default).', defaults: on() },

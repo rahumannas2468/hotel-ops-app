@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   3-Month Staff Roster — Phase 1 (2026-10, design v0.3)
+   3-Month Staff Roster — Phase 1 (design v0.3)
 
    Dated roster (today .. +92 days) that replaces editing the weekly
    pattern directly. Every change, even a single day, is a proposal:
@@ -8,7 +8,7 @@
      -> Owner approves (single, final step; Accounts is not involved)
      -> the live roster changes in ONE transaction.
    Until the Owner approves, the previously approved roster stays active.
-   Owner direct change (2026-11): an Owner / Admin who holds
+   Owner direct change: an Owner / Admin who holds
    roster.final_approve edits with the same screens; on submit the change is
    applied at once through the SAME activation path as an Owner approval
    (same checks, one transaction, an 'owner' approval row noted "Owner direct
@@ -156,12 +156,12 @@ CREATE INDEX IF NOT EXISTS idx_roster_shift_types_dept ON roster_shift_types(dep
 for(const [col, def] of [['leave_app_id', 'INTEGER'], ['leave_category', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(roster_assignments)').all().some(c => c.name === col)) db.exec(`ALTER TABLE roster_assignments ADD COLUMN ${col} ${def}`);
 }
-// 2026-11: leave / absence set directly on the schedule carries its type (additive columns).
+// leave / absence set directly on the schedule carries its type (additive columns).
 for(const t of ['roster_change_items', 'roster_history'])
   for(const col of ['old_category', 'new_category'])
     if(!db.prepare(`PRAGMA table_info(${t})`).all().some(c => c.name === col)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${col} TEXT`);
 
-/* Leave / absence types that can be set on the schedule (2026-11). The first six
+/* Leave / absence types that can be set on the schedule. The first six
    match the employee leave categories (leave2.js) by name. Marking a day here
    only records it on the schedule: it never touches leave balances. */
 const LEAVE_TYPES = [
@@ -610,7 +610,7 @@ function applyOwnerDirect(actor, row, body){
   return activate(actor, changeRow(id), items, v, { note: 'Owner direct change', overrideReason, direct: true });
 }
 
-/* ---------- Owner: weekly schedule (2026-11) ----------
+/* ---------- Owner: weekly schedule ----------
    The Owner sets one employee's Sunday..Saturday pattern. It is saved as the
    weekly pattern (used for days added after the 3-month window and for the
    Home screens) and applied at once, as an Owner direct change, to every

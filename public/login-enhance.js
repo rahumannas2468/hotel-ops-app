@@ -1,4 +1,4 @@
-/* NAS Hotel Ops — Login / Splash enhancement (2026-09)
+/* NAS Hotel Ops — Login / Splash enhancement
    Purely additive, visual-only layer, loaded AFTER app.js:
      1. Drives the Defaf Hospitality splash intro (fade in -> hold ->
         crossfade out) on page load. #loginScreen itself is always

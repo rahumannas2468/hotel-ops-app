@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   My Profile (2026-11)
+   My Profile
    - Every employee can change their own display name (applies at once,
      audited as user.rename_self) and their profile photo.
    - Birthday (day + month only, no year). On the day, everyone sees a

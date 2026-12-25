@@ -1,17 +1,7 @@
 'use strict';
-// Airport Pickup / Drop Tracker (Feature Expansion Plan, Phase 2 #29,
-// 2026-09-20). Parallels the existing task pattern structurally but is kept
-// as its own table (not a task) because a transport booking has its own
-// lifecycle/fields (flight number, scheduled time, vehicle notes) that don't
-// map cleanly onto the generic room/dept task shape, and Reception needs a
-// timeline view sorted by scheduled_at rather than a task queue. The
-// reminder ahead of scheduled time reuses the Phase 2 shared scheduler
-// (scheduler.js) and notify.js — the same infrastructure Recurring
-// Tasks (#20) and SLA Escalation (#21) introduce/use, per the plan's own
-// architecture note that #29 "parallels the existing task pattern... nothing
-// new structurally".
-//
-// Additive only (CREATE TABLE IF NOT EXISTS).
+// Airport pickup / drop tracker. Has its own table because a booking has a flight
+// number, a scheduled time and vehicle notes, and Reception needs it as a timeline.
+// Reminders use scheduler.js and notify.js.
 const { db } = require('./db');
 const NOTIFY = require('./notify');
 const SCHEDULER = require('./scheduler');

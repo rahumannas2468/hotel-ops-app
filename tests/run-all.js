@@ -1,16 +1,6 @@
-// Runs every *.spec.js in this folder, each against its OWN freshly
-// seeded database and server process.
-//
-// Why per-spec isolation: every seeded account is forced to change its
-// one-time temp password on first login (see server.js / db.js
-// seedIfEmpty()). category.spec.js, admin.spec.js, and regression.spec.js
-// all log in as the same shared accounts (saudi, nasser, ...) — if they
-// ran back-to-back against one shared database, the second spec would
-// try the now-stale original temp password and fail. This mirrors the
-// exact local testing pattern already proven reliable this session:
-// kill -> verify dead -> delete DB -> verify deleted -> start fresh ->
-// verify seeded -> run test -> repeat, each step awaited in sequence
-// rather than combined, which was found to be flaky when compounded.
+// Runs every *.spec.js in this folder, each against its own freshly seeded
+// database and server process. Specs log in as the same seeded accounts and must
+// change the temporary password on first login, so they cannot share a database.
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');

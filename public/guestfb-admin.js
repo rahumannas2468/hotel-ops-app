@@ -1,4 +1,4 @@
-/* Guest Feedback dashboard — Owner / Admin and Manager only (2026-10).
+/* Guest Feedback dashboard — Owner / Admin and Manager only.
    Star ratings and written reviews guests leave on completed Guest QR
    requests. The server refuses every other role (GET /api/admin/guest-feedback
    → 403); this screen is only the view. */

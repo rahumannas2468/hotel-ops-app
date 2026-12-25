@@ -1,5 +1,5 @@
 'use strict';
-// Document Expiry Reminder (Phase 1 Feature Expansion, 2026-09-20). Tracks
+// Document Expiry Reminder. Tracks
 // any expiring document (staff ID/Iqama, contract, license, insurance,
 // warranty, ...) and surfaces what's due soon. No scheduler needed for this
 // MVP — "due soon" is a passive query evaluated whenever the Admin screen

@@ -1,7 +1,6 @@
 // General regression sweep: task lifecycle (Accept assigns + starts the
-// timer immediately -> Complete — Task Timer Logic, 2026-09, removed the
-// separate START WORK step), Reports tab, Active Now widget, mobile
-// viewport rendering. Formalized from /tmp/regression_test.js.
+// timer immediately -> Complete), Reports tab, Active Now widget, mobile
+// viewport rendering.
 const { chromium, devices } = require('playwright');
 const { BASE_URL, launchOpts, readSeedPassword, login, makeLog } = require('./helpers/login');
 

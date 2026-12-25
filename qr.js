@@ -1,27 +1,7 @@
 'use strict';
-// QR Code per Room (Phase 1 Feature Expansion, 2026-09-20). Each room gets a
-// stable random scan token; scanning resolves it back to a room number for
-// a quick-action flow (e.g. jump straight to "New Task" pre-filled with that
-// room). Revocable per room (regenerating invalidates the old sticker).
-//
-// Scope note for this rollout: this ships the full backend (token issuance +
-// scan resolution) and an Admin screen listing every room's scan link. It
-// deliberately does NOT render a scannable QR barcode image in this pass —
-// generating a spec-correct QR bitmap from scratch (Reed-Solomon error
-// correction, mask pattern selection, format/version info) carries a real
-// risk of producing a code that LOOKS right but doesn't actually scan, and
-// this sandbox has no way to verify a rendered code against a real scanner.
-// Rather than ship something that might silently fail at the front desk,
-// the Admin screen gives each room's plain scan link/token to paste into
-// any QR-sticker print tool the property already uses. A verified in-app QR
-// renderer is a safe, fast follow-up once it can be tested against a real
-// device.
-//
-// rooms.qr_token: added via guarded ALTER TABLE on the `rooms` table (owned
-// by config.js) — the same cross-file-safe pattern already proven by every
-// other guarded ALTER in this app: PRAGMA table_info() + conditional ALTER
-// works against any table on the shared db handle regardless of which file
-// originally created it, and is a no-op on every boot after the first.
+// QR code per room: each room has a random scan token that resolves back to its
+// room number. Regenerating the token cancels the old sticker.
+// The Admin screen gives the plain scan link, not a QR image.
 const crypto = require('crypto');
 const { db } = require('./db');
 

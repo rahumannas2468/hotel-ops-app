@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Management Dashboard — Guest reviews (2026-12)
+   Management Dashboard — Guest reviews
 
    One list for Google reviews and OTA reviews (Booking.com, Agoda, Expedia,
    Trip.com, ...), with rating trends, complaint categories, replies and

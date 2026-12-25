@@ -4,8 +4,7 @@ name: Tests
 # This is deliberately separate from mobile-release.yml: an ordinary
 # content/business-logic change (shared-data.js, server.js, public/**)
 # should be verified here and then ship via Railway's own existing
-# auto-deploy — it must NOT trigger a mobile build. See mobile-release.yml
-# and /root/.claude/plans/snappy-painting-fern.md for the full rationale.
+# auto-deploy — it must NOT trigger a mobile build. See mobile-release.yml.
 
 on:
   push:

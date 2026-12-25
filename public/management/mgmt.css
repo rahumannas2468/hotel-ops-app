@@ -1,4 +1,4 @@
-/* Management Dashboard (2026-12) — NAS OPS colours; phone first, desktop from 1024 px. */
+/* Management Dashboard — NAS OPS colours; phone first, desktop from 1024 px. */
 :root{--blue:#002E6D;--blue2:#0F4C9B;--crepe:#DBA5AB;--bg:#F4F6FA;--line:#E3E7EF;--ink:#0F172A;--dim:#64748B;--good:#15803D;--bad:#B91C1C}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%}
@@ -70,7 +70,7 @@ h1{font-size:20px;margin:4px 0 2px}.sub{font-size:12.5px;color:var(--dim);margin
   .nav,.perPhone,.top .logo{display:none}
   #perTop{display:flex;margin-left:auto}
   .top{padding:14px 28px}
-  main{padding:22px 28px 40px}   /* full width of the window (2026-12) */
+  main{padding:22px 28px 40px}   /* full width of the window */
   h1{font-size:24px}
   .kp{grid-template-columns:repeat(4,1fr);gap:14px}
   .kp.five{grid-template-columns:repeat(5,1fr)}

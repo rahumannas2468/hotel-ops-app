@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Online Booking — NAS Hotel's own booking engine (2026-12)
+   Online Booking — NAS Hotel's own booking engine
 
    The hotel website (EN/AR) asks this server for availability and prices,
    creates a booking and sends the guest to Lite's hosted payment page
@@ -149,17 +149,17 @@ CREATE TABLE IF NOT EXISTS bk_bookings (
 CREATE INDEX IF NOT EXISTS idx_bk_bookings_dates ON bk_bookings(room_type, check_in, check_out);
 CREATE INDEX IF NOT EXISTS idx_bk_bookings_status ON bk_bookings(status);
 `);
-// Guest ID (2026-12): ID type + number, required for new website bookings (Shomoos / Jaras check-in).
+// Guest ID: ID type + number, required for new website bookings (Shomoos / Jaras check-in).
 for(const [col, type] of [['id_type', 'TEXT'], ['id_number', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }
 // Account / guest-cancel columns (owned by guest-accounts.js, created here too so either module can load first).
-// Breakfast add-on (2026-12): JSON {mode, persons, days[], unit, total} + its amount in halalas (included in total).
+// Breakfast add-on: JSON {mode, persons, days[], unit, total} + its amount in halalas (included in total).
 // voucher_token: secret in the guest's return link / email that opens the printable confirmation.
 for(const [col, type] of [['breakfast', 'TEXT'], ['breakfast_total', 'INTEGER'], ['voucher_token', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }
-// Manage booking (2026-12): guest arrival time + requests sent from the manage page (JSON list).
+// Manage booking: guest arrival time + requests sent from the manage page (JSON list).
 for(const [col, type] of [['guest_id', 'INTEGER'], ['cancelled_by_guest', 'INTEGER'], ['refund_due', 'INTEGER'], ['arrival_time', 'TEXT'], ['guest_requests', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }

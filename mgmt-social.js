@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Management Dashboard — Social media (2026-12)
+   Management Dashboard — Social media
 
    Followers, posts, reach and engagement for NAS Hotel's accounts, with a
    30-day change and a simple history chart.
