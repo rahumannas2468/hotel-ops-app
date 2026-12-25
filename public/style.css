@@ -1,7 +1,7 @@
 :root{
   /* ===== NAS Hotel brand colours =====
      Official palette: NAS Navy #002E6D, NAS Crepe/Pink #DBA5AB.
-     NAS UI Redesign (2026-09): moved from a dark, full-screen-photo theme
+     NAS UI Redesign: moved from a dark, full-screen-photo theme
      to a clean, premium, WHITE-first theme — white surfaces, soft pastel
      status colors, rounded cards, very subtle shadows. Class names below
      are kept identical to the previous dark theme wherever possible so
@@ -437,7 +437,7 @@ input[type="date"].text-input,input[type="time"].text-input{color-scheme:light;}
 .dash-img-default-note{font-size:11px;color:var(--text-faint);margin-top:6px;text-align:center;}
 .dash-img-meta{font-size:11px;color:var(--text-faint);margin-top:12px;text-align:center;}
 
-/* ===================== LEAVE MANAGEMENT (2026-09) =====================
+/* ===================== LEAVE MANAGEMENT =====================
    Reuses existing tokens/components throughout (NAS Navy/Crepe via
    --nas-blue/--nas-crepe, the same status color pairs the task screens
    already use, .um-card/.chip/.text-input/.banner-error/.empty-state) so
@@ -483,7 +483,7 @@ input[type="date"].text-input,input[type="time"].text-input{color-scheme:light;}
 .leave-report-row span:first-child{font-weight:700;color:var(--text);}
 .leave-report-row span:last-child{color:var(--text-dim);}
 
-/* HOUSEKEEPING MULTI-STAFF TASK ASSIGNMENT (2026-09)
+/* HOUSEKEEPING MULTI-STAFF TASK ASSIGNMENT
    Checkbox indicator for the New Task employee picker's multi-select mode
    (Housekeeping only — every other department still uses the plain
    .emp-pick-row it always has, unstyled here, so nothing changes for
@@ -499,7 +499,7 @@ input[type="date"].text-input,input[type="time"].text-input{color-scheme:light;}
 .assignee-row-meta{font-size:11px;color:var(--text-faint);margin-top:3px;}
 
 /* =========================================================
-   LOGIN / SPLASH SCREEN REDESIGN (2026-09)
+   LOGIN / SPLASH SCREEN REDESIGN
    Approved by the client after preview. Every selector below is scoped
    to #splashScreen / #loginScreen / their own children — nothing here
    redefines a class used elsewhere in the app (checked against app.js:
@@ -567,7 +567,7 @@ html.rm #splashScreen,html.rm .splash-mark,html.rm .splash-caption{transition-du
 .pw-toggle .icon-off{display:none;}
 .pw-toggle.is-visible .icon-on{display:none;}
 
-/* ===================== Feature Expansion Plan, Phase 2 (2026-09-20) ===================== */
+/* ===================== Feature Expansion Plan, Phase 2 ===================== */
 .emergency-btn{position:relative;width:36px;height:36px;border-radius:50%;background:var(--overdue-bg);border:1px solid var(--overdue);color:var(--overdue);display:flex;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer;font-size:16px;line-height:1;}
 .emergency-btn.pulse{animation:pulse 1.2s infinite;}
 .emergency-banner{position:fixed;top:0;left:0;right:0;z-index:400;background:var(--overdue);color:#fff;padding:12px 16px;box-shadow:var(--shadow-md);}
@@ -580,10 +580,10 @@ html.rm #splashScreen,html.rm .splash-mark,html.rm .splash-caption{transition-du
 .emergency-raise-form{padding-top:8px;}
 .emergency-raise-form .text-input{background:#fff;color:var(--text);}
 .pw-toggle.is-visible .icon-off{display:block;}
-/* WhatsApp Guest Services (2026-10): marks tasks that came from a guest's WhatsApp request */
+/* WhatsApp Guest Services: marks tasks that came from a guest's WhatsApp request */
 .badge-wa{background:#25D366;color:#fff;}
 
-/* My Profile (2026-11): photos and birthday greeting */
+/* My Profile: photos and birthday greeting */
 .av-img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;}
 .user-chip-avatar,.account-avatar{overflow:hidden;}
 .um-av{width:40px;height:40px;border-radius:50%;background:var(--nas-blue);color:#fff;font-weight:800;font-size:16px;display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;}

@@ -1,5 +1,5 @@
 'use strict';
-// Shift Handover (Phase 1 Feature Expansion, 2026-09-20). Outgoing staff
+// Shift Handover. Outgoing staff
 // leave notes + open items for the next shift in their department; incoming
 // staff acknowledge once they've read it. Deliberately simple: any
 // department colleague can acknowledge (no per-shift roster to match

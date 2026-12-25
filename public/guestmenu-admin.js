@@ -1,8 +1,8 @@
-/* Coffee Shop Menu — Ops screen (2026-10) for the Guest QR digital menu.
+/* Coffee Shop Menu — Ops screen for the Guest QR digital menu.
    Owner / Admin: edit names (EN/AR), descriptions, prices, categories,
    photos, show/hide, add items, publish. Manager and Coffee Shop staff:
    mark items available / sold out. The server enforces the same rules. */
-/* Laundry (2026-10): the same screen also manages the Laundry price list
+/* Laundry: the same screen also manages the Laundry price list
    (shop 'laundry'): Owner / Admin edits and publishes; Manager and Laundry
    staff mark items available / unavailable. */
 const GmState = { shop: 'coffee', data: null, error: null, cat: 'all', q: '', edit: null, adding: false, busy: false, confirm: '', loadConfirm: '' };

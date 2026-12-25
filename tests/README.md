@@ -1,10 +1,7 @@
 # NAS Hotel Ops — Automated Regression Suite
 
-Formalized from the Playwright scripts proven this session (59/59
-assertions passing: `category.spec.js` 18/18, `admin.spec.js` 21/21,
-`regression.spec.js` 20/20). Uses the `playwright` library directly
-rather than the `@playwright/test` runner — see the note at the top of
-`helpers/login.js` for why.
+Uses the `playwright` library directly rather than the `@playwright/test`
+runner.
 
 ## Running locally / in CI
 

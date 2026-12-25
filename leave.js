@@ -1,5 +1,5 @@
 'use strict';
-// Leave Request / Leave Management (added 2026-09).
+// Leave Request / Leave Management.
 //
 // Schema is created with CREATE TABLE IF NOT EXISTS (additive only,
 // exactly like db.js and config.js) — nothing here ever touches

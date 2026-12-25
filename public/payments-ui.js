@@ -1,5 +1,5 @@
 /* =========================================================
-   Payments tab — Lite payment links (2026-11)
+   Payments tab — Lite payment links
    List (today's totals + filters), New payment link, Link details.
    All rules are enforced server-side (payments.js); this file only draws.
 ========================================================= */

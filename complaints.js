@@ -1,18 +1,7 @@
 'use strict';
-// Guest Complaint Log (Phase 1 Feature Expansion, 2026-09-20). The "Guest
-// Complaint" task type already existed and already flows through the normal
-// task pipeline (creation, assignment, SLA timer, completion) — this module
-// only adds the two optional fields the plan calls for (a category, and the
-// guest's room number when it differs from the task's own room, e.g. a
-// complaint logged at the front desk about a stay in another room) plus a
-// reporting view grouped by category. No new task lifecycle, no new
-// permission model — everything about "who can act on a task" is already
-// enforced by canActOnTask()/requireAdmin() in server.js exactly as before.
-//
-// tasks.complaint_category / tasks.guest_room_no: added via guarded ALTER
-// TABLE, the exact same pattern db.js already uses for tasks.assigned_at
-// etc. — both columns are nullable, so every existing task row is completely
-// unaffected and every non-complaint task simply never sets them.
+// Guest complaint log: a complaint is an ordinary task with two optional extra
+// fields (a category, and the guest's room when it differs from the task's room)
+// plus a report grouped by category. Who can act on it is decided in server.js.
 const { db } = require('./db');
 
 const taskCols = db.prepare("PRAGMA table_info(tasks)").all().map(c => c.name);

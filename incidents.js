@@ -1,15 +1,8 @@
 'use strict';
-// Incident Report (Feature Expansion Plan, Phase 2 #11, 2026-09-20). A
-// lightweight, org-wide register any operational role can file from a
-// "Report Incident" quick-action — deliberately separate from the tasks
-// table (an incident isn't assigned/accepted/completed the way a task is;
-// it's opened and later resolved). Evidence photos/documents reuse the
-// Attachments module (#26) with entityType='incident'. A High severity
-// incident pushes immediately to Manager + Owner/Admin via the shared
-// notify.js module (Phase 2's generalized version of leave.js's
-// notify/notifyRole pattern).
-//
-// Additive only (CREATE TABLE IF NOT EXISTS).
+// Incident reports. Kept apart from tasks because an incident is opened and later
+// resolved, not assigned and completed. Photos and documents use attachments.js
+// with entityType='incident'. A High severity incident alerts Manager and
+// Owner / Admin at once.
 const { db } = require('./db');
 const NOTIFY = require('./notify');
 

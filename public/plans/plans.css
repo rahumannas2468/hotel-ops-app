@@ -1,4 +1,4 @@
-/* Plans calendar (2026-12) — NAS OPS colours; phone first, wide layout from 900 px. */
+/* Plans calendar — NAS OPS colours; phone first, wide layout from 900 px. */
 :root{--blue:#002E6D;--bg:#F4F6FA;--line:#E3E7EF;--ink:#0F172A;--dim:#64748B;
   --c-planning:#94A3B8;--b-planning:#F1F5F9;--c-processing:#3B82F6;--b-processing:#EAF2FF;--c-in_progress:#F59E0B;--b-in_progress:#FFF6E5;
   --c-done:#16A34A;--b-done:#E9F8EF;--c-on_hold:#DC2626;--b-on_hold:#FDECEC}

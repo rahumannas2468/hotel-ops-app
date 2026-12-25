@@ -1,17 +1,5 @@
-// Shared helpers for the NAS Hotel Ops Playwright regression suite.
-//
-// These scripts use the plain `playwright` library directly (not the
-// `@playwright/test` test-runner package) on purpose: this repo's own
-// automation sandbox has no npm registry egress, so `@playwright/test`
-// could not be installed or verified locally. `playwright` itself is
-// already available. This exact pattern (chromium.launch + a hand-rolled
-// pass/fail log) is what was proven reliable — 59/59 assertions passing
-// — across category_test.js, admin_test.js, and regression_test.js
-// during manual testing this session, so it's kept as-is here rather
-// than switched to an unverified dependency. GitHub Actions runners have
-// full registry access, so `@playwright/test` can be adopted later
-// without this constraint if a richer test runner (parallelism, HTML
-// reports, retries) is wanted.
+// Shared helpers for the Playwright regression suite. The specs use the plain
+// `playwright` library and a small pass/fail log, not `@playwright/test`.
 
 const fs = require('fs');
 

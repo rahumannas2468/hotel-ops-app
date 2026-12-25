@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Plans calendar (2026-12)
+   Plans calendar
 
    A shared calendar of management plans for the Owner / Admin accounts,
    opened from the OPS app as its own page (/plans). Looks like a Teams

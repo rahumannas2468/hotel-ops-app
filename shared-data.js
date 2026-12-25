@@ -12,16 +12,8 @@ const ALL_ROOMS = FLOORS.flatMap(f => f.rooms);
 
 const DEPARTMENTS = ['Reception','Housekeeping','Maintenance','Coffee Shop','Laundry','Accounts','Management'];
 
-// Task types are grouped into 4 top-level categories shown in the New
-// Task screen (Reception, Housekeeping, Maintenance, Coffee Shop) — the
-// category a task type belongs to IS its department (dept), so picking a
-// category on the client both narrows the type list AND fixes the task's
-// department in one step; no separate manual department picker is needed.
-// No task type below has ever been deleted — Food Delivery / Outside Food
-// Delivery / Room Service Delivery moved from Housekeeping to the new
-// Coffee Shop category (2026-09-04) since they are food/beverage/room
-// delivery tasks, not cleaning tasks; every other type kept its original
-// department.
+// Task types are grouped into the categories shown on the New Task screen. The
+// category is also the department, so picking one sets the task's department.
 const TASK_TYPES = [
   { name:'AC Problem', dept:'Maintenance' },
   { name:'Electrical Problem', dept:'Maintenance' },
@@ -43,7 +35,7 @@ const TASK_TYPES = [
   { name:'Lost & Found', dept:'Housekeeping' },
   { name:'Maintenance', dept:'Maintenance' },
   { name:'Other', dept:'Reception' },
-  // Laundry (2026-10): guest laundry orders from the Guest QR app and laundry pickups.
+  // Laundry: guest laundry orders from the Guest QR app and laundry pickups.
   { name:'Laundry Service', dept:'Laundry' },
 ];
 const DELIVERY_TYPES = ['Food Delivery','Outside Food Delivery','Room Service Delivery'];
@@ -56,14 +48,14 @@ const TASK_CATEGORIES = ['Reception','Housekeeping','Maintenance','Coffee Shop',
 const DAY_NAMES = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const DAY_NAMES_FULL = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 
-// 'Manager' added 2026-09 (Leave Management feature) as the 2nd of 3
+// 'Manager' is the 2nd of 3
 // required Leave approval stages (Accounts -> Manager -> Owner/Admin).
 // Like Owner/Admin it has no task work-queue of its own (see
 // ROLE_DEPARTMENT below) — it is an administrative/approval role only.
 const ROLES = ['Owner / Admin','Reception','Housekeeping','Maintenance','Coffee Shop','Laundry','Accounts','Manager'];
 const SLA_MIN = { Urgent: 15, Normal: 30 };
 
-// Leave Management (2026-09). Only these 5 operational roles can submit a
+// Leave Management. Only these 5 operational roles can submit a
 // Leave Request from the app — Accounts/Manager/Owner-Admin are the
 // approval chain, not requesters, so self-approval can never arise for
 // the two later stages. (An Accounts employee can still request leave;
@@ -82,7 +74,7 @@ const LEAVE_TYPES_DEFAULT = ['Annual Leave','Sick Leave','Emergency Leave','Unpa
 const LEAVE_APPROVAL_STAGES = ['accounts','manager','owner'];
 const LEAVE_STAGE_ROLE = { accounts:'Accounts', manager:'Manager', owner:'Owner / Admin' };
 
-// Housekeeping Multi-Staff Task Assignment (2026-09). Departments listed
+// Housekeeping Multi-Staff Task Assignment. Departments listed
 // here can have a task assigned to 2+ employees at once (see POST
 // /api/tasks in server.js), each tracked with their own
 // Assigned/Accepted/Completed status in the task_assignees table. Shipped
@@ -115,7 +107,7 @@ const ROLE_DEPARTMENT = {
   'Accounts': 'Accounts',
   'Manager': 'Management',
 };
-// Custom roles (2026-11, permissions.js) live in the database, not here —
+// Custom roles (permissions.js) live in the database, not here —
 // permissions.js registers a resolver at boot so departmentForRole() and
 // isValidRole() also answer for active custom roles (department comes from
 // the roles table). Built-in roles always answer from the fixed map above.

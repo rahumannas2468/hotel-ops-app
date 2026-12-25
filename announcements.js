@@ -1,5 +1,5 @@
 'use strict';
-// Announcements / Notice Board (Phase 1 Feature Expansion, 2026-09-20).
+// Announcements / Notice Board.
 // Owner/Admin (org-wide) or Manager (their own department only) publish a
 // notice; every active staff member sees it on Home. Unread tracking is a
 // tiny per-user "last read" timestamp rather than a fan-out notifications

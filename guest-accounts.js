@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Guest accounts for the hotel website (2026-12)
+   Guest accounts for the hotel website
 
    Guests can book without an account. With an account they get:
    sign in with Google or with email + password, saved details that fill

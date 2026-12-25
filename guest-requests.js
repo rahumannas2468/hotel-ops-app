@@ -1,16 +1,6 @@
 'use strict';
-// Guest Request Categories (Feature Expansion Plan, Phase 2 #28, 2026-09-20).
-// Mirrors config.js's proven Admin-editable task_types pattern exactly
-// (add/rename-by-recreate/enable-disable/reorder via sort_order) rather than
-// inventing a new CRUD shape. A Reception-originated guest request (any
-// task) can optionally be tagged with one of these categories — purely a
-// reporting/filter tag, the same relationship complaints.js's
-// complaint_category has to the Guest Complaint task type. No new task
-// lifecycle, no new permission model.
-//
-// tasks.guest_request_category: added via guarded ALTER TABLE, the same
-// pattern complaints.js/db.js already use — nullable, so every existing
-// task row is completely unaffected.
+// Guest request categories: an optional, Admin-editable tag on a task, used only
+// for filtering and reports (tasks.guest_request_category).
 const { db } = require('./db');
 
 function withTransaction(fn){

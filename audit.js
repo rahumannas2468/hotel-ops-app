@@ -1,17 +1,5 @@
 'use strict';
-// Audit Log (Phase 1 Feature Expansion, 2026-09-20). Write-only trail of who
-// did what, used by later approval-gated features (Purchase Requests,
-// High-Cost Maintenance) and for Owner/Admin compliance review.
-//
-// Additive only (CREATE TABLE IF NOT EXISTS), like every other feature
-// module. Scope of this rollout: logAudit() is called from the brand-new
-// Phase 1 routes added in this same deploy (attachments, announcements,
-// shift handovers, attendance corrections, documents, room QR) — the
-// existing, already-stable routes (users/tasks/leave) are deliberately left
-// unmodified in this pass so this deploy never changes the behavior of code
-// that is already live in production. Retrofitting logAudit() calls onto
-// those older routes later needs no schema change — it's purely additive
-// call-sites, same file, whenever that's wanted.
+// Audit log: a write-only trail of who did what, for Owner/Admin review.
 const { db } = require('./db');
 
 db.exec(`

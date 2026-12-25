@@ -1,10 +1,10 @@
-/* Guest QR Codes — Owner/Admin screen inside Ops (2026-10).
+/* Guest QR Codes — Owner/Admin screen inside Ops.
    Lists the 45 room QR codes for the guest services page, renders each code
    (vendored qrcode-generator, MIT), downloads single PNGs, prints all codes
    as branded A4 sheets (browser "Save as PDF"), enable / disable /
    regenerate, and shows 30-day scan and request counts. */
 const GqrState = { rooms: null, enabled: false, loading: false, error: null, busy: null };
-// Room TVs (2026-12): Samsung TV app -> same requests as the room's QR page (guesttv.js).
+// Room TVs: Samsung TV app -> same requests as the room's QR page (guesttv.js).
 const GtvState = { tvs: null, rooms: [], enabled: false, error: null };
 
 function gqrMatrix(text){

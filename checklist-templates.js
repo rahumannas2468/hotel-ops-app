@@ -1,20 +1,6 @@
 'use strict';
-// Room Inspection Checklist (Feature Expansion Plan, Phase 2 #8, 2026-09-20).
-// The checkout-inspection checklist already existed (POST
-// /api/tasks/:id/checklist in server.js, added earlier alongside Task Timer
-// Logic) and already stores whatever `items` object the client sends as
-// JSON — it never enforced a hardcoded shape server-side, so no server.js
-// change was even required to "accept dynamic item IDs". What was actually
-// hardcoded was the CLIENT: public/app.js rendered a fixed 7-item list. This
-// module gives an Admin a real, editable template (add/remove/reorder
-// items) that the client now renders instead of that fixed list — and,
-// critically, ships a DEFAULT_ITEMS fallback identical to the old hardcoded
-// list, so a database with zero configured templates (i.e. every existing
-// production install, right after this deploy) renders exactly the same
-// checklist as before. Nothing breaks until an Admin actively configures a
-// template.
-//
-// Additive only (CREATE TABLE IF NOT EXISTS).
+// Room inspection checklist templates, editable by an Admin.
+// The app shows the active template. With none configured, DEFAULT_ITEMS is used.
 const { db } = require('./db');
 
 function withTransaction(fn){

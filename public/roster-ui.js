@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   3-Month Staff Roster — Phase 1 UI (2026-10)
+   3-Month Staff Roster — Phase 1 UI
    Takes over the SHIFTS tab ONLY when /api/roster/status says enabled.
    Otherwise the legacy Shifts screen in app.js renders exactly as before.
    Reuses app.js helpers: api, escapeHtml, showToast, State, App.
@@ -19,7 +19,7 @@ const RosterState = {
 };
 const R_PRESETS = { M: ['07:00', '15:00'], E: ['15:00', '23:00'], N: ['23:00', '07:00'], D: ['07:00', '16:00'] };
 const R_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-// Leave / absence types (2026-11). The server sends the list in /api/roster/status; this copy is the fallback.
+// Leave / absence types. The server sends the list in /api/roster/status; this copy is the fallback.
 const R_LEAVE_FALLBACK = [
   ['ANNUAL', 'Annual Vacation', 'Vacation', '✈️'], ['SICK', 'Sick Leave', 'Sick', '🤒'], ['MEDICAL', 'Medical Leave', 'Medical', '⚕️'],
   ['EMERGENCY', 'Emergency Leave', 'Emergency', '⚠️'], ['EMERGENCY_VAC', 'Emergency Vacation', 'Emerg. Vac', '🚨'], ['UNPAID', 'Unpaid Leave', 'Unpaid', '⭕'],
@@ -139,7 +139,7 @@ function rChip(c, { times = false, pend = null } = {}){
   return '<span class="' + cls + '"' + title + '><span>' + lab + '</span><span style="font-weight:400">' + c.start + '→' + c.end + (c.overnight ? ' +1' : '') + '</span></span>';
 }
 /* ---------- Month view: readable shift names, 12-hour times and colours (display only) ---------- */
-// 2026-11: three groups by START time — Morning (4AM–11:59AM), Evening (12PM–5:59PM), Night (6PM–3:59AM).
+// three groups by START time — Morning (4AM–11:59AM), Evening (12PM–5:59PM), Night (6PM–3:59AM).
 // The old "Day" name is gone: a 7AM–4PM shift is a Morning shift. Each group has its own colour family
 // (Morning warm yellow, Evening orange, Night dark navy); every shift time inside it gets its own shade.
 const R_NAMES = { M: 'Morning', D: 'Morning', E: 'Evening', N: 'Night' };
@@ -149,7 +149,7 @@ const R_SHADES = {
   E: [['#FFDDC2', '#7F3410'], ['#FFCFAA', '#73300A'], ['#FDE3D2', '#8F2D12'], ['#FFC79E', '#6E2A04'], ['#FBD6BE', '#7E3F06'], ['#FFE8D6', '#8C3A14'], ['#F8C9AE', '#702810'], ['#FFD9B5', '#7F3B00'], ['#FCD0B8', '#7A2C0C'], ['#FFE1C9', '#84400E']],
   N: [['#26304D', '#E6EBFA'], ['#1E2A44', '#DCE4F7'], ['#2E2A55', '#E8E4FF'], ['#1E3A4C', '#DDEFF7'], ['#352A4A', '#EFE6FF'], ['#22323D', '#E3EEF5'], ['#2B2F3F', '#E9ECF5'], ['#18304A', '#D9E8F8']],
 };
-// 2026-12 (Owner): every Morning shift uses ONE colour (the first Morning shade) and every
+// every Morning shift uses ONE colour (the first Morning shade) and every
 // Evening shift uses ONE colour (the second Evening shade), so a group reads as one colour.
 // Night keeps its navy shades.
 const R_ONE = { M: R_SHADES.M[0], E: R_SHADES.E[1] };
@@ -177,7 +177,7 @@ function rDefs(){
   };
   Object.keys(R_PRESETS).forEach(k => add(R_PRESETS[k][0], R_PRESETS[k][1], null));
   (src || []).forEach(t => { if(t && t.start && t.end) add(t.start, t.end, t.dept); });
-  // 2026-11: every other shift time on the schedule gets its own colour too (no plain white "Other" boxes).
+  // every other shift time on the schedule gets its own colour too (no plain white "Other" boxes).
   if(data && data.cells) Object.keys(data.cells).forEach(u => Object.values(data.cells[u] || {}).forEach(c => { if(c && c.kind === 'SHIFT' && c.start && c.end) add(c.start, c.end, null); }));
   const dur = (x) => (rMins(x.end) - rMins(x.start) + 1440) % 1440;
   const list = Object.values(map).sort((a, b) => rOrder(a.start) - rOrder(b.start) || dur(a) - dur(b));
@@ -236,7 +236,7 @@ function rUsualShift(userId, days){
     const k = c.start + '-' + c.end; cnt[k] = (cnt[k] || 0) + 1; if(!best || cnt[k] > cnt[best.k]) best = { k, c }; });
   return best;
 }
-/* Staff order in the grid (2026-11): inside each department, earliest start first
+/* Staff order in the grid: inside each department, earliest start first
    (the hotel day runs 04:00 -> 03:59, so 7AM, 8AM, 9AM ... 11PM). With a date
    tapped, that day's start decides; otherwise the person's usual shift.
    OFF, then leave, then no schedule go last. Departments keep their order. */
@@ -381,7 +381,7 @@ function renderRosterScreen(force){
   if(v === 'month' || v === 'week') h += rSheetHtml() + rReviewHtml();
   // Keep the sideways scroll of the Month / Week grid when the screen is re-drawn
   // (the app refreshes every few seconds, and tapping a day re-draws too). It resets
-  // only when the user changes view or moves to another month / week (2026-12).
+  // only when the user changes view or moves to another month / week.
   const scrollKey = v + '|' + (v === 'month' ? RosterState.monthStart : v === 'week' ? RosterState.weekStart : '');
   const keep = [...main.querySelectorAll('.rs-scroll')].map(e => e.scrollLeft);
   const sameView = RosterState._scrollKey === scrollKey;
@@ -435,7 +435,7 @@ function rGrid(days, { times = false, month = false } = {}){
   return h + '</tbody></table></div>';
 }
 /* ---------- Manager edit mode: tap cells, then send all changes to the Owner in one go ----------
-   Owner direct change (2026-11): the Owner (final approver) uses the same edit mode; saving applies at once.
+   Owner direct change: the Owner (final approver) uses the same edit mode; saving applies at once.
    A proposer who is not the Manager may only edit staff of their own department (perms.editDepts). */
 function rDirect(){ const st = RosterState.status; return !!(st && st.perms.ownerDirect); }
 function rCanEditDept(dept){ const p = RosterState.status.perms; return !p.editDepts || p.editDepts.includes(dept); }
@@ -469,7 +469,7 @@ function rSheetHtml(){
   h += '<button class="rs-opt' + (now && now.kind === 'OFF' ? ' on' : '') + '" onclick="App.rSetCell({kind:\'OFF\'})"><b>OFF</b><span>day off</span></button></div>';
   const cs = (now && now.kind === 'SHIFT') ? now : { start: '', end: '' };
   h += '<div class="rs-note" style="margin-top:12px">Other time</div><div class="rs-row"><input id="rsCS" type="time" class="rs-in" value="' + cs.start + '"> – <input id="rsCE" type="time" class="rs-in" value="' + cs.end + '"><button class="rs-btn pri" onclick="App.rSetCustom()">Set</button></div>';
-  // Leave / absence (2026-11): pick a type, then the last day (one day by default).
+  // Leave / absence: pick a type, then the last day (one day by default).
   const lv = sh.leave || null, end = RosterState.status.horizonEnd;
   h += '<div class="rs-note" style="margin-top:14px">Leave / absence</div><div class="rs-lopts">';
   rLeaveTypes().forEach(t => { const on = lv ? lv === t.code : (now && now.kind === 'LEAVE' && rLeaveName(now) === t.name);
@@ -865,7 +865,7 @@ function rStaffingHtml(){
   return h + '</div>';
 }
 
-// Owner: one employee's Sunday..Saturday pattern, applied from tomorrow (2026-11).
+// Owner: one employee's Sunday..Saturday pattern, applied from tomorrow.
 const R_WDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function rWeeklyHtml(){
   const w = RosterState.weekly; if(!w.staff) return '<div class="rs-note">Loading…</div>';

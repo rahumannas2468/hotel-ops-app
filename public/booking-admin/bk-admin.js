@@ -1,5 +1,5 @@
 /* =========================================================
-   Online Booking — Booking Manager page (2026-12)
+   Online Booking — Booking Manager page
    Same sign-in as OPS (the OPS session token in this browser).
    Display + forms only: the server (booking.js) checks every permission
    and calculates every price.

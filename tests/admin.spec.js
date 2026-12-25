@@ -1,6 +1,5 @@
 // Admin Management dashboard: role-based access, password reset flow,
 // role/department change, disable/enable, add-employee — end-to-end.
-// Formalized from /tmp/admin_test.js (21/21 passing this session).
 const { chromium } = require('playwright');
 const { launchOpts, readSeedPassword, login, makeLog } = require('./helpers/login');
 

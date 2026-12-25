@@ -1,5 +1,5 @@
 'use strict';
-// WhatsApp Guest Services — outbound messages (2026-10).
+// WhatsApp Guest Services — outbound messages.
 // WA_SEND_MODE=mock (default): nothing leaves the server, every message is
 // stored in wa_outbox (used by the built-in simulator and the test suite).
 // WA_SEND_MODE=live: Meta WhatsApp Cloud API. The access token is read from

@@ -81,7 +81,7 @@ function isHousekeeping(){ return !!(State.me && State.me.dept === 'Housekeeping
 function canManageTaskTypes(){ return isAdmin() || can('task_types.manage'); }
 function canCreateTasks(){ return can('tasks.create'); } // ON for every role by default
 
-// ---- Leave Management (2026-09) ----
+// ---- Leave Management ----
 // Who can submit a Leave Request — the 5 operational roles the feature
 // spec lists (server.js independently enforces the same list; this is
 // purely for what the UI shows).
@@ -199,7 +199,7 @@ function activeShiftTodayLabel(employee, now){
   now = now || new Date(State.now);
   return shiftLabel(employee.schedule[now.getDay()]);
 }
-// Housekeeping Multi-Staff Task Assignment (2026-09) helpers. A multi-staff
+// Housekeeping Multi-Staff Task Assignment helpers. A multi-staff
 // task (t.assignees.length>0) has t.assignedId===null, so every place that
 // used to read t.assignedId alone now also checks t.assignees — see each
 // call site below for why. None of this changes a single-assignee task's
@@ -244,7 +244,7 @@ function activeNowList(){
 /* =========================================================
    TASK HELPERS
 ========================================================= */
-// Task Timer Logic (2026-09): the working timer starts the moment an
+// Task Timer Logic: the working timer starts the moment an
 // employee is assigned (t.assignedAt), and a task is OVERDUE once "now"
 // passes t.dueAt (assignedAt + that Task Type's Expected Completion Time,
 // snapshotted at assignment time — see server.js). Historical tasks from
@@ -311,7 +311,7 @@ function computeDashStats(){
 function notificationCount(){
   return State.tasks.filter(t => t.status!=='COMPLETED' && isTaskOverdue(t)).length;
 }
-// Housekeeping Multi-Staff Task Assignment (2026-09): a multi-staff task's
+// Housekeeping Multi-Staff Task Assignment: a multi-staff task's
 // overall status (t.status) reflects the WHOLE team — it can still say
 // IN_PROGRESS while THIS employee has already personally completed their
 // part, or vice versa. Every per-employee stat below must reflect this
@@ -358,15 +358,9 @@ function computeEmpStats(empId, range){
   const rate = list.length ? Math.round((completed.length/list.length)*100) : 0;
   return { assigned:list.length, completed:completed.length, pending:pending.length, inprogress:inprog.length, overdue:overdue.length, rate, avgResp, avgRes, list };
 }
-// Renders the 6 dashboard cards using the Admin-configured display name,
-// visibility and order (DASHBOARD_CARDS, loaded from /api/constants) while
-// the number shown for each card always comes straight from `stats`
-// (computeDashStats() — always real, live task data). Admin can rename,
-// hide, and reorder cards but can never change what a card counts.
-// Icon glyph shown in each stat card's colored icon square. Purely
-// decorative labeling of the existing fixed keys — does not affect what a
-// card counts (that's still driven entirely by `stats`, computed from live
-// task data in computeDashStats()).
+// Renders the 6 dashboard cards with the Admin's names, visibility and order
+// (DASHBOARD_CARDS). What each card counts is fixed in computeDashStats().
+// The icons are decorative.
 const STAT_CARD_ICONS = {
   total:'📋', completed:'✅', pending:'⏳', inprogress:'🔄', overdue:'⚠️', urgent:'🔥',
 };
@@ -427,7 +421,7 @@ function taskCardHtml(t){
       +'<div><div class="task-room-lbl">ROOM</div><div class="task-room">'+t.room+'</div></div>'
       +'<div class="badge-row">'
         +(t.priority==='Urgent' && t.status!=='COMPLETED' ? '<span class="badge badge-urgent">URGENT</span>' : '')
-        +(t.createdBy==='whatsapp' ? '<span class="badge badge-wa">WHATSAPP</span>' : '') // WhatsApp Guest Services (2026-10)
+        +(t.createdBy==='whatsapp' ? '<span class="badge badge-wa">WHATSAPP</span>' : '') // WhatsApp Guest Services
         +statusBadge(t)
       +'</div>'
     +'</div>'
@@ -581,7 +575,7 @@ function renderNewTaskBody(){
   html += '<div class="field-label">5. Short Description <span style="opacity:.6;font-weight:600;">(optional)</span></div>';
   html += '<textarea placeholder="e.g. Guest says AC is not cooling" oninput="App.setDraftDesc(this.value)">'+escapeHtml(d.description||'')+'</textarea>';
 
-  // Housekeeping Multi-Staff Task Assignment (2026-09): only a department
+  // Housekeeping Multi-Staff Task Assignment: only a department
   // listed in MULTI_STAFF_DEPTS gets the checkbox multi-select below — every
   // other department renders the exact same single-select row it always
   // has (App.selectDraftEmployee), so nothing changes for them at all.
@@ -627,7 +621,7 @@ function auditItem(label, value, empty){
   return '<div class="audit-item"><div class="k">'+label+'</div><div class="v'+(empty?' empty':'')+'">'+value+'</div></div>';
 }
 
-// Housekeeping Multi-Staff Task Assignment (2026-09): one row per assigned
+// Housekeeping Multi-Staff Task Assignment: one row per assigned
 // employee, each with their OWN Assigned/Accepted/Completed pill and,
 // visible only to that employee (or Owner/Admin — same override pattern
 // used everywhere else in this app), their own Accept/Complete button.
@@ -794,7 +788,7 @@ function renderCompleteFormBody(id){
   return html;
 }
 
-// Housekeeping Multi-Staff Task Assignment (2026-09): one employee
+// Housekeeping Multi-Staff Task Assignment: one employee
 // completing their OWN part of a multi-staff task — same note-required
 // shape as the legacy single-assignee complete form, but posts to
 // /api/tasks/:id/assignees/:userId/complete and never touches task.status
@@ -1257,7 +1251,7 @@ function renderEditShiftBody(empId){
 /* =========================================================
    ACCOUNT MODAL
 ========================================================= */
-/* ---------- My Profile (2026-11): photos, own name, birthday ---------- */
+/* ---------- My Profile: photos, own name, birthday ---------- */
 let Photos = {};          // userId -> data URL, loaded from /api/photos
 let PhotosSig = null;     // which photoAt values Photos was loaded for
 let BdayState = { date: null, people: [], at: 0 };
@@ -2110,7 +2104,7 @@ function getAudioCtx(){
 }
 // Autoplay policies require a user gesture before sound can play; this
 // primes the AudioContext on the first tap/click anywhere in the app.
-// 2026-11: phones suspend audio again when the app goes to the background,
+// phones suspend audio again when the app goes to the background,
 // so every tap re-primes it (not just the first one); a silent buffer makes
 // iPhone Safari actually unlock it.
 let audioPrimed = false;
@@ -2127,7 +2121,7 @@ document.addEventListener('visibilitychange', () => {
   App.loadDashboardImagePublic();
   checkAppVersion(true);
 });
-/* ---------- App version: reload by itself after a deploy (2026-11) ---------- */
+/* ---------- App version: reload by itself after a deploy ---------- */
 let AppVersion = null, AppVersionCheckedAt = 0;
 async function checkAppVersion(force){
   if(!force && Date.now() - AppVersionCheckedAt < 60000) return;
@@ -2147,7 +2141,7 @@ async function checkAppVersion(force){
   }catch(e){}
 }
 
-/* ---------- Lock-screen alerts (Web Push, 2026-11) ---------- */
+/* ---------- Lock-screen alerts (Web Push) ---------- */
 let PushState = { supported: ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window), enabled: false, on: false, msg: '' };
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = () => (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
@@ -2213,7 +2207,7 @@ function showNewTaskBanner(tasks){
   newTaskBannerTimer = setTimeout(() => el.classList.remove('show'), 8000);
 }
 
-/* ---------- Uber-style incoming task alert (2026-11) ----------
+/* ---------- Uber-style incoming task alert ----------
    Full-screen card that keeps ringing until the person taps Accept (department
    task / team task), Got it (task given to them) or Not now. The server keeps
    the list (/api/alerts/mine), so the same alert also repeats on the lock
@@ -2238,7 +2232,7 @@ const Incoming = { enabled: false, list: [], ringTimer: null, tickTimer: null, b
 function incFmt(ms){ const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 async function loadIncoming(){
   if(!AUTH_TOKEN || !State.me){ Incoming.list = []; renderIncoming(); return; }
-  let pays = []; // Payments (2026-11): "payment received" cards come first
+  let pays = []; // Payments: "payment received" cards come first
   if(can('payments.view')){ try{ pays = ((await api('GET', '/api/payments/alerts')).alerts || []).map(p => Object.assign({ kind: 'PAYMENT' }, p)); }catch(e){} }
   try{ const r = await api('GET', '/api/alerts/mine'); Incoming.enabled = !!r.enabled; Incoming.list = pays.concat(r.alerts || []); }catch(e){ Incoming.list = pays; renderIncoming(); return; }
   if(Incoming.pending){ const p = Incoming.pending; Incoming.pending = null;
@@ -2351,10 +2345,10 @@ async function refreshData(){
       fetchedTasks.forEach(t => seenTaskIds.add(t.id));
       tasksSeeded = true;
     } else {
-      // Housekeeping Multi-Staff Task Assignment (2026-09): every assigned
+      // Housekeeping Multi-Staff Task Assignment: every assigned
       // employee gets this same alert, not just a single assignedId — a
       // multi-staff task lists each of them in t.assignees instead.
-      // 2026-11: also new, not-yet-assigned tasks for my own department
+      // also new, not-yet-assigned tasks for my own department
       // (the department pool), unless I created the task myself.
       const newlyAssignedToMe = fetchedTasks.filter(t =>
         !seenTaskIds.has(t.id) && State.me && (
@@ -2363,7 +2357,7 @@ async function refreshData(){
           (!t.assignedId && !(t.assignees && t.assignees.length) && t.status === 'NEW' && t.dept && t.dept === State.me.dept && t.createdBy !== State.me.id)
         ));
       fetchedTasks.forEach(t => seenTaskIds.add(t.id));
-      // 2026-11: with lock-screen alerts on, the full-screen ringing card (loadIncoming) replaces this one-off chime.
+      // with lock-screen alerts on, the full-screen ringing card (loadIncoming) replaces this one-off chime.
       if(newlyAssignedToMe.length && !Incoming.enabled){
         playChime();
         showNewTaskBanner(newlyAssignedToMe);
@@ -2390,7 +2384,7 @@ async function refreshData(){
   const activeId = document.activeElement && document.activeElement.id;
   const typingInTaskTypeForm = activeId === 'ttNameInput' || activeId === 'ttSlaMinInput';
   // Same class of bug, same fix, for the Leave Request / Reject-reason
-  // forms added 2026-09 — see the comment above.
+  // forms; see the comment above.
   const typingInLeaveForm = activeId === 'leaveReasonInput' || activeId === 'leaveNotesInput' || activeId === 'leaveRejectReasonInput' || activeId === 'leaveTypeNameInput';
   // Admin > Permissions: search box / new-role name (permissions-ui.js).
   const typingInPermForm = activeId === 'permSearch' || activeId === 'permRoleName' || activeId === 'adminNameInput';
@@ -2420,13 +2414,13 @@ const App = {
     App.switchTab('tasks');
   },
   closeModal(){ hideModal(); },
-  // Management Dashboard (2026-12): a separate page; a new window/tab so OPS stays open behind it.
+  // Management Dashboard: a separate page; a new window/tab so OPS stays open behind it.
   openMgmt(){ const w = window.open('/management', '_blank'); if(!w) location.href = '/management'; },
-  // Online Booking (2026-12): Booking Manager (website bookings, prices, availability, offers) in its own window.
+  // Online Booking: Booking Manager (website bookings, prices, availability, offers) in its own window.
   openLobbyMusic(){location.href='/lobby.html';},
   openBooking(){ const w = window.open('/booking-admin/index.html', '_blank'); if(!w) location.href = '/booking-admin/index.html'; },
   openPlans(){ const w = window.open('/plans', '_blank'); if(!w) location.href = '/plans'; },
-  // NAS Kitchen Hub (2026-12): opens in its own window, same sign-in.
+  // NAS Kitchen Hub: opens in its own window, same sign-in.
   openKitchen(){ const w = window.open('/kitchen.html', '_blank'); if(!w) location.href = '/kitchen.html' },
 
   // ---- REPORTS (Owner/Admin only) ----
@@ -2744,7 +2738,7 @@ const App = {
     }catch(e){ showToast(e.message); }
   },
 
-  // ---- HOUSEKEEPING MULTI-STAFF TASK ASSIGNMENT (2026-09) ----
+  // ---- HOUSEKEEPING MULTI-STAFF TASK ASSIGNMENT ----
   async acceptAssignee(taskId, userId){
     try{
       await api('POST','/api/tasks/'+taskId+'/assignees/'+userId+'/accept');
@@ -3050,16 +3044,9 @@ const App = {
   ttSetForm(key,val){
     if(!AdminConfigState.ttForm) AdminConfigState.ttForm = {name:'',category:'',slaMin:30};
     AdminConfigState.ttForm[key] = val;
-    // Root cause of the 2026-09 "keyboard closes after every character"
-    // bug: renderAdminScreen() does a full `#mainArea.innerHTML = ...`
-    // rebuild, which destroys and recreates every DOM node in Task Type
-    // Management, including whichever <input> the user is actively typing
-    // into. That drops focus immediately, which is exactly what closes
-    // the mobile/PWA virtual keyboard after a single keystroke. The name
-    // and SLA-minutes fields are plain, uncontrolled inputs — the browser
-    // already shows what was typed without any re-render — so both must
-    // skip it. Only re-render for changes that need a visual update the
-    // input itself can't show, like the selected category chip.
+    // Do not re-render while typing in these two fields: renderAdminScreen()
+    // rebuilds #mainArea, which drops focus and closes the phone keyboard after
+    // every character. Only the category chips need the re-render.
     if(key==='name' || key==='slaMin') return;
     renderAdminScreen();
   },
@@ -3242,7 +3229,7 @@ const App = {
   // ---- DASHBOARD IMAGE (public — every logged-in user, read-only) ----
   async loadDashboardImagePublic(){
     try{
-      // 2026-11: only download the photo again when the Admin changed it.
+      // only download the photo again when the Admin changed it.
       State.dashboardImageCheckedAt = Date.now();
       const known = State.dashboardImageLoaded ? String((State.dashboardImage && State.dashboardImage.updatedAt) || '') : null;
       const res = await api('GET','/api/dashboard-image' + (known !== null ? '?known=' + encodeURIComponent(known) : ''));
@@ -3255,7 +3242,7 @@ const App = {
 };
 
 /* =========================================================
-   LEAVE MANAGEMENT (added 2026-09)
+   LEAVE MANAGEMENT
    Self-contained section: its own state object, its own render
    functions, and its own App methods (added via Object.assign below so
    the huge existing `App` object literal above never has to be touched).
@@ -3758,7 +3745,7 @@ Object.assign(App, {
 });
 
 /* =========================================================
-   OPS HUB — Feature Expansion Plan, Phase 1 (2026-09-20)
+   OPS HUB — Feature Expansion Plan, Phase 1
    Attendance, Announcements, Shift Handover, Staff Availability, Guest
    Complaint Log (report view), Document Expiry Reminder, Audit Log, and
    Room QR Codes — one new bottom-nav tab, following the exact same
@@ -3773,7 +3760,7 @@ Object.assign(App, {
 ========================================================= */
 const OpsState = {
   view: 'hub', // 'hub'|'attendance'|'announcements'|'announceCompose'|'handover'|'handoverForm'|'availability'|'complaints'|'documents'|'documentForm'|'auditLog'|'roomQr'
-  //   Phase 2 (2026-09-20): |'notifications'|'roomStatus'|'checklistTemplates'
+  //   Phase 2: |'notifications'|'roomStatus'|'checklistTemplates'
   //   |'lostFound'|'incidents'|'incidentForm'|'transport'|'transportForm'
   //   |'guestRequestCategories'|'recurringTasks'|'recurringTaskForm'|'escalationRules'|'escalationRuleForm'
   unread: 0,
@@ -3789,7 +3776,7 @@ const OpsState = {
   auditLog: { entries:null, loading:false, error:null },
   roomQr: { rooms:null, loading:false, error:null },
 
-  /* ---- Feature Expansion Plan, Phase 2 (2026-09-20) ---- */
+  /* ---- Feature Expansion Plan, Phase 2 ---- */
   notifications: { list:null, loading:false, error:null },
   roomStatus: { rooms:null, loading:false, error:null, filter:'ALL' },
   checklistTemplates: { templates:null, loading:false, error:null, newName:'', newItemDraft:{} },
@@ -3856,13 +3843,13 @@ function renderOpsScreen(){
   if(OpsState.view==='recurringTaskForm') return renderOpsRecurringTaskForm();
   if(OpsState.view==='escalationRules') return renderOpsEscalationRules();
   if(OpsState.view==='escalationRuleForm') return renderOpsEscalationRuleForm();
-  // WhatsApp Guest Services (2026-10) — screens live in whatsapp-ui.js
+  // WhatsApp Guest Services — screens live in whatsapp-ui.js
   if(String(OpsState.view).startsWith('wa') && typeof renderWaScreen === 'function') return renderWaScreen();
-  // Guest QR Codes (2026-10) — screen lives in guestqr-admin.js
+  // Guest QR Codes — screen lives in guestqr-admin.js
   if(OpsState.view === 'gqr' && typeof renderGqrScreen === 'function') return renderGqrScreen();
-  // Guest Feedback (2026-10) — Owner/Admin + Manager only; screen in guestfb-admin.js
+  // Guest Feedback — Owner/Admin + Manager only; screen in guestfb-admin.js
   if(OpsState.view === 'gfb' && typeof renderGfbScreen === 'function') return renderGfbScreen();
-  // Coffee Shop Menu (2026-10) — Guest QR digital menu; screen in guestmenu-admin.js
+  // Coffee Shop Menu — Guest QR digital menu; screen in guestmenu-admin.js
   if(OpsState.view === 'gm' && typeof renderGmScreen === 'function') return renderGmScreen();
   return renderOpsHub();
 }
@@ -3870,12 +3857,12 @@ function renderOpsScreen(){
 function renderOpsHub(){
   let html = '<div class="section-title" style="margin-top:4px;">Ops</div>';
   html += '<div class="admin-hub-list">';
-  // Management Dashboard (2026-12): opens in its own window; phone or desktop layout by screen size.
+  // Management Dashboard: opens in its own window; phone or desktop layout by screen size.
   if(can('mgmt.view')) html += adminHubCardHtml('📈','Management Dashboard','Revenue, payments, competitor rates · opens in a new window','App.openMgmt()');
     if(isAdmin()) html += adminHubCardHtml('🎵','Lobby Music · موسيقى البهو','Playlists · Prayer times · Pair player','App.openLobbyMusic()');
     if(can('booking.view')) html += adminHubCardHtml('🛏️','Online Booking','Website bookings, prices, availability, offers & coupons · opens in a new window','App.openBooking()');
   if(can('plans.view')) html += adminHubCardHtml('📅','Plans calendar','Shared plans for Owner / Admin · opens in a new window','App.openPlans()');
-  // NAS Kitchen Hub (2026-12): card only for accounts with a Kitchen role (checked once per sign-in via /api/kc/access).
+  // NAS Kitchen Hub: card only for accounts with a Kitchen role (checked once per sign-in via /api/kc/access).
   if(window.__kcTok !== AUTH_TOKEN){ window.__kcTok = AUTH_TOKEN; window.__kcRole = null; fetch('/api/kc/access', { headers: AUTH_TOKEN ? { 'Authorization': 'Bearer ' + AUTH_TOKEN } : {} }).then(r => r.ok ? r.json() : null).then(d => { if(d && d.role){ window.__kcRole = d.role; if(State.activeTab === 'ops') renderMain() } }).catch(() => {}) }
   if(window.__kcRole) html += adminHubCardHtml('\u{1F373}','Kitchen Hub','Kitchen, coffee shop, purchasing, invoices, stock \u00b7 opens in a new window','App.openKitchen()')
   html += adminHubCardHtml('🕒','Attendance','Check in / check out','App.opsOpenAttendance()');
@@ -3928,7 +3915,7 @@ function renderOpsHub(){
   if(isAdmin() || can('escalation.log')){
     html += adminHubCardHtml('⏱️','SLA Escalation Rules','Auto-notify a role when a task runs overdue','App.opsOpenEscalationRules()');
   }
-  // WhatsApp Guest Services (2026-10) — see whatsapp-ui.js
+  // WhatsApp Guest Services — see whatsapp-ui.js
   if(typeof waHubCardsHtml === 'function') html += waHubCardsHtml();
   html += '</div>';
   document.getElementById('mainArea').innerHTML = html;
@@ -4197,7 +4184,7 @@ function renderOpsRoomQr(){
 }
 
 /* =========================================================
-   Feature Expansion Plan — Phase 2 screens (2026-09-20)
+   Feature Expansion Plan — Phase 2 screens
 ========================================================= */
 
 /* ---- Shared Notifications ---- */
@@ -4711,7 +4698,7 @@ Object.assign(App, {
     } else { showToast(link); }
   },
 
-  /* ==================== Feature Expansion Plan, Phase 2 (2026-09-20) ==================== */
+  /* ==================== Feature Expansion Plan, Phase 2 ==================== */
 
   /* ---- Shared Notifications ---- */
   async opsOpenNotifications(){
@@ -5033,7 +5020,7 @@ async function bootAppAfterAuth(){
   renderMain();
   startPolling();
   App.loadDashboardImagePublic(); // sets #hotelBanner's src; falls back to /hotel-bg.jpg on any error
-  checkAppVersion(true); // remember which version this page loaded (2026-11)
+  checkAppVersion(true); // remember which version this page loaded
   refreshPushState();
   try{ const qp = new URLSearchParams(location.search); const al = Number(qp.get('alert')); // opened from a task notification
     if(al){ const d = qp.get('do'); Incoming.pending = (d === 'accept' || d === 'ok') ? { taskId: al, do: d } : null; history.replaceState(null, '', '/'); }

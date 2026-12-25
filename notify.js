@@ -1,18 +1,6 @@
 'use strict';
-// Shared Notifications (Feature Expansion Plan, Phase 2, 2026-09-20).
-// Phase 1 gave each feature that needed a push its own tiny table
-// (leave_notifications, announcement_reads' unread-since-timestamp, ...).
-// Phase 2 needs the same "notify a user / notify everyone in a role /
-// broadcast to everyone" primitive from FOUR independent features (Room
-// Status -> Reception, Incident high-severity -> Manager+Owner/Admin,
-// Emergency Alert -> org-wide, SLA Escalation -> configured role), so this
-// generalizes leave.js's proven notify()/notifyRole() pair into one shared,
-// reusable module instead of copy-pasting a 4th/5th/6th notifications
-// table. Nothing about this changes how leave.js's own notifications work —
-// that module is untouched.
-//
-// Additive only (CREATE TABLE IF NOT EXISTS) — a brand new table, no ALTER
-// on anything pre-existing.
+// Shared notifications: notify one user, everyone in a role, or all staff.
+// Leave requests keep their own notifications in leave.js.
 const { db } = require('./db');
 
 db.exec(`

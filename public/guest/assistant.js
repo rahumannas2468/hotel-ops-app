@@ -1,4 +1,4 @@
-/* NAS guest assistant "Ask NAS" (2026-12) — voice first, on the room QR home page.
+/* NAS guest assistant "Ask NAS" — voice first, on the room QR home page.
    Shown only when the server says it is switched on (GUEST_ASSISTANT=1).
    Flow: tap the Ask NAS bar → speak → NAS answers out loud and, for a request,
    asks "shall I send it?" → the mic re-opens by itself → the guest says yes / no.

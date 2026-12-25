@@ -11,8 +11,7 @@ name: Promote to Production (Play Store + App Store)
 # on whether we even attempt a production submission. It does not
 # replace, shortcut, or bypass Apple's App Review or Google's Play
 # publishing review — both still run in full after this workflow submits,
-# exactly as they would for any developer. See
-# /root/.claude/plans/snappy-painting-fern.md, section 3.7.
+# exactly as they would for any developer.
 
 on:
   workflow_dispatch:

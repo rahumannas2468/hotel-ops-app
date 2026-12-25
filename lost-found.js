@@ -1,14 +1,7 @@
 'use strict';
-// Lost & Found Register (Feature Expansion Plan, Phase 2 #5, 2026-09-20).
-// The "Lost & Found" task type already existed and still covers the
-// original guest-facing workflow (a task assigned to Housekeeping/Reception
-// to go find/return an item) — this is the separate, dedicated register the
-// plan calls for: a persistent log of found items with claim tracking,
-// independent of any one task's lifecycle. Photo evidence reuses the
-// general-purpose Attachments module (#26) with entityType='lost_found_item'
-// rather than adding its own photo column.
-//
-// Additive only (CREATE TABLE IF NOT EXISTS).
+// Lost & Found register: found items and who claimed them, independent of any
+// "Lost & Found" task. Photos use attachments.js with
+// entityType='lost_found_item'.
 const { db } = require('./db');
 
 db.exec(`

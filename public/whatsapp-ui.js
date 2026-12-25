@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   WhatsApp Guest Services (2026-10) — staff screens inside the Ops tab.
+   WhatsApp Guest Services — staff screens inside the Ops tab.
    Loaded after app.js and reuses its helpers (api, escapeHtml, showToast,
    adminHubCardHtml, OpsState, State, isAdmin). Reception + Owner/Admin can
    act; Manager can view. All rules are enforced again on the server.

@@ -1,19 +1,8 @@
 'use strict';
-// Server/admin-controlled operational configuration: Floors, Rooms, Task
-// Types (grouped into the 4 fixed categories) and Dashboard Card display
-// settings. This is the layer that used to be the static shared-data.js —
-// moving it into the database (instead of a source file) is what lets an
-// Owner/Admin add a floor, rename a task type, or hide a dashboard card
-// from inside the app, with the change reaching every installed device
-// (web + the mobile wrapper, since both read the same live /api/constants)
-// instantly and with **no new app-store release**.
-//
-// Schema is created with CREATE TABLE IF NOT EXISTS (additive only, exactly
-// like db.js) and every table is seeded from the exact values that were
-// already live in shared-data.js **only if the table is empty** — so this
-// migration is a no-op on behavior: the first boot after this deploy
-// produces identical floors/rooms/task types/dashboard cards to what was
-// already in production, and nothing in users/tasks/sessions is touched.
+// Operational configuration an Admin can change from inside the app: floors,
+// rooms, task types and dashboard cards. The web and mobile apps both read it
+// from /api/constants, so a change needs no new release.
+// Each table is seeded from shared-data.js only when it is empty.
 const { db } = require('./db');
 const SHARED = require('./shared-data');
 
@@ -68,10 +57,8 @@ CREATE TABLE IF NOT EXISTS dashboard_image (
 );
 `);
 
-// task_types.sla_min: added via guarded ALTER TABLE (Task Timer Logic,
-// 2026-09) — every Task Type gets an Admin-editable "Expected Completion
-// Time" in minutes. Existing rows get the DEFAULT (30) the first time this
-// runs; Admin can then edit each type's value from Task Type Management.
+// task_types.sla_min: the Admin-editable "Expected Completion Time" in minutes.
+// Rows that existed before this column get the default of 30.
 const taskTypeCols = db.prepare("PRAGMA table_info(task_types)").all().map(c => c.name);
 if(!taskTypeCols.includes('sla_min')){
   db.exec('ALTER TABLE task_types ADD COLUMN sla_min INTEGER NOT NULL DEFAULT 30');
@@ -102,7 +89,7 @@ if(!taskTypeCols.includes('sla_min')){
     SHARED.TASK_TYPES.forEach((t, i) => ins.run(t.name, t.dept, i));
   });
 })();
-// Laundry (2026-10): databases seeded before the Laundry department existed
+// Laundry: databases seeded before the Laundry department existed
 // get its one task type added once. Additive only — nothing else is touched,
 // and if an admin later renames or disables it, it is never re-added.
 (function addLaundryTaskType(){

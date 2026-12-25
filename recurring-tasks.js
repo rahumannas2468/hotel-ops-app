@@ -1,22 +1,8 @@
 'use strict';
-// Recurring Tasks (Feature Expansion Plan, Phase 2 #20, 2026-09-20). The
-// first background job in this codebase (confirmed by grep before this
-// rollout) — ticks via the shared scheduler.js and, when a rule is due,
-// inserts a normal row directly into the existing `tasks` table using the
-// exact same columns/defaults POST /api/tasks uses for an unassigned task
-// (status NEW, no assignee) — so a generated task behaves identically to a
-// manually created one in every screen/report that already exists. No
-// change to the tasks table, no change to the task-completion/assignment
-// code path at all.
-//
-// A rule still needs a concrete room number (tasks.room is NOT NULL and
-// this module intentionally does not touch that constraint) — for a
-// property-wide recurring check with no natural single room, the Admin
-// picks a representative room (e.g. a common-area/lobby room already in the
-// floor plan) exactly as they would when filing that same check manually
-// today.
-//
-// Additive only (CREATE TABLE IF NOT EXISTS).
+// Recurring tasks: when a rule is due, inserts an ordinary unassigned task
+// (status NEW), on the shared scheduler tick.
+// A rule needs a room number because tasks.room is NOT NULL. For a property-wide
+// check the Admin picks a representative room, such as the lobby.
 const { db } = require('./db');
 const CONFIG = require('./config');
 const SCHEDULER = require('./scheduler');

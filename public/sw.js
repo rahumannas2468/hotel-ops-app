@@ -1,4 +1,4 @@
-/* NAS Hotel Ops — service worker for lock-screen alerts (2026-11).
+/* NAS Hotel Ops — service worker for lock-screen alerts.
    Push only: it does not cache anything, so the app always loads fresh.
    Task alerts stay on screen with an Accept / Got it button (Android); a
    "taken" notice quietly replaces the alert once a colleague accepts. */

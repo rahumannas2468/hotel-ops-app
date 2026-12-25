@@ -1,15 +1,8 @@
 'use strict';
-// Emergency Alert (Feature Expansion Plan, Phase 2 #17, 2026-09-20). A
-// property-wide panic button: any role can raise one, and it pushes to
-// EVERY active staff member immediately, deliberately bypassing the
-// per-department filtering every other Phase 1/2 notification respects
-// (fire/safety/security events don't stay in one department). Resolution is
-// restricted to Manager/Owner/Admin so a false alarm can't be silently
-// dismissed by whoever triggered it (Reception can also resolve, since the
-// plan lists Reception as the primary role for this feature and front desk
-// is normally who coordinates the all-clear).
-//
-// Additive only (CREATE TABLE IF NOT EXISTS).
+// Emergency alert: a property-wide panic button. Any role can raise one, and it
+// goes to every active staff member regardless of department.
+// Only roles with emergency.resolve can close it, so whoever raised a false alarm
+// cannot silently dismiss it.
 const { db } = require('./db');
 const NOTIFY = require('./notify');
 

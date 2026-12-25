@@ -1,17 +1,8 @@
 'use strict';
-// SLA Escalation Rules (Feature Expansion Plan, Phase 2 #21, 2026-09-20).
-// Reads the existing Task Timer/SLA snapshot fields (tasks.due_at, added by
-// the earlier Task Timer Logic change) — this module adds no columns to
-// tasks and never touches the SLA snapshot logic itself. It only watches
-// for tasks that go past a configured number of minutes overdue and fires a
-// one-time notification (via the shared notify.js) to the configured role,
-// using the shared scheduler.js tick also used by Recurring Tasks (#20).
-//
-// task_escalations exists purely to make each (task, rule) escalation
-// fire exactly once — without it, every tick after the threshold is
-// crossed would re-notify the same still-overdue task.
-//
-// Additive only (CREATE TABLE IF NOT EXISTS).
+// SLA escalation: notifies the configured role once when a task is overdue by
+// more than the configured number of minutes (tasks.due_at).
+// task_escalations records each (task, rule) pair already sent; without it every
+// scheduler tick would notify again for the same task.
 const { db } = require('./db');
 const SHARED = require('./shared-data');
 const NOTIFY = require('./notify');

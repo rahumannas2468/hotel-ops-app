@@ -216,17 +216,10 @@ function buildReport(db, bounds){
   const taskTypeWise = Array.from(typeMap.values()).sort((a,b) => b.total - a.total);
 
   // ---- Employee performance (Reception/Housekeeping/Maintenance/Coffee Shop) ----
-  // Housekeeping Multi-Staff Task Assignment (2026-09): a multi-staff task
-  // has assigned_id=NULL (no single owner — see task_assignees), so the
-  // plain `t.assignedToId === u.id` filter below only ever catches
-  // single-assignee tasks, exactly as before this feature. Each employee's
-  // OWN contribution to a multi-staff task is attributed separately here,
-  // straight from THEIR OWN task_assignees row status (not the overall task
-  // status — one teammate finishing first must count as "completed" in
-  // their own personal stats even while the task itself is still
-  // IN_PROGRESS waiting on someone else). This only ever grows per-employee
-  // personal totals; department-wise/task-type-wise/overall totals above
-  // are still purely per-task and completely unaffected.
+  // A multi-staff task has assigned_id=NULL, so the assignedToId filter below only
+  // finds single-assignee tasks. Each person's part of a multi-staff task is counted
+  // from their own task_assignees row, even while a teammate is still working.
+  // This affects personal totals only; the totals above are per task.
   const taskIds = rows.map(r => r.id);
   const assigneeRows = taskIds.length
     ? db.prepare(`SELECT * FROM task_assignees WHERE task_id IN (${taskIds.map(()=>'?').join(',')})`).all(...taskIds)

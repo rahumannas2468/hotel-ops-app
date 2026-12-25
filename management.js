@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Management Dashboard — Phase 1 (2026-12)
+   Management Dashboard — Phase 1
 
    A separate page (/management) for the Owner / Manager: today's key numbers
    from data OPS already has (tasks, Lite payments), plus figures management
@@ -21,8 +21,8 @@ const { db } = require('./db');
 const PERMS = require('./permissions');
 const AUDIT = require('./audit');
 const SHARED = require('./shared-data');
-const REVIEWS = require('./mgmt-reviews'); // Google + OTA guest reviews (2026-12)
-const SOCIAL = require('./mgmt-social');   // social media followers (2026-12)
+const REVIEWS = require('./mgmt-reviews'); // Google + OTA guest reviews
+const SOCIAL = require('./mgmt-social');   // social media followers
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS mgmt_daily_stats (
@@ -175,7 +175,7 @@ const money = v => { if(v === '' || v == null) return null; const n = Math.round
 const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && !isNaN(Date.parse(s + 'T00:00:00Z'));
 const csvCell = v => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) || /^[=+\-@]/.test(s) ? '"' + (/^[=+\-@]/.test(s) ? "'" : '') + s.replace(/"/g, '""') + '"' : s; };
 
-// ---------------------------------------------------------------- Night Audit file upload (2026-12)
+// ---------------------------------------------------------------- Night Audit file upload
 // Until the Jaras API is connected, Accounts / the Owner can upload the Night
 // Audit report exported from Jaras (CSV or Excel .xlsx). Two layouts work:
 //  - a table: a header row (Date, Total rooms, Occupied, ...) and one row per day;
