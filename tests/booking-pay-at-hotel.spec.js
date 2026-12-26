@@ -16,8 +16,12 @@ const SITE = 'https://site.test.local';
   const mails = () => { try { return fs.readFileSync(process.env.FAKE_RESEND_FILE, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch (e) { return []; } };
   const waitFor = async (pred, ms = 10000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (pred()) return true; await sleep(150); } return false; };
   let n = 0;
+  // Sign-in is required to book: every website call in this spec comes from one signed-in guest.
+  const COOKIE = crypto.randomBytes(32).toString('hex');
+  const gid = Number(db.prepare("INSERT INTO gx_guests (email, email_verified, first_name, last_name, created_at) VALUES ('acc@example.test',1,'Test','Guest',?)").run(Date.now()).lastInsertRowid);
+  db.prepare('INSERT INTO gx_sessions (token_hash, guest_id, created_at, expires_at) VALUES (?,?,?,?)').run(crypto.createHash('sha256').update(COOKIE).digest('hex'), gid, Date.now(), Date.now() + 3600000);
   const call = async (method, path, body, bearer, type) => {
-    const h = { 'Content-Type': type || 'application/json', Origin: SITE, 'x-forwarded-for': '10.0.0.' + (++n % 250) }; if (bearer) h.Authorization = 'Bearer ' + bearer;
+    const h = { 'Content-Type': type || 'application/json', Origin: SITE, Cookie: 'nas_guest=' + COOKIE, 'x-forwarded-for': '10.0.0.' + (++n % 250) }; if (bearer) h.Authorization = 'Bearer ' + bearer;
     const r = await fetch(BASE_URL + path, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
     let data = null; try { data = await r.json(); } catch (e) {}
     return { status: r.status, data };
