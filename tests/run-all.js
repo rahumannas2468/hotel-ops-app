@@ -153,6 +153,14 @@ SPECS.push('booking-pay-at-hotel.spec.js');
 rmIfExists('/tmp/hotel_ci_fake_mail.jsonl');
 SPEC_ENV['booking-pay-at-hotel.spec.js'] = { TRUST_PROXY: '1', BOOKING_ALLOWED_ORIGINS: 'https://site.test.local', LITE_API_KEY: 'sk_sandbox_ci_dummy', LITE_API_BASE: 'http://127.0.0.1:18768/api/v1', LITE_ALLOW_LOCAL_TEST: '1', PAY_POLL_MS: '600000',
   RESEND_API_KEY: 'ci-dummy', REPORT_EMAIL_FROM: 'ci@example.test', FAKE_RESEND_FILE: '/tmp/hotel_ci_fake_mail.jsonl', NODE_OPTIONS: '--require ' + JSON.stringify(path.join(__dirname, 'helpers', 'fake-resend.cjs')) };
+// Sign-in required for online booking (2026-12): fake Lite on 127.0.0.1:18769, throw-away Google key made at run time.
+SPECS.push('booking-sign-in.spec.js');
+rmIfExists('/tmp/hotel_ci_fake_mail_signin.jsonl');
+SPEC_ENV['booking-sign-in.spec.js'] = (() => {
+  const { publicKey, privateKey } = require('crypto').generateKeyPairSync('rsa', { modulusLength: 2048 });
+  return { ...SPEC_ENV['booking-pay-at-hotel.spec.js'], LITE_API_BASE: 'http://127.0.0.1:18769/api/v1', FAKE_RESEND_FILE: '/tmp/hotel_ci_fake_mail_signin.jsonl', GOOGLE_CLIENT_ID: 'ci-client',
+    FAKE_GOOGLE_JWK: JSON.stringify({ ...publicKey.export({ format: 'jwk' }), kid: 'ci', alg: 'RS256', use: 'sig' }), FAKE_GOOGLE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+})();
 
 (async () => {
   let allPassed = true;

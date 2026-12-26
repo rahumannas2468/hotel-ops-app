@@ -2,7 +2,7 @@
 /* =========================================================
    Guest accounts for the hotel website
 
-   Guests can book without an account. With an account they get:
+   An account is required to book and to open a booking (since 26 Dec 2026):
    sign in with Google or with email + password, saved details that fill
    the booking form, "My bookings" (upcoming / past / cancelled), free
    cancellation inside the policy window, profile, password change and
@@ -15,6 +15,8 @@
      New email accounts must confirm their email before signing in.
    - Session: random token in an HttpOnly, Secure, SameSite=Lax cookie on the
      guest API host; only its SHA-256 is stored. 30 days.
+   - Bookings made before that date join an account only when its email is
+     verified and is the booking's email (linkOlderBookings).
    - Every request that changes something must come from an origin in
      BOOKING_ALLOWED_ORIGINS (CSRF protection in addition to SameSite).
    - Additive only: new gx_* tables + guarded bk_bookings.guest_id column.
@@ -77,7 +79,7 @@ function send(req, res, status, obj, extra){
   if(origin && allowedOrigins().includes(origin)){ h['Access-Control-Allow-Origin'] = origin; h['Access-Control-Allow-Credentials'] = 'true'; }
   res.writeHead(status, h); res.end(body);
 }
-function cookies(req){ const o = {}; String(req.headers.cookie || '').split(';').forEach(p => { const i = p.indexOf('='); if(i > 0) o[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); }); return o; }
+function cookies(req){ const o = {}; String(req.headers.cookie || '').split(';').forEach(p => { const i = p.indexOf('='); if(i > 0) o[p.slice(0, i).trim()] = p.slice(i + 1).trim(); }); return o; }
 const setCookie = (token, maxAgeS) => ({ 'Set-Cookie': `${COOKIE}=${token}; Path=/api/guest; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeS}` });
 // State-changing requests must come from our own website.
 function originOk(req){ const o = String(req.headers.origin || ''); return !o ? false : allowedOrigins().includes(o); }
@@ -177,9 +179,17 @@ function refundLine(b, ar){
   if(atHotel(b)) return ar ? 'لم يتم خصم أي مبلغ عبر الإنترنت، لذا لا يوجد مبلغ للاسترداد.' : 'Nothing was charged online, so there is nothing to refund.';
   return ar ? 'سيتم استرداد المبلغ ' + (b.total / 100).toFixed(2) + ' ريال إلى البطاقة المستخدمة في الدفع.' : 'We will refund ' + (b.total / 100).toFixed(2) + ' SAR to the card you paid with.';
 }
+// Bookings without an account join this one only when its email is verified (Google, or the link we emailed) and is the booking's email.
+function linkOlderBookings(g){
+  if(g.email_verified) db.prepare('UPDATE bk_bookings SET guest_id=? WHERE guest_id IS NULL AND lower(trim(email))=?').run(g.id, g.email);
+}
 function guestBookings(g){
-  // Own bookings, plus bookings made with the same (verified) email before the account existed.
-  return db.prepare(`SELECT * FROM bk_bookings WHERE (guest_id=? OR (lower(email)=? AND ?=1)) AND status IN ('CONFIRMED','CANCELLED','NO_SHOW','PAID_NO_ROOM') ORDER BY check_in DESC, id DESC LIMIT 200`).all(g.id, g.email, g.email_verified ? 1 : 0);
+  linkOlderBookings(g);
+  return db.prepare(`SELECT * FROM bk_bookings WHERE guest_id=? AND status IN ('CONFIRMED','CANCELLED','NO_SHOW','PAID_NO_ROOM') ORDER BY check_in DESC, id DESC LIMIT 200`).all(g.id);
+}
+function ownBooking(g, ref){
+  linkOlderBookings(g);
+  return db.prepare('SELECT * FROM bk_bookings WHERE ref=? AND guest_id=?').get(ref, g.id) || null;
 }
 function roomName(code, lang){ const t = db.prepare('SELECT * FROM bk_room_types WHERE code=?').get(code); return t ? (lang === 'ar' ? t.name_ar : t.name_en) : code; }
 function myBookingObj(b, lang){
@@ -188,7 +198,8 @@ function myBookingObj(b, lang){
   return { ref: b.ref, roomType: b.room_type, roomName: roomName(b.room_type, lang), checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
     total: b.total, discount: b.discount, status: b.status === 'CONFIRMED' ? (b.check_out <= today ? 'completed' : 'upcoming') : b.status === 'CANCELLED' || b.status === 'NO_SHOW' ? 'cancelled' : 'review',
     canCancel: b.status === 'CONFIRMED' && now() < until, freeCancelUntil: until, guestName: b.first_name + ' ' + b.last_name, createdAt: b.created_at,
-    payMethod: atHotel(b) ? 'hotel' : 'online', noShow: b.status === 'NO_SHOW', refundDue: b.refund_due || 0, voucherUrl: b.status === 'CONFIRMED' && b.voucher_token ? siteUrl() + '?lang=' + lang + '&booking=' + encodeURIComponent(b.ref) + '&vt=' + encodeURIComponent(b.voucher_token) : null, breakfast: (function(){ try{ return JSON.parse(b.breakfast || 'null'); }catch(e){ return null; } })() };
+    payMethod: atHotel(b) ? 'hotel' : 'online', payLabel: atHotel(b) ? (lang === 'ar' ? 'الدفع في الفندق' : 'Pay at hotel') : (lang === 'ar' ? 'مدفوع عبر الإنترنت' : 'Paid online'),
+    arrivalTime: b.arrival_time || null, requests: (function(){ try{ return JSON.parse(b.guest_requests || '[]'); }catch(e){ return []; } })(), noShow: b.status === 'NO_SHOW', refundDue: b.refund_due || 0, voucherUrl: b.status === 'CONFIRMED' && b.voucher_token ? siteUrl() + '?lang=' + lang + '&booking=' + encodeURIComponent(b.ref) + '&vt=' + encodeURIComponent(b.voucher_token) : null, breakfast: (function(){ try{ return JSON.parse(b.breakfast || 'null'); }catch(e){ return null; } })() };
 }
 
 function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
@@ -214,7 +225,11 @@ function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
     const ex = db.prepare('SELECT * FROM gx_guests WHERE email=?').get(email);
     if(ex && ex.status === 'ACTIVE'){
       // Never reveal whether an email has an account: same answer; the owner gets a reset email instead.
-      if(ex.email_verified) await resetMail(ex, newToken(ex.id, 'reset', 30 * 60000)); else await verifyMail(ex, newToken(ex.id, 'verify', 86400000));
+      if(ex.email_verified) await resetMail(ex, newToken(ex.id, 'reset', 30 * 60000)); else {
+        // Not confirmed yet: whoever registered first may not own this email, so the latest details and password count.
+        db.prepare('UPDATE gx_guests SET password_hash=?, first_name=?, last_name=?, phone=?, lang=? WHERE id=?').run(AUTH.hashPassword(pw), first, last, clean(b.phone, 20) || null, lang, ex.id);
+        await verifyMail(db.prepare('SELECT * FROM gx_guests WHERE id=?').get(ex.id), newToken(ex.id, 'verify', 86400000));
+      }
       return send(req, res, 200, { ok: true, verifySent: true });
     }
     const id = Number(db.prepare(`INSERT INTO gx_guests (email, email_verified, password_hash, first_name, last_name, phone, lang, created_at, status) VALUES (?,0,?,?,?,?,?,?,'ACTIVE')`)
@@ -250,6 +265,8 @@ function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
     let g = db.prepare(`SELECT * FROM gx_guests WHERE google_sub=?`).get(p.sub) || db.prepare(`SELECT * FROM gx_guests WHERE email=?`).get(p.email);
     if(g && g.status !== 'ACTIVE') return send(req, res, 403, { error: 'account_closed' });
     if(g){
+      // Registered with a password but never confirmed: Google proves who owns the email, so that password (maybe a stranger's) is dropped.
+      if(!g.email_verified) db.prepare('UPDATE gx_guests SET password_hash=NULL WHERE id=?').run(g.id);
       db.prepare('UPDATE gx_guests SET google_sub=?, email_verified=1, first_name=CASE WHEN first_name=\'\' THEN ? ELSE first_name END, last_name=CASE WHEN last_name=\'\' THEN ? ELSE last_name END WHERE id=?').run(p.sub, p.first, p.last, g.id);
     } else {
       const id = Number(db.prepare(`INSERT INTO gx_guests (email, email_verified, google_sub, first_name, last_name, lang, created_at, status) VALUES (?,1,?,?,?,?,?,'ACTIVE')`)
@@ -325,7 +342,7 @@ function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
   route('POST', /^\/api\/guest\/account\/bookings\/(NB-[A-Z0-9]{8})\/cancel$/, async (req, res, p) => {
     if(!guard(req, res)) return;
     const g = guestFromReq(req); if(!g) return send(req, res, 401, { error: 'signed_out' });
-    const b = guestBookings(g).find(x => x.ref === p[0]); if(!b) return send(req, res, 404, { error: 'not_found' });
+    const b = ownBooking(g, p[0]); if(!b) return send(req, res, 404, { error: 'not_found' });
     if(b.status !== 'CONFIRMED') return send(req, res, 409, { error: 'not_active' });
     if(now() >= freeCancelUntil(b.check_in, b.pay_method)) return send(req, res, 409, { error: 'cancel_window_passed' });
     const r = db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=?, cancelled_by_guest=1, refund_due=? WHERE id=? AND status='CONFIRMED'`)
@@ -340,21 +357,18 @@ function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
         refundLine(b, ar)]));
     send(req, res, 200, { ok: true, booking: myBookingObj(db.prepare('SELECT * FROM bk_bookings WHERE id=?').get(b.id), g.lang) });
   });
-  // "Find my booking" without an account: reference + email.
+  // "Find my booking": by reference, among the signed-in guest's own bookings.
   route('POST', new RegExp('^' + P + '/lookup$'), async (req, res) => {
     if(!guard(req, res)) return;
     if(limited('lk:' + ip(req), 15, 15 * 60000)) return send(req, res, 429, { error: 'too_many' });
+    const g = guestFromReq(req); if(!g) return send(req, res, 401, { error: 'signed_out' });
     const b = await readBody(req);
-    const ref = String(b.ref || '').trim().toUpperCase(), email = normEmail(b.email);
-    const r = /^NB-[A-Z0-9]{8}$/.test(ref) && db.prepare(`SELECT * FROM bk_bookings WHERE ref=? AND lower(email)=? AND status IN ('CONFIRMED','CANCELLED','NO_SHOW','PAID_NO_ROOM')`).get(ref, email);
-    if(!r) return send(req, res, 404, { error: 'not_found' });
-    const o = myBookingObj(r, b.lang === 'ar' ? 'ar' : 'en'); o.canCancel = false; // cancelling needs an account or a call
-    send(req, res, 200, { booking: o });
+    const r = ownBooking(g, String(b.ref || '').trim().toUpperCase());
+    if(!r || !['CONFIRMED', 'CANCELLED', 'NO_SHOW', 'PAID_NO_ROOM'].includes(r.status)) return send(req, res, 404, { error: 'not_found' });
+    send(req, res, 200, { booking: myBookingObj(r, b.lang === 'ar' ? 'ar' : 'en') });
   });
 }
 
-/* used by booking.js */
-function guestIdFromReq(req){ const g = guestFromReq(req); return g ? g.id : null; }
 /* Full booking confirmation (voucher) as an email — NAS Hotel format, EN/AR */
 function voucherMail(b, v){
   const ar = b.lang === 'ar', d = ar ? 'rtl' : 'ltr', al = ar ? 'right' : 'left', ar2 = ar ? 'left' : 'right';
@@ -435,8 +449,8 @@ async function manageLinkMail(b){
   const ar = b.lang === 'ar';
   return mail(b.email, ar ? 'رابط إدارة حجزك · فندق ناس ' + b.ref : 'Manage your booking · NAS Hotel ' + b.ref,
     mailHtml(b.lang, ar ? 'إدارة الحجز' : 'Manage your booking', [ar ? 'رقم الحجز: <b dir="ltr">' + escH(b.ref) + '</b>' : 'Booking reference: <b>' + escH(b.ref) + '</b>',
-      ar ? 'اضغط الزر لعرض حجزك وتنزيله أو إلغائه أو إرسال طلب للفندق. لا تشارك هذا الرابط.' : 'Use the button to view, download or cancel your booking, or send a request to the hotel. Do not share this link.'],
+      ar ? 'اضغط الزر لعرض حجزك وتنزيله أو إلغائه أو إرسال طلب للفندق. ستحتاج إلى تسجيل الدخول إلى حسابك.' : 'Use the button to view, download or cancel your booking, or send a request to the hotel. You will need to sign in to your account.'],
       ar ? 'إدارة الحجز' : 'Manage booking', manageUrl(b)));
 }
 
-module.exports = { register, guestIdFromReq, bookingConfirmedMail, bookingCancelledMail, manageLinkMail, freeCancelUntil, _send: send };
+module.exports = { register, guestFromReq, ownBooking, bookingConfirmedMail, bookingCancelledMail, manageLinkMail, freeCancelUntil, _send: send };
