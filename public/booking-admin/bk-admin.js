@@ -15,7 +15,7 @@ const day = ymd => ymd ? new Date(ymd + 'T00:00:00Z').toLocaleDateString('en-GB'
 const todayYmd = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const VIEWS = [['bookings', 'Bookings'], ['calendar', 'Prices & Availability'], ['rates', 'Rooms & prices'], ['offers', 'Offers & coupons'], ['settings', 'Settings']];
-const STATUS = { CONFIRMED: 'CONFIRMED', PENDING: 'WAITING FOR PAYMENT', PAID_NO_ROOM: 'PAID · NO ROOM FREE', CANCELLED: 'CANCELLED', EXPIRED: 'NOT PAID', FAILED: 'FAILED' };
+const STATUS = { CONFIRMED: 'CONFIRMED', PENDING: 'WAITING FOR PAYMENT', PAID_NO_ROOM: 'PAID · NO ROOM FREE', CANCELLED: 'CANCELLED', NO_SHOW: 'NO-SHOW', EXPIRED: 'NOT PAID', FAILED: 'FAILED' };
 const REASONS = { no_rate: 'no price set', closed: 'closed (stop-sell)', sold_out: 'sold out', not_sold: 'not sold online', too_many_guests: 'too many guests', min_nights: 'minimum nights', coupon_invalid: 'code not found', coupon_expired: 'code expired', coupon_not_for_stay: 'code not valid for this stay', coupon_used_up: 'code used up', coupon_already_used: 'code already used by this mobile', coupon_offer_better: 'offer is better than the code',
   dates_invalid: 'invalid dates', dates_past: 'date in the past', too_long: 'stay too long', too_far: 'too far ahead', same_day_closed: 'same-day booking closed' };
 
@@ -68,13 +68,14 @@ function vBookings(){
   const D = S.data, k = D.kpis;
   let h = '<h1>Bookings</h1><div class="sub">Website bookings. Enter each confirmed booking in Jaras, then tap “Entered in Jaras”.</div>';
   h += '<div class="kp"><div class="k"><b>' + k.confirmedToday + '</b><span>Confirmed today · ' + esc(k.confirmedTodayText) + ' SAR</span></div><div class="k"><b>' + k.arrivalsToday + '</b><span>Arrivals today</span></div>'
-    + '<div class="k ' + (k.notInPms ? 'warn' : '') + '"><b>' + k.notInPms + '</b><span>Not yet in Jaras</span></div><div class="k ' + (k.needsReview ? 'bad' : '') + '"><b>' + k.needsReview + '</b><span>Paid · no room free</span></div></div>';
-  h += '<div class="chips">' + [['UPCOMING', 'Upcoming'], ['TODO', 'To do'], ['PENDING', 'Waiting for payment'], ['CANCELLED', 'Cancelled / not paid'], ['ALL', 'All']].map(([f, l]) => '<button class="chip' + (S.filter === f ? ' on' : '') + '" onclick="setFilter(\'' + f + '\')">' + l + '</button>').join('') + '</div>';
+    + '<div class="k ' + (k.notInPms ? 'warn' : '') + '"><b>' + k.notInPms + '</b><span>Not yet in Jaras</span></div><div class="k ' + (k.needsReview ? 'bad' : '') + '"><b>' + k.needsReview + '</b><span>Paid · no room free</span></div>'
+    + (D.settings.payAtHotel || k.toVerify ? '<div class="k ' + (k.toVerify ? 'warn' : '') + '"><b>' + k.toVerify + '</b><span>Pay at hotel · call to verify</span></div>' : '') + '</div>';
+  h += '<div class="chips">' + [['UPCOMING', 'Upcoming'], ['TODO', 'To do'], ['HOTEL', 'Pay at hotel'], ['PENDING', 'Waiting for payment'], ['CANCELLED', 'Cancelled / not paid'], ['ALL', 'All']].map(([f, l]) => '<button class="chip' + (S.filter === f ? ' on' : '') + '" onclick="setFilter(\'' + f + '\')">' + l + '</button>').join('') + '</div>';
   const list = S.list ? S.list.bookings : [];
   if(!list.length) return h + '<div class="empty">No bookings here.</div>';
   for(const b of list){
     h += '<div class="bk" id="bk-' + b.id + '"><div class="row"><b>' + esc(b.guest.firstName + ' ' + b.guest.lastName) + ' · ' + esc(typeName(b.roomType)) + '</b><span>'
-      + (b.status === 'CONFIRMED' && b.pmsEnteredAt ? '<span class="pill p-pms">IN JARAS</span> ' : '') + '<span class="pill p-' + b.status + '">' + (STATUS[b.status] || b.status) + '</span></span></div>'
+      + (b.payMethod === 'HOTEL' ? '<span class="pill p-HOTEL">PAY AT HOTEL</span> ' : '') + (b.status === 'CONFIRMED' && b.pmsEnteredAt ? '<span class="pill p-pms">IN JARAS</span> ' : '') + '<span class="pill p-' + b.status + '">' + (STATUS[b.status] || b.status) + '</span></span></div>'
       + '<div class="row"><span>' + day(b.checkIn) + ' → ' + day(b.checkOut) + ' · ' + b.nights + ' night' + (b.nights > 1 ? 's' : '') + ' · ' + b.adults + ' adult' + (b.adults > 1 ? 's' : '') + '</span><b>' + esc(b.totalText) + ' SAR</b></div>'
       + '<div class="meta">' + esc(b.ref) + ' · <span dir="ltr">' + esc(b.guest.phone || '') + '</span> · ' + esc(b.guest.email || '') + ' · ' + (b.lang === 'ar' ? 'Arabic' : 'English') + ' · booked ' + when(b.createdAt)
       + (b.discount ? ' · discount ' + sar(b.discount) + ' SAR (' + esc(b.discountLabel || '') + ')' : '') + '</div>'
@@ -83,6 +84,8 @@ function vBookings(){
       + ((b.requests || []).length ? '<div class="meta"><b>✉️ Guest requests:</b><br>' + b.requests.map(r => esc(new Date(r.at).toLocaleString('en-GB', { timeZone: 'Asia/Riyadh', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) + ' · ' + esc(r.text)).join('<br>') + '</div>' : '')
       + (b.breakfast && b.breakfast.days && b.breakfast.days.length ? '<div class="meta"><b>☕ Breakfast:</b> ' + b.breakfast.persons + ' person' + (b.breakfast.persons > 1 ? 's' : '') + ' × ' + b.breakfast.days.length + ' morning' + (b.breakfast.days.length > 1 ? 's' : '') + ' (' + b.breakfast.days.map(day).join(', ') + ') · ' + sar(b.breakfastTotal) + ' SAR</div>' : '')
       + (b.notes ? '<div class="meta">Request: ' + esc(b.notes) + '</div>' : '')
+      + (b.payMethod === 'HOTEL' && b.status === 'CONFIRMED' ? '<div class="banner b-warn" style="margin:8px 0 0"><b>Not paid online. Collect ' + esc(b.totalText) + ' SAR at reception.</b> ' + (b.verifiedAt ? 'Guest verified by ' + esc(b.verifiedBy) + ' · ' + when(b.verifiedAt) + '.' : 'Call the guest to verify the booking, then tap “Guest verified”. If the booking is not real, cancel it.') + '</div>' : '')
+      + (b.status === 'NO_SHOW' ? '<div class="meta">Marked as no-show by ' + esc(b.noShowBy) + ' · ' + when(b.noShowAt) + '</div>' : '')
       + (b.status === 'CANCELLED' ? '<div class="meta">Cancelled by ' + esc(b.cancelledBy) + ' · ' + esc(b.cancelReason) + ' · ' + when(b.cancelledAt) + '</div>' : '')
       + (b.pmsEnteredAt ? '<div class="meta">Entered in Jaras by ' + esc(b.pmsEnteredBy) + ' · ' + when(b.pmsEnteredAt) + '</div>' : '')
       + (b.refundDue ? '<div class="banner b-bad" style="margin:8px 0 0">' + (b.cancelledByGuest ? 'The guest cancelled on the website (free cancellation). ' : '') + '<b>Refund ' + sar(b.refundDue) + ' SAR due.</b> Refund it (Payments or Lite dashboard), then tap “Refund done”.</div>' : '')
@@ -91,6 +94,8 @@ function vBookings(){
     if(D.can.act && b.refundDue) h += '<div class="acts"><button class="btn sm" onclick="refundDone(' + b.id + ')">Refund done</button></div>';
     if(D.can.act && (b.status === 'CONFIRMED' || b.status === 'PAID_NO_ROOM')){
       h += '<div class="acts" id="act-' + b.id + '">' + (b.status === 'CONFIRMED' && !b.pmsEnteredAt ? '<button class="btn sm" onclick="pms(' + b.id + ')">Entered in Jaras</button>' : '')
+        + (b.payMethod === 'HOTEL' && b.status === 'CONFIRMED' && !b.verifiedAt ? '<button class="btn sm" onclick="verified(' + b.id + ')">Guest verified</button>' : '')
+        + (b.canNoShow ? '<button class="btn sm red" onclick="noShow(' + b.id + ')">No-show</button>' : '')
         + '<button class="btn sm red" onclick="cancelOpen(' + b.id + ')">Cancel booking</button>' + (b.payLinkId ? '<a class="btn sm sec" href="/?pay=' + b.payLinkId + '" style="text-decoration:none">Payment</a>' : '') + '</div>';
     }
     h += '</div>';
@@ -99,6 +104,8 @@ function vBookings(){
 }
 window.refundDone = async id => { if(!confirm('Confirm the guest has been refunded?')) return; try{ await api('POST', '/api/booking/admin/bookings/' + id + '/refunded'); toast('Marked as refunded'); load(); }catch(e){ toast(e.message); } };
 window.pms = async id => { try{ await api('POST', '/api/booking/admin/bookings/' + id + '/pms'); toast('Marked as entered in Jaras'); load(); }catch(e){ toast(e.message); } };
+window.verified = async id => { try{ await api('POST', '/api/booking/admin/bookings/' + id + '/verified'); toast('Marked as verified'); load(); }catch(e){ toast(e.message); } };
+window.noShow = async id => { if(!confirm('Mark this guest as a no-show? The room is released and can be sold again. This cannot be undone here.')) return; try{ await api('POST', '/api/booking/admin/bookings/' + id + '/no-show'); toast('Marked as no-show. The room is free again.'); load(); }catch(e){ toast(e.message); } };
 window.cancelOpen = id => { $('act-' + id).innerHTML = '<input id="cr-' + id + '" placeholder="Reason (required)" style="flex:1;min-width:200px"><button class="btn sm red" onclick="cancelGo(' + id + ')">Confirm cancel</button><button class="btn sm sec" onclick="load()">Back</button>'; };
 window.cancelGo = async id => { try{ const r = await api('POST', '/api/booking/admin/bookings/' + id + '/cancel', { reason: val('cr-' + id) }); toast('Cancelled. ' + r.note); load(); }catch(e){ toast(e.message); } };
 
@@ -363,10 +370,16 @@ function vSettings(){
   h += '<div class="cd"><h2>Email alerts to the team</h2><div class="sub">These addresses get an email at once for every new booking, every cancellation and every guest request. Separate with commas.</div><div class="form"><label class="full">Emails<textarea id="sNotify" rows="3"' + dis + '>' + esc((st.notifyEmails || []).join(', ')) + '</textarea></label><button type="button" class="btn" id="sTestMail" onclick="testMail()"' + dis + '>Send test emails</button><div class="sub">Sends a sample team alert and a sample guest confirmation (marked TEST) to every address above. Nothing is booked.</div></div></div>';
   h += '<div class="cd"><h2>Booking &amp; cancellation policy</h2><div class="sub">The guest sees this and must accept it before paying. Write the hotel\'s real policy.</div><div class="form"><label class="half">English<textarea id="sPolEn"' + dis + '>' + esc(st.policyEn) + '</textarea></label><label class="half">Arabic<textarea id="sPolAr" dir="rtl"' + dis + '>' + esc(st.policyAr) + '</textarea></label></div>'
     + (can ? '<button class="btn" style="margin-top:10px" onclick="saveSettings()">Save settings</button>' : '') + '</div>';
+  h += '<div class="cd"><h2>Pay at hotel (reception)</h2><div class="switch">Offer “Pay at hotel” on the website: ' + (st.payAtHotel ? '<span class="pill p-CONFIRMED">ON</span>' : '<span class="pill p-EXPIRED">OFF</span>')
+    + (can ? ' <button class="btn sm ' + (st.payAtHotel ? 'red' : '') + '" onclick="setHotelPay(' + !st.payAtHotel + ')">' + (st.payAtHotel ? 'Switch off' : 'Switch on') + '</button>' : '') + '</div>'
+    + '<div class="note">Same price and offers as online. The booking is confirmed at once without payment and holds the room. Reception calls the guest to verify. One guest can hold at most 2 such bookings at a time.</div>'
+    + '<div class="sub" style="margin-top:10px">This text is added to the policy above while the option is on.</div><div class="form"><label class="half">English<textarea id="sHpEn"' + dis + '>' + esc(st.hotelPolicyEn) + '</textarea></label><label class="half">Arabic<textarea id="sHpAr" dir="rtl"' + dis + '>' + esc(st.hotelPolicyAr) + '</textarea></label></div>'
+    + (can ? '<button class="btn" style="margin-top:10px" onclick="saveSettings()">Save settings</button>' : '') + '</div>';
   h += '<div class="cd"><h2>Website connection</h2><div class="meta">Websites allowed to use the booking API (Railway variable BOOKING_ALLOWED_ORIGINS): ' + (D.allowedOrigins.length ? D.allowedOrigins.map(esc).join(', ') : '<b>none yet</b>') + '</div></div>';
   return h;
 }
 window.setOpen = async on => { if(on && !confirm('Open online booking on the website now? Guests will be able to book and pay.')) return; try{ await api('PUT', '/api/booking/admin/settings', { open: on }); toast(on ? 'Online booking is open' : 'Online booking is closed'); load(); }catch(e){ toast(e.message); } };
+window.setHotelPay = async on => { if(on && !confirm('Offer “Pay at hotel” on the website now? These bookings are confirmed without any payment.')) return; try{ await api('PUT', '/api/booking/admin/settings', { payAtHotel: on, hotelPolicyEn: $('sHpEn').value, hotelPolicyAr: $('sHpAr').value }); toast(on ? 'Pay at hotel is on' : 'Pay at hotel is off'); load(); }catch(e){ toast(e.message); } };
 window.testMail = async () => {
   const b = $('sTestMail'); if(b) b.disabled = true;
   try{ const d = await api('POST', '/api/booking/admin/test-email', {}); toast('Test emails sent to ' + d.sentTo.length + ' address(es). Check inboxes (and spam).'); }catch(e){ toast(e.message); }
@@ -374,7 +387,7 @@ window.testMail = async () => {
 };
 window.saveSettings = async () => {
   try{ await api('PUT', '/api/booking/admin/settings', { pricesIncludeVat: $('sInc').checked, vatPercent: val('sVat'), extraFeePercent: val('sFee'), extraFeeLabelEn: val('sFeeEn'), extraFeeLabelAr: val('sFeeAr'),
-    weekendDays: checked('.sWe').map(Number), maxNights: val('sMaxN'), maxAdvanceDays: val('sAdv'), sameDayCutoffHour: val('sCut'), policyEn: $('sPolEn').value, policyAr: $('sPolAr').value, breakfastOn: $('sBfOn').checked, breakfastPrice: val('sBfPrice'), notifyEmails: $('sNotify').value }); toast('Settings saved'); load(); }catch(e){ toast(e.message); }
+    weekendDays: checked('.sWe').map(Number), maxNights: val('sMaxN'), maxAdvanceDays: val('sAdv'), sameDayCutoffHour: val('sCut'), policyEn: $('sPolEn').value, policyAr: $('sPolAr').value, hotelPolicyEn: $('sHpEn').value, hotelPolicyAr: $('sHpAr').value, breakfastOn: $('sBfOn').checked, breakfastPrice: val('sBfPrice'), notifyEmails: $('sNotify').value }); toast('Settings saved'); load(); }catch(e){ toast(e.message); }
 };
 
 if(!TOKEN) lock('Please sign in to the OPS app first, then open Online Booking again.');

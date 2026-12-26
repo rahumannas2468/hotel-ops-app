@@ -169,20 +169,25 @@ async function verifyGoogle(idToken){
 }
 
 /* ---------- bookings of a guest ---------- */
+const atHotel = b => b.pay_method === 'HOTEL'; // pays at reception: nothing was charged online
 const FREE_CANCEL_HOURS = 24, CHECKIN_HOUR = 15; // policy: free cancellation until 24 h before check-in (3:00 PM Saudi time)
 function freeCancelUntil(checkIn){ return Date.parse(checkIn + 'T' + String(CHECKIN_HOUR).padStart(2, '0') + ':00:00+03:00') - FREE_CANCEL_HOURS * 3600000; }
+function refundLine(b, ar){
+  if(atHotel(b)) return ar ? 'لم يتم خصم أي مبلغ عبر الإنترنت، لذا لا يوجد مبلغ للاسترداد.' : 'Nothing was charged online, so there is nothing to refund.';
+  return ar ? 'سيتم استرداد المبلغ ' + (b.total / 100).toFixed(2) + ' ريال إلى البطاقة المستخدمة في الدفع.' : 'We will refund ' + (b.total / 100).toFixed(2) + ' SAR to the card you paid with.';
+}
 function guestBookings(g){
   // Own bookings, plus bookings made with the same (verified) email before the account existed.
-  return db.prepare(`SELECT * FROM bk_bookings WHERE (guest_id=? OR (lower(email)=? AND ?=1)) AND status IN ('CONFIRMED','CANCELLED','PAID_NO_ROOM') ORDER BY check_in DESC, id DESC LIMIT 200`).all(g.id, g.email, g.email_verified ? 1 : 0);
+  return db.prepare(`SELECT * FROM bk_bookings WHERE (guest_id=? OR (lower(email)=? AND ?=1)) AND status IN ('CONFIRMED','CANCELLED','NO_SHOW','PAID_NO_ROOM') ORDER BY check_in DESC, id DESC LIMIT 200`).all(g.id, g.email, g.email_verified ? 1 : 0);
 }
 function roomName(code, lang){ const t = db.prepare('SELECT * FROM bk_room_types WHERE code=?').get(code); return t ? (lang === 'ar' ? t.name_ar : t.name_en) : code; }
 function myBookingObj(b, lang){
   const today = new Date(now() + 3 * 3600000).toISOString().slice(0, 10);
   const until = freeCancelUntil(b.check_in);
   return { ref: b.ref, roomType: b.room_type, roomName: roomName(b.room_type, lang), checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
-    total: b.total, discount: b.discount, status: b.status === 'CONFIRMED' ? (b.check_out <= today ? 'completed' : 'upcoming') : b.status === 'CANCELLED' ? 'cancelled' : 'review',
+    total: b.total, discount: b.discount, status: b.status === 'CONFIRMED' ? (b.check_out <= today ? 'completed' : 'upcoming') : b.status === 'CANCELLED' || b.status === 'NO_SHOW' ? 'cancelled' : 'review',
     canCancel: b.status === 'CONFIRMED' && now() < until, freeCancelUntil: until, guestName: b.first_name + ' ' + b.last_name, createdAt: b.created_at,
-    refundDue: b.refund_due || 0, voucherUrl: b.status === 'CONFIRMED' && b.voucher_token ? siteUrl() + '?lang=' + lang + '&booking=' + encodeURIComponent(b.ref) + '&vt=' + encodeURIComponent(b.voucher_token) : null, breakfast: (function(){ try{ return JSON.parse(b.breakfast || 'null'); }catch(e){ return null; } })() };
+    payMethod: atHotel(b) ? 'hotel' : 'online', noShow: b.status === 'NO_SHOW', refundDue: b.refund_due || 0, voucherUrl: b.status === 'CONFIRMED' && b.voucher_token ? siteUrl() + '?lang=' + lang + '&booking=' + encodeURIComponent(b.ref) + '&vt=' + encodeURIComponent(b.voucher_token) : null, breakfast: (function(){ try{ return JSON.parse(b.breakfast || 'null'); }catch(e){ return null; } })() };
 }
 
 function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
@@ -323,15 +328,15 @@ function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
     if(b.status !== 'CONFIRMED') return send(req, res, 409, { error: 'not_active' });
     if(now() >= freeCancelUntil(b.check_in)) return send(req, res, 409, { error: 'cancel_window_passed' });
     const r = db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=?, cancelled_by_guest=1, refund_due=? WHERE id=? AND status='CONFIRMED'`)
-      .run(now(), 'Guest (website)', 'Cancelled by the guest (free cancellation)', b.total, b.id);
+      .run(now(), 'Guest (website)', 'Cancelled by the guest (free cancellation)', atHotel(b) ? 0 : b.total, b.id);
     if(!r.changes) return send(req, res, 409, { error: 'not_active' });
-    AUDIT.logAudit('website', 'booking.guest_cancel', 'booking', b.id, `${b.ref} refund due ${(b.total / 100).toFixed(2)} SAR`);
-    try{ if(notifyStaff) await notifyStaff(db.prepare('SELECT * FROM bk_bookings WHERE id=?').get(b.id), `Guest cancelled ${b.ref} · refund ${(b.total / 100).toFixed(2)} SAR due`); }catch(e){}
+    AUDIT.logAudit('website', 'booking.guest_cancel', 'booking', b.id, `${b.ref} ${atHotel(b) ? 'pay at hotel, nothing to refund' : 'refund due ' + (b.total / 100).toFixed(2) + ' SAR'}`);
+    try{ if(notifyStaff) await notifyStaff(db.prepare('SELECT * FROM bk_bookings WHERE id=?').get(b.id), `Guest cancelled ${b.ref} · ${atHotel(b) ? 'pay at hotel, no refund' : 'refund ' + (b.total / 100).toFixed(2) + ' SAR due'}`); }catch(e){}
     try{ await require('./booking').staffEmail(db.prepare('SELECT * FROM bk_bookings WHERE id=?').get(b.id), 'guest_cancel'); }catch(e){}
     const ar = g.lang === 'ar';
     await mail(b.email, ar ? 'تم إلغاء حجزك · فندق ناس' : 'Your booking is cancelled · NAS Hotel',
       mailHtml(g.lang, ar ? 'تم إلغاء الحجز' : 'Booking cancelled', [ar ? 'رقم الحجز: <b dir="ltr">' + escH(b.ref) + '</b>' : 'Booking reference: <b>' + escH(b.ref) + '</b>',
-        ar ? 'سيتم استرداد المبلغ ' + (b.total / 100).toFixed(2) + ' ريال إلى البطاقة المستخدمة في الدفع.' : 'We will refund ' + (b.total / 100).toFixed(2) + ' SAR to the card you paid with.']));
+        refundLine(b, ar)]));
     send(req, res, 200, { ok: true, booking: myBookingObj(db.prepare('SELECT * FROM bk_bookings WHERE id=?').get(b.id), g.lang) });
   });
   // "Find my booking" without an account: reference + email.
@@ -340,7 +345,7 @@ function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
     if(limited('lk:' + ip(req), 15, 15 * 60000)) return send(req, res, 429, { error: 'too_many' });
     const b = await readBody(req);
     const ref = String(b.ref || '').trim().toUpperCase(), email = normEmail(b.email);
-    const r = /^NB-[A-Z0-9]{8}$/.test(ref) && db.prepare(`SELECT * FROM bk_bookings WHERE ref=? AND lower(email)=? AND status IN ('CONFIRMED','CANCELLED','PAID_NO_ROOM')`).get(ref, email);
+    const r = /^NB-[A-Z0-9]{8}$/.test(ref) && db.prepare(`SELECT * FROM bk_bookings WHERE ref=? AND lower(email)=? AND status IN ('CONFIRMED','CANCELLED','NO_SHOW','PAID_NO_ROOM')`).get(ref, email);
     if(!r) return send(req, res, 404, { error: 'not_found' });
     const o = myBookingObj(r, b.lang === 'ar' ? 'ar' : 'en'); o.canCancel = false; // cancelling needs an account or a call
     send(req, res, 200, { booking: o });
@@ -385,7 +390,8 @@ function voucherMail(b, v){
     + sec(ar ? 'إقامتك' : 'Your stay', row(ar ? 'الغرفة' : 'Room', escH(room), true) + row(ar ? 'الضيوف' : 'Guests', v.adults + (ar ? ' بالغ' : ' adult(s)')) + row(ar ? 'الإفطار' : 'Breakfast', bf ? bf.persons + (ar ? ' شخص × ' : ' person(s) × ') + bf.days.length + (ar ? ' صباح' : ' morning(s)') : (ar ? 'غير مشمول' : 'Not included')) + (v.notes ? row(ar ? 'ملاحظات' : 'Requests', escH(v.notes)) : ''))
     + sec(ar ? 'بيانات الضيف' : 'Guest details', row(ar ? 'الاسم' : 'Name', name, true) + (idType ? row(idType, '<span dir="ltr">' + escH(v.guest.idNumber || '') + '</span>') : '') + (v.guest.phone ? row(ar ? 'الجوال' : 'Mobile', '<span dir="ltr">' + escH(v.guest.phone) + '</span>') : '') + row(ar ? 'البريد' : 'Email', escH(v.guest.email || '')))
     + sec(ar ? 'تفاصيل السعر' : 'Price details', price)
-    + '<tr><td style="padding:10px 28px"><table width="100%" cellpadding="0" cellspacing="0" dir="' + d + '" style="background:#002E6D;border-radius:10px"><tr><td style="padding:14px 18px;color:#fff;font-size:15px;text-align:' + al + '">' + (ar ? 'المبلغ المدفوع' : 'Total paid') + '</td><td style="padding:14px 18px;color:#fff;font-size:20px;font-weight:bold;text-align:' + ar2 + '">' + sar(v.total) + (ar ? ' ريال' : ' SAR') + '</td></tr></table></td></tr>'
+    + '<tr><td style="padding:10px 28px"><table width="100%" cellpadding="0" cellspacing="0" dir="' + d + '" style="background:#002E6D;border-radius:10px"><tr><td style="padding:14px 18px;color:#fff;font-size:15px;text-align:' + al + '">' + (atHotel(b) ? (ar ? 'المبلغ المستحق عند الوصول' : 'To pay at the hotel') : (ar ? 'المبلغ المدفوع' : 'Total paid')) + '</td><td style="padding:14px 18px;color:#fff;font-size:20px;font-weight:bold;text-align:' + ar2 + '">' + sar(v.total) + (ar ? ' ريال' : ' SAR') + '</td></tr></table></td></tr>'
+    + (atHotel(b) ? '<tr><td style="padding:6px 28px;font-size:14px;color:#374151;text-align:' + al + '">' + (ar ? 'لم يتم خصم أي مبلغ عبر الإنترنت. يرجى الدفع في الاستقبال عند وصولك. سنتصل بك للتحقق من الحجز.' : 'Nothing was charged online. Please pay at reception when you arrive. We will call you to verify the booking.') + '</td></tr>' : '')
     + sec(ar ? 'الإلغاء وتسجيل الدخول' : 'Cancellation & check-in', (v.freeCancelUntil ? row(ar ? 'إلغاء مجاني حتى' : 'Free cancellation until', '<span dir="ltr">' + ksa(v.freeCancelUntil) + '</span>' + (ar ? ' (بتوقيت السعودية)' : ' (Saudi time)')) : '') + '<tr><td colspan="2" style="padding:7px 0;font-size:14px;color:#374151;text-align:' + al + '">' + (ar ? 'يرجى إحضار هوية سارية (الهوية الوطنية أو جواز السفر) عند تسجيل الدخول.' : 'Please bring a valid ID (National ID or Passport) at check-in.') + '</td></tr>')
     + '<tr><td align="center" style="padding:22px 28px 8px"><a href="' + escH(vurl) + '" style="background:#002E6D;color:#fff;text-decoration:none;padding:13px 28px;border-radius:999px;display:inline-block;font-size:15px">' + (ar ? 'تنزيل PDF / طباعة' : 'Download PDF / Print') + '</a>'
     + '<div style="margin-top:12px;font-size:13px"><a href="' + escH(vurl) + '" style="color:#002E6D">' + (ar ? 'إدارة الحجز أو إلغاؤه' : 'Manage or cancel booking') + '</a></div></td></tr>'
@@ -406,7 +412,7 @@ async function bookingConfirmedMail(b, v){
     (ar ? 'المغادرة: ' : 'Check-out: ') + escH(b.check_out) + (ar ? ' حتى 12:00 ظهراً' : ' by 12:00 PM'),
     ...(function(){ let f = null; try{ f = JSON.parse(b.breakfast || 'null'); }catch(e){} if(!f || !f.days || !f.days.length) return [];
       return [(ar ? 'الإفطار: ' : 'Breakfast: ') + f.persons + (ar ? ' شخص × ' : ' person(s) × ') + f.days.length + (ar ? ' يوم' : ' morning(s)') + ' · ' + escH(f.days.join(', '))]; })(),
-    (ar ? 'المبلغ المدفوع: ' : 'Paid: ') + (b.total / 100).toFixed(2) + (ar ? ' ريال (شامل الضريبة)' : ' SAR (VAT included)'),
+    (atHotel(b) ? (ar ? 'المبلغ المستحق عند الوصول: ' : 'To pay at the hotel: ') : (ar ? 'المبلغ المدفوع: ' : 'Paid: ')) + (b.total / 100).toFixed(2) + (ar ? ' ريال (شامل الضريبة)' : ' SAR (VAT included)'),
     (ar ? 'الإلغاء المجاني حتى: ' : 'Free cancellation until: ') + untilTxt + (ar ? ' (بتوقيت السعودية)' : ' (Saudi time)'),
     ar ? 'يرجى إحضار هوية سارية عند تسجيل الدخول.' : 'Please bring a valid ID at check-in.',
     (ar ? 'لإدارة الحجز أو إلغائه: ' : 'To manage or cancel: ') + '<a href="' + escH(siteUrl() + '?account=bookings') + '">' + (ar ? 'حجوزاتي' : 'My bookings') + '</a>'
@@ -420,7 +426,7 @@ async function bookingCancelledMail(b){
   return mail(b.email, ar ? 'تم إلغاء حجزك · فندق ناس ' + b.ref : 'Your booking is cancelled · NAS Hotel ' + b.ref,
     mailHtml(b.lang, ar ? 'تم إلغاء الحجز' : 'Booking cancelled', [ar ? 'رقم الحجز: <b dir="ltr">' + escH(b.ref) + '</b>' : 'Booking reference: <b>' + escH(b.ref) + '</b>',
       (ar ? 'الإقامة: ' : 'Stay: ') + '<span dir="ltr">' + escH(b.check_in) + ' → ' + escH(b.check_out) + '</span>',
-      ar ? 'سيتم استرداد المبلغ ' + (b.total / 100).toFixed(2) + ' ريال إلى البطاقة المستخدمة في الدفع.' : 'We will refund ' + (b.total / 100).toFixed(2) + ' SAR to the card you paid with.',
+      refundLine(b, ar),
       ar ? 'نأمل أن نستقبلك في وقت آخر.' : 'We hope to welcome you another time.'], ar ? 'عرض الحجز' : 'View booking', b.voucher_token ? manageUrl(b) : null));
 }
 async function manageLinkMail(b){

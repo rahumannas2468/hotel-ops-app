@@ -18,7 +18,7 @@ nav button{border:1px solid var(--line);background:#fff;border-radius:18px;paddi
 nav button.on{background:var(--navy);color:#fff;border-color:var(--navy)}
 main{max-width:1100px;margin:0 auto;padding:14px 16px 60px}
 h1{font-size:20px;margin:6px 0 2px}.sub{color:var(--dim);font-size:13px;margin-bottom:12px}
-.kp{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px}
 .k{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}.k b{display:block;font-size:20px}.k span{font-size:12px;color:var(--dim)}
 .k.warn b{color:var(--warn)}.k.bad b{color:var(--bad)}
 @media(max-width:700px){.kp{grid-template-columns:1fr 1fr}}
@@ -31,6 +31,7 @@ h1{font-size:20px;margin:6px 0 2px}.sub{color:var(--dim);font-size:13px;margin-b
 .row{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
 .pill{font-size:11px;font-weight:800;border-radius:6px;padding:3px 8px;white-space:nowrap}
 .p-CONFIRMED{background:var(--okb);color:var(--ok)}.p-PENDING{background:var(--warnb);color:var(--warn)}.p-PAID_NO_ROOM{background:var(--badb);color:var(--bad)}
+.p-HOTEL{background:var(--warnb);color:var(--warn)}.p-NO_SHOW{background:var(--badb);color:var(--bad)}
 .p-CANCELLED,.p-EXPIRED,.p-FAILED{background:#F1F3F8;color:var(--dim)}.p-pms{background:#EEF1F7;color:var(--navy)}
 .meta{color:var(--dim);font-size:12.5px}
 .btn{border:0;border-radius:10px;padding:9px 14px;font:inherit;font-weight:700;cursor:pointer;background:var(--navy);color:#fff}
@@ -96,7 +97,7 @@ main.calendar{max-width:1660px;padding-inline:clamp(12px,3vw,46px)}
 <nav id="nav"></nav>
 <main id="main"><div class="empty">Loading…</div></main>
 <div id="toast"></div>
-<script src="bk-admin.js?v=inline2"></script>
+<script src="bk-admin.js?v=payhotel1"></script>
 </body>
 </html>
 
