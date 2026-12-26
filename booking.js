@@ -171,7 +171,6 @@ for(const [col, type] of [['pay_method', 'TEXT'], ['verified_at', 'INTEGER'], ['
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }
 const atHotel = b => b.pay_method === 'HOTEL';
-const HOTEL_MAX_ACTIVE = 2; // unpaid bookings one guest (mobile or email) may hold at a time
 const ID_TYPES = { national_id: 'National ID', passport: 'Passport' };
 function cleanId(type, raw){
   const v = String(raw || '').toUpperCase().replace(/[\s-]/g, '');
@@ -201,8 +200,8 @@ const SETTING_DEFAULTS = {
   policy_en: '', policy_ar: '',
   pay_at_hotel: '0',         // "Pay at hotel (reception)" on the website; the Owner switches it on
   // Added to the policy above while pay at hotel is on (and shown on every pay-at-hotel confirmation).
-  hotel_policy_en: 'Pay at hotel: if you choose this option, nothing is charged online. Your booking is confirmed at once and you pay the full amount at reception when you arrive. The price is the same as paying online.\nOur reception will call you to verify a pay-at-hotel booking, so please give a mobile number you can answer.\nPay-at-hotel bookings can also be cancelled free of charge up to 24 hours before the check-in date (3:00 PM, Saudi time). If you do not arrive, the booking is marked as a no-show and the room is released.\nThe points above about online payment and card refunds apply only to bookings paid online.',
-  hotel_policy_ar: 'الدفع في الفندق: عند اختيار هذه الطريقة لا يُخصم أي مبلغ عبر الإنترنت. يتم تأكيد حجزك فوراً وتدفع المبلغ كاملاً في الاستقبال عند وصولك، وبنفس سعر الدفع عبر الإنترنت.\nسيتصل بك موظف الاستقبال للتحقق من الحجز، لذا يرجى إدخال رقم جوال يمكنك الرد عليه.\nيمكن أيضاً إلغاء حجوزات الدفع في الفندق مجاناً حتى 24 ساعة قبل تاريخ الوصول (الساعة 3:00 مساءً بتوقيت السعودية). في حال عدم الحضور، يُسجَّل الحجز كعدم حضور وتُتاح الغرفة لضيوف آخرين.\nالبنود أعلاه المتعلقة بالدفع عبر الإنترنت واسترداد المبلغ إلى البطاقة تنطبق فقط على الحجوزات المدفوعة عبر الإنترنت.',
+  hotel_policy_en: 'Pay at hotel: if you choose this option, nothing is charged online. Your booking is confirmed at once and you pay the full amount at reception when you arrive. The price is the same as paying online.\nOur reception will call you to verify a pay-at-hotel booking, so please give a mobile number you can answer.\nThere is no cancellation charge for pay-at-hotel bookings. You can cancel at any time before check-in (3:00 PM, Saudi time, on the arrival date). If you do not arrive, nothing is charged, but the booking is marked as a no-show and the room is released.\nThe points above about online payment, cancellation charges and card refunds apply only to bookings paid online.',
+  hotel_policy_ar: 'الدفع في الفندق: عند اختيار هذه الطريقة لا يُخصم أي مبلغ عبر الإنترنت. يتم تأكيد حجزك فوراً وتدفع المبلغ كاملاً في الاستقبال عند وصولك، وبنفس سعر الدفع عبر الإنترنت.\nسيتصل بك موظف الاستقبال للتحقق من الحجز، لذا يرجى إدخال رقم جوال يمكنك الرد عليه.\nلا توجد رسوم إلغاء على حجوزات الدفع في الفندق، ويمكنك الإلغاء في أي وقت قبل موعد تسجيل الدخول (الساعة 3:00 مساءً بتوقيت السعودية في يوم الوصول). في حال عدم الحضور لا تُحتسب أي رسوم، ولكن يُسجَّل الحجز كعدم حضور وتُتاح الغرفة لضيوف آخرين.\nالبنود أعلاه المتعلقة بالدفع عبر الإنترنت ورسوم الإلغاء واسترداد المبلغ إلى البطاقة تنطبق فقط على الحجوزات المدفوعة عبر الإنترنت.',
   breakfast_on: '1',         // guests can add breakfast when booking
   breakfast_price: '1500',   // halalas per person per morning (SAR 15), same VAT rule as room prices
   // Staff who get an email for every new / cancelled booking and every guest request (comma separated).
@@ -516,7 +515,7 @@ const checkInMs = ymd => Date.parse(ymd + 'T15:00:00+03:00');
 function canNoShow(b){ return b.status === 'CONFIRMED' && atHotel(b) && Date.now() >= checkInMs(b.check_in); }
 function voucherObj(b){
   const S = settingsObj(), t = roomType(b.room_type) || {};
-  let freeUntil = null; try{ freeUntil = require('./guest-accounts').freeCancelUntil(b.check_in); }catch(e){}
+  let freeUntil = null; try{ freeUntil = require('./guest-accounts').freeCancelUntil(b.check_in, b.pay_method); }catch(e){}
   const canCancel = b.status === 'CONFIRMED' && freeUntil != null && Date.now() < freeUntil;
   return { ref: b.ref, status: b.status === 'CANCELLED' ? 'cancelled' : 'confirmed', canCancel, cancelledAt: b.cancelled_at || null, refundDue: b.refund_due || 0,
     arrivalTime: b.arrival_time || null, requests: safeJson(b.guest_requests, []), createdAt: b.created_at, confirmedAt: b.confirmed_at, lang: b.lang,
@@ -617,9 +616,6 @@ function register({ route, authenticate, sendJSON, readBody }){
     if(!q.available) return sendPublic(req, res, 409, { error: q.reason, minNights: q.minNights });
     if(b.coupon && q.couponError && q.couponError !== 'coupon_offer_better') return sendPublic(req, res, 409, { error: q.couponError });
     if(Number.isInteger(b.expectedTotal) && b.expectedTotal !== q.total) return sendPublic(req, res, 409, { error: 'price_changed', total: q.total });
-    // No money is taken, so one guest cannot hold many rooms.
-    if(hotelPay && db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='CONFIRMED' AND pay_method='HOTEL' AND check_out > ? AND ((phone_cc=? AND phone=?) OR email=?)`).get(todayYmd(), phone.cc, phone.number, email).n >= HOTEL_MAX_ACTIVE)
-      return sendPublic(req, res, 409, { error: 'pay_at_hotel_limit' });
     const info = db.prepare(`INSERT INTO bk_bookings (ref, room_type, check_in, check_out, nights, adults, first_name, last_name, phone_cc, phone, email, id_type, id_number, notes, lang, nightly, subtotal, discount, discount_label, offer_id, coupon_id, coupon_code, tax, total, currency, created_at, ip, breakfast, breakfast_total, status, hold_until, pay_method, confirmed_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'SAR',?,?,?,?,?,?,?,?)`).run(ref, t.code, b.checkIn, b.checkOut, q.nights, adults, first, last, phone.cc, phone.number, email, idType, idNumber,
       String(b.notes || '').replace(/[<>]/g, '').trim().slice(0, 500) || null, lang, JSON.stringify(q.nightly), q.subtotal, q.discount, q.discountLabel ? (lang === 'ar' ? q.discountLabel.ar : q.discountLabel.en) : null,
@@ -678,7 +674,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     if(!manageAuth(b, body.t)) return sendPublic(req, res, 404, { error: 'not_found' });
     if(b.status !== 'CONFIRMED') return sendPublic(req, res, 409, { error: 'not_active' });
     const GA = require('./guest-accounts');
-    if(Date.now() >= GA.freeCancelUntil(b.check_in)) return sendPublic(req, res, 409, { error: 'cancel_window_passed' });
+    if(Date.now() >= GA.freeCancelUntil(b.check_in, b.pay_method)) return sendPublic(req, res, 409, { error: 'cancel_window_passed' });
     const r = db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=?, cancelled_by_guest=1, refund_due=? WHERE id=? AND status='CONFIRMED'`)
       .run(Date.now(), 'Guest (manage link)', String(body.reason || 'Cancelled by the guest (free cancellation)').replace(/[<>]/g, '').trim().slice(0, 200) || 'Cancelled by the guest', atHotel(b) ? 0 : b.total, b.id);
     if(!r.changes) return sendPublic(req, res, 409, { error: 'not_active' });
