@@ -20,6 +20,9 @@
      guest domain (GUEST_HOST). Browsers may call it only from the origins in
      BOOKING_ALLOWED_ORIGINS (comma separated). Requests are "simple" CORS
      requests (GET, or POST with text/plain), so no pre-flight is needed.
+   - Pay at hotel (setting pay_at_hotel, off until switched on): no payment link;
+     the booking is CONFIRMED at once and holds the room, the team is alerted,
+     reception calls the guest to verify, and staff can mark a no-show (frees the room).
    - Switched off until the Owner turns "Online booking open" on.
    - Additive only: new tables bk_*; no existing table is changed.
    ========================================================= */
@@ -163,6 +166,12 @@ for(const [col, type] of [['breakfast', 'TEXT'], ['breakfast_total', 'INTEGER'],
 for(const [col, type] of [['guest_id', 'INTEGER'], ['cancelled_by_guest', 'INTEGER'], ['refund_due', 'INTEGER'], ['arrival_time', 'TEXT'], ['guest_requests', 'TEXT']]){
   if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
 }
+// Pay at hotel: pay_method NULL/'ONLINE' = paid with Lite, 'HOTEL' = guest pays at reception.
+for(const [col, type] of [['pay_method', 'TEXT'], ['verified_at', 'INTEGER'], ['verified_by', 'TEXT'], ['no_show_at', 'INTEGER'], ['no_show_by', 'TEXT']]){
+  if(!db.prepare('PRAGMA table_info(bk_bookings)').all().some(c => c.name === col)) db.exec(`ALTER TABLE bk_bookings ADD COLUMN ${col} ${type}`);
+}
+const atHotel = b => b.pay_method === 'HOTEL';
+const HOTEL_MAX_ACTIVE = 2; // unpaid bookings one guest (mobile or email) may hold at a time
 const ID_TYPES = { national_id: 'National ID', passport: 'Passport' };
 function cleanId(type, raw){
   const v = String(raw || '').toUpperCase().replace(/[\s-]/g, '');
@@ -190,6 +199,10 @@ const SETTING_DEFAULTS = {
   extra_fee_label_en: '', extra_fee_label_ar: '',
   max_nights: '30', max_advance_days: '365', same_day_cutoff_hour: '22',
   policy_en: '', policy_ar: '',
+  pay_at_hotel: '0',         // "Pay at hotel (reception)" on the website; the Owner switches it on
+  // Added to the policy above while pay at hotel is on (and shown on every pay-at-hotel confirmation).
+  hotel_policy_en: 'Pay at hotel: if you choose this option, nothing is charged online. Your booking is confirmed at once and you pay the full amount at reception when you arrive. The price is the same as paying online.\nOur reception will call you to verify a pay-at-hotel booking, so please give a mobile number you can answer.\nPay-at-hotel bookings can also be cancelled free of charge up to 24 hours before the check-in date (3:00 PM, Saudi time). If you do not arrive, the booking is marked as a no-show and the room is released.\nThe points above about online payment and card refunds apply only to bookings paid online.',
+  hotel_policy_ar: 'الدفع في الفندق: عند اختيار هذه الطريقة لا يُخصم أي مبلغ عبر الإنترنت. يتم تأكيد حجزك فوراً وتدفع المبلغ كاملاً في الاستقبال عند وصولك، وبنفس سعر الدفع عبر الإنترنت.\nسيتصل بك موظف الاستقبال للتحقق من الحجز، لذا يرجى إدخال رقم جوال يمكنك الرد عليه.\nيمكن أيضاً إلغاء حجوزات الدفع في الفندق مجاناً حتى 24 ساعة قبل تاريخ الوصول (الساعة 3:00 مساءً بتوقيت السعودية). في حال عدم الحضور، يُسجَّل الحجز كعدم حضور وتُتاح الغرفة لضيوف آخرين.\nالبنود أعلاه المتعلقة بالدفع عبر الإنترنت واسترداد المبلغ إلى البطاقة تنطبق فقط على الحجوزات المدفوعة عبر الإنترنت.',
   breakfast_on: '1',         // guests can add breakfast when booking
   breakfast_price: '1500',   // halalas per person per morning (SAR 15), same VAT rule as room prices
   // Staff who get an email for every new / cancelled booking and every guest request (comma separated).
@@ -202,8 +215,11 @@ function settingsObj(){
   return { open: o.open === '1', weekendDays: safeJson(o.weekend_days, [4, 5]), pricesIncludeVat: o.prices_include_vat === '1', vatPercent: Number(o.vat_percent) || 0,
     extraFeePercent: Number(o.extra_fee_percent) || 0, extraFeeLabelEn: o.extra_fee_label_en, extraFeeLabelAr: o.extra_fee_label_ar,
     maxNights: Number(o.max_nights) || 30, maxAdvanceDays: Number(o.max_advance_days) || 365, sameDayCutoffHour: Number(o.same_day_cutoff_hour), policyEn: o.policy_en, policyAr: o.policy_ar,
+    payAtHotel: o.pay_at_hotel === '1', hotelPolicyEn: o.hotel_policy_en, hotelPolicyAr: o.hotel_policy_ar,
     breakfastOn: o.breakfast_on === '1', breakfastPrice: Number(o.breakfast_price) || 0, notifyEmails: notifyList(o.notify_emails) };
 }
+// Full policy text; withHotel adds the pay-at-hotel paragraph.
+const policyText = (S, withHotel) => ({ en: [S.policyEn, withHotel && S.hotelPolicyEn].filter(Boolean).join('\n'), ar: [S.policyAr, withHotel && S.hotelPolicyAr].filter(Boolean).join('\n') });
 function notifyList(v){ return [...new Set(String(v || '').split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(x => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(x)))].slice(0, 20);
 }
 function safeJson(s, d){ try{ const v = JSON.parse(s); return v == null ? d : v; }catch(e){ return d; } }
@@ -386,12 +402,12 @@ async function notifyStaff(b, title){
     try{ await PUSH.sendToUser(uid, { title, body: `${b.first_name} ${b.last_name} · ${b.room_type} · ${b.check_in} → ${b.check_out}${b.breakfast_total ? ' · breakfast' : ''} · ${sar(b.total)} SAR`, tag: 'bk-' + b.id, url: '/booking-admin/?b=' + b.id }); }catch(e){}
   }
 }
-/* Email alert to the hotel team (settings: notify_emails). kind: confirmed | paid_no_room | guest_cancel | staff_cancel | request */
+/* Email alert to the hotel team (settings: notify_emails). kind: confirmed | hotel | paid_no_room | guest_cancel | staff_cancel | request */
 const escH = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const WEB_NAMES = { suite: 'One-Bedroom Suite', double: 'Twin Room', single: 'King Room' };
 async function staffEmail(b, kind, extra){
   const to = settingsObj().notifyEmails; if(!b || !to.length) return 0;
-  const head = { confirmed: ['✅ New online booking', '#15803d'], paid_no_room: ['⚠️ Paid but no room free — refund or move', '#b45309'],
+  const head = { confirmed: ['✅ New online booking', '#15803d'], hotel: ['🏨 New booking, PAY AT HOTEL: call the guest to verify', '#b45309'], paid_no_room: ['⚠️ Paid but no room free — refund or move', '#b45309'],
     guest_cancel: ['❌ Booking cancelled by the guest', '#b3261e'], staff_cancel: ['❌ Booking cancelled by staff', '#b3261e'], request: ['✉️ Guest request', '#002E6D'], test: ['🧪 TEST email — not a real booking (email check only)', '#7c3aed'] }[kind] || ['Booking update', '#002E6D'];
   let bf = null; try{ bf = JSON.parse(b.breakfast || 'null'); }catch(e){}
   const room = WEB_NAMES[b.room_type] || b.room_type;
@@ -400,7 +416,7 @@ async function staffEmail(b, kind, extra){
     ['Stay', b.check_in + ' → ' + b.check_out + ' (' + b.nights + ' night' + (b.nights > 1 ? 's' : '') + ')'],
     ['Breakfast', bf && bf.days && bf.days.length ? bf.persons + ' person(s) × ' + bf.days.length + ' morning(s) · ' + bf.days.join(', ') : 'No'],
     ['Coupon / offer', b.discount ? (b.discount_label || b.coupon_code || '') + ' · −' + sar(b.discount) + ' SAR' : ''],
-    ['Total', sar(b.total) + ' SAR (paid online)'], ['Arrival time', b.arrival_time || ''], ['Guest notes', b.notes || ''], ['Language', b.lang === 'ar' ? 'Arabic' : 'English']]
+    ['Total', sar(b.total) + (atHotel(b) ? ' SAR — NOT PAID, collect at reception' : ' SAR (paid online)')], ['Arrival time', b.arrival_time || ''], ['Guest notes', b.notes || ''], ['Language', b.lang === 'ar' ? 'Arabic' : 'English']]
     .concat(kind === 'guest_cancel' || kind === 'staff_cancel' ? [['Cancelled', (b.cancelled_by || '') + (b.cancel_reason ? ' · ' + b.cancel_reason : '')], ['Refund due', b.refund_due ? sar(b.refund_due) + ' SAR — refund in Payments (Lite)' : '—']] : [])
     .concat(extra ? [[extra.label || 'Request', extra.text || '']] : []).filter(r => r[1]);
   const html = '<!doctype html><html><body style="margin:0;background:#f4f1ee;font-family:Arial,sans-serif"><table width="100%" cellpadding="0" cellspacing="0" style="padding:20px 0"><tr><td align="center">'
@@ -409,7 +425,7 @@ async function staffEmail(b, kind, extra){
     + '<tr><td style="padding:18px 22px 6px;font-size:19px;font-weight:bold;color:' + head[1] + '">' + head[0] + '</td></tr>'
     + '<tr><td style="padding:6px 22px 16px"><table width="100%" cellpadding="0" cellspacing="0">' + rows.map(r => '<tr><td style="padding:6px 0;color:#6b7280;font-size:14px;width:150px;vertical-align:top">' + escH(r[0]) + '</td><td style="padding:6px 0;font-size:14px;color:#111">' + escH(r[1]) + '</td></tr>').join('') + '</table></td></tr>'
     + '<tr><td style="padding:4px 22px 22px"><a href="https://ops.hotelnas.com.sa/booking-admin/?b=' + b.id + '" style="background:#002E6D;color:#fff;text-decoration:none;padding:11px 22px;border-radius:999px;display:inline-block;font-size:14px">Open in Hotel Ops</a>'
-    + (kind === 'confirmed' ? '<div style="font-size:13px;color:#6b7280;margin-top:10px">Please enter this booking in Jaras and mark it done in Hotel Ops.</div>' : '') + '</td></tr></table></td></tr></table></body></html>';
+    + (kind === 'confirmed' || kind === 'hotel' ? '<div style="font-size:13px;color:#6b7280;margin-top:10px">' + (kind === 'hotel' ? 'Call the guest to verify the booking and tap “Guest verified”. ' : '') + 'Please enter this booking in Jaras and mark it done in Hotel Ops.</div>' : '') + '</td></tr></table></td></tr></table></body></html>';
   const subject = head[0].replace(/^\S+\s/, '') + (extra && extra.label ? ' (' + extra.label + ')' : '') + ' · ' + b.ref + ' · ' + b.first_name + ' ' + b.last_name + ' · ' + b.check_in;
   let n = 0;
   const errs = [];
@@ -438,6 +454,13 @@ async function onPayLink(l){
   } else if(['EXPIRED', 'DISABLED', 'CANCELLED'].includes(l.status) && b.status === 'PENDING'){
     db.prepare(`UPDATE bk_bookings SET status='EXPIRED' WHERE id=? AND status='PENDING'`).run(b.id);
   }
+}
+// New pay-at-hotel booking: push + email to the team, confirmation to the guest.
+async function hotelAlerts(id){
+  await notifyStaff(getBooking(id), `PAY AT HOTEL · new booking · call guest to verify`);
+  try{ await staffEmail(getBooking(id), 'hotel'); }catch(e){ console.error('staff email', e && e.message); }
+  const b = getBooking(id);
+  if(b.status === 'CONFIRMED') try{ await require('./guest-accounts').bookingConfirmedMail(b, voucherObj(b)); }catch(e){ console.error('booking mail', e && e.message); }
 }
 let tickBusy = false;
 async function tick(){
@@ -482,11 +505,15 @@ function bookingObj(b){
   return { id: b.id, ref: b.ref, roomType: b.room_type, checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
     guest: { firstName: b.first_name, lastName: b.last_name, phone: b.phone ? '+' + b.phone_cc + b.phone : null, email: b.email, idType: b.id_type ? ID_TYPES[b.id_type] || b.id_type : null, idNumber: b.id_number || null }, notes: b.notes, lang: b.lang,
     nightly: safeJson(b.nightly, []), subtotal: b.subtotal, discount: b.discount, discountLabel: b.discount_label, couponCode: b.coupon_code, tax: b.tax, total: b.total, totalText: sar(b.total), currency: b.currency,
-    status: b.status, payLinkId: b.pay_link_id, holdUntil: b.hold_until, createdAt: b.created_at, confirmedAt: b.confirmed_at,
+    payMethod: atHotel(b) ? 'HOTEL' : 'ONLINE', verifiedAt: b.verified_at || null, verifiedBy: b.verified_by || null, noShowAt: b.no_show_at || null, noShowBy: b.no_show_by || null,
+      canNoShow: canNoShow(b), status: b.status, payLinkId: b.pay_link_id, holdUntil: b.hold_until, createdAt: b.created_at, confirmedAt: b.confirmed_at,
     cancelledAt: b.cancelled_at, cancelledBy: b.cancelled_by, cancelReason: b.cancel_reason, pmsEnteredAt: b.pms_entered_at, pmsEnteredBy: b.pms_entered_by,
     account: !!b.guest_id, cancelledByGuest: !!b.cancelled_by_guest, refundDue: b.refund_due || 0,
     breakfast: safeJson(b.breakfast, null), breakfastTotal: b.breakfast_total || 0, arrivalTime: b.arrival_time || null, requests: safeJson(b.guest_requests, []) };
 }
+// No-show: pay-at-hotel bookings only, from check-in time (3:00 PM Saudi time) on the arrival day.
+const checkInMs = ymd => Date.parse(ymd + 'T15:00:00+03:00');
+function canNoShow(b){ return b.status === 'CONFIRMED' && atHotel(b) && Date.now() >= checkInMs(b.check_in); }
 function voucherObj(b){
   const S = settingsObj(), t = roomType(b.room_type) || {};
   let freeUntil = null; try{ freeUntil = require('./guest-accounts').freeCancelUntil(b.check_in); }catch(e){}
@@ -498,7 +525,7 @@ function voucherObj(b){
     notes: b.notes || null, breakfast: safeJson(b.breakfast, null), breakfastTotal: b.breakfast_total || 0,
     nightly: safeJson(b.nightly, []), subtotal: b.subtotal, discount: b.discount, discountLabel: b.discount_label, couponCode: b.coupon_code,
     tax: b.tax, total: b.total, currency: b.currency, taxIncluded: S.pricesIncludeVat, vatPercent: S.vatPercent,
-    freeCancelUntil: freeUntil, policy: { en: S.policyEn, ar: S.policyAr }, paidOnline: true };
+    freeCancelUntil: freeUntil, policy: policyText(S, atHotel(b)), paidOnline: !atHotel(b), payMethod: atHotel(b) ? 'hotel' : 'online', amountDue: atHotel(b) && b.status === 'CONFIRMED' ? b.total : 0 };
 }
 function publicQuote(q){
   if(!q.available) return { type: q.type, available: false, reason: q.reason, minNights: q.minNights || undefined };
@@ -538,7 +565,7 @@ function register({ route, authenticate, sendJSON, readBody }){
     const S = settingsObj();
     sendPublic(req, res, 200, { open: S.open && PAY.isConnected(), currency: 'SAR', maxNights: S.maxNights, maxAdvanceDays: S.maxAdvanceDays,
       taxIncluded: S.pricesIncludeVat, vatPercent: S.vatPercent, extraFeePercent: S.extraFeePercent,
-      policy: { en: S.policyEn, ar: S.policyAr }, breakfast: { on: S.breakfastOn && S.breakfastPrice > 0, price: S.breakfastPrice }, roomTypes: activeTypes().map(t => ({ code: t.code, nameEn: t.name_en, nameAr: t.name_ar, maxAdults: t.max_adults })) });
+      policy: policyText(S, S.payAtHotel), payAtHotel: S.payAtHotel, breakfast: { on: S.breakfastOn && S.breakfastPrice > 0, price: S.breakfastPrice }, roomTypes: activeTypes().map(t => ({ code: t.code, nameEn: t.name_en, nameAr: t.name_ar, maxAdults: t.max_adults })) });
   });
   route('GET', /^\/api\/guest\/booking\/availability$/, async (req, res) => {
     if(limited('av:' + ip(req), 120, 10 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
@@ -579,6 +606,9 @@ function register({ route, authenticate, sendJSON, readBody }){
     let returnUrl = null;
     try{ const u = new URL(String(b.returnUrl || '')); if(u.protocol === 'https:' && allowedOrigins().includes(u.origin)) returnUrl = u.origin + u.pathname; }catch(e){}
     if(!returnUrl) return sendPublic(req, res, 400, { error: 'return_invalid' });
+    const hotelPay = b.payMethod === 'hotel';
+    if(b.payMethod !== undefined && !['online', 'hotel'].includes(b.payMethod)) return sendPublic(req, res, 400, { error: 'pay_method_invalid' });
+    if(hotelPay && !S.payAtHotel) return sendPublic(req, res, 409, { error: 'pay_at_hotel_unavailable' });
     const now = Date.now(), ref = newRef(), vtoken = crypto.randomBytes(18).toString('base64url');
     // Price + availability check and the insert run in one synchronous step,
     // so two guests can never take the last room at the same moment.
@@ -587,24 +617,38 @@ function register({ route, authenticate, sendJSON, readBody }){
     if(!q.available) return sendPublic(req, res, 409, { error: q.reason, minNights: q.minNights });
     if(b.coupon && q.couponError && q.couponError !== 'coupon_offer_better') return sendPublic(req, res, 409, { error: q.couponError });
     if(Number.isInteger(b.expectedTotal) && b.expectedTotal !== q.total) return sendPublic(req, res, 409, { error: 'price_changed', total: q.total });
-    const info = db.prepare(`INSERT INTO bk_bookings (ref, room_type, check_in, check_out, nights, adults, first_name, last_name, phone_cc, phone, email, id_type, id_number, notes, lang, nightly, subtotal, discount, discount_label, offer_id, coupon_id, coupon_code, tax, total, currency, status, hold_until, created_at, ip, breakfast, breakfast_total)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'SAR','PENDING',?,?,?,?,?)`).run(ref, t.code, b.checkIn, b.checkOut, q.nights, adults, first, last, phone.cc, phone.number, email, idType, idNumber,
+    // No money is taken, so one guest cannot hold many rooms.
+    if(hotelPay && db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='CONFIRMED' AND pay_method='HOTEL' AND check_out > ? AND ((phone_cc=? AND phone=?) OR email=?)`).get(todayYmd(), phone.cc, phone.number, email).n >= HOTEL_MAX_ACTIVE)
+      return sendPublic(req, res, 409, { error: 'pay_at_hotel_limit' });
+    const info = db.prepare(`INSERT INTO bk_bookings (ref, room_type, check_in, check_out, nights, adults, first_name, last_name, phone_cc, phone, email, id_type, id_number, notes, lang, nightly, subtotal, discount, discount_label, offer_id, coupon_id, coupon_code, tax, total, currency, created_at, ip, breakfast, breakfast_total, status, hold_until, pay_method, confirmed_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'SAR',?,?,?,?,?,?,?,?)`).run(ref, t.code, b.checkIn, b.checkOut, q.nights, adults, first, last, phone.cc, phone.number, email, idType, idNumber,
       String(b.notes || '').replace(/[<>]/g, '').trim().slice(0, 500) || null, lang, JSON.stringify(q.nightly), q.subtotal, q.discount, q.discountLabel ? (lang === 'ar' ? q.discountLabel.ar : q.discountLabel.en) : null,
-      q.offerId, q.couponId, q.couponCode, q.tax, q.total, now + HOLD_MS, now, who.slice(0, 60), q.breakfast ? JSON.stringify(q.breakfast) : null, q.breakfastTotal || 0);
+      q.offerId, q.couponId, q.couponCode, q.tax, q.total, now, who.slice(0, 60), q.breakfast ? JSON.stringify(q.breakfast) : null, q.breakfastTotal || 0,
+      hotelPay ? 'CONFIRMED' : 'PENDING', hotelPay ? null : now + HOLD_MS, hotelPay ? 'HOTEL' : 'ONLINE', hotelPay ? now : null);
     db.prepare('UPDATE bk_bookings SET voucher_token=? WHERE ref=?').run(vtoken, ref);
     const id = Number(info.lastInsertRowid);
+    const linkGuest = () => { try{ const gid = require('./guest-accounts').guestIdFromReq(req); if(gid) db.prepare('UPDATE bk_bookings SET guest_id=? WHERE id=?').run(gid, id); }catch(e){} };
+    const backUrl = returnUrl + '?lang=' + lang + '&booking=' + ref + '&vt=' + vtoken;
+    if(hotelPay){
+      linkGuest();
+      AUDIT.logAudit('website', 'booking.confirmed_pay_at_hotel', 'booking', id, `${ref} ${t.code} ${b.checkIn}→${b.checkOut} ${sar(q.total)} SAR`);
+      sendPublic(req, res, 201, { ref, status: 'confirmed', payMethod: 'hotel', confirmationUrl: backUrl, total: q.total });
+      // Alerts go out after the guest has the answer: a slow or failing email never delays or undoes the booking.
+      hotelAlerts(id).catch(e => console.error('pay at hotel alerts', e && e.message));
+      return;
+    }
     let link;
     try{
       link = await PAY.createInternal({ purpose: 'BOOKING', amount: q.total, guestName: first + ' ' + last,
         description: `NAS Hotel · ${t.name_en} · ${q.nights} night${q.nights > 1 ? 's' : ''} · ${b.checkIn} to ${b.checkOut}${q.breakfast ? ` · breakfast ${q.breakfast.persons}×${q.breakfast.days.length}` : ''} · ${ref}`,
-        expiresHours: 1, source: 'website-booking', sourceId: ref, redirectUrl: returnUrl + '?lang=' + lang + '&booking=' + ref + '&vt=' + vtoken });
+        expiresHours: 1, source: 'website-booking', sourceId: ref, redirectUrl: backUrl });
     }catch(e){
       db.prepare(`UPDATE bk_bookings SET status='FAILED' WHERE id=?`).run(id);
       console.error('booking: payment link failed', e && e.message);
       return sendPublic(req, res, 502, { error: 'payment_unavailable' });
     }
     db.prepare('UPDATE bk_bookings SET pay_link_id=? WHERE id=?').run(link.id, id);
-    try{ const gid = require('./guest-accounts').guestIdFromReq(req); if(gid) db.prepare('UPDATE bk_bookings SET guest_id=? WHERE id=?').run(gid, id); }catch(e){}
+    linkGuest();
     AUDIT.logAudit('website', 'booking.created', 'booking', id, `${ref} ${t.code} ${b.checkIn}→${b.checkOut} ${sar(q.total)} SAR`);
     sendPublic(req, res, 201, { ref, paymentUrl: link.hosted_url, total: q.total, holdUntil: now + HOLD_MS });
   });
@@ -613,8 +657,8 @@ function register({ route, authenticate, sendJSON, readBody }){
     if(limited('st:' + ip(req), 60, 10 * 60000)) return sendPublic(req, res, 429, { error: 'too_many' });
     let b = byRef(p[0]); if(!b) return sendPublic(req, res, 404, { error: 'not_found' });
     if(b.status === 'PENDING' && b.pay_link_id){ const l = PAY.getLink(b.pay_link_id); if(l && l.status === 'ACTIVE'){ try{ await PAY.refresh(l); }catch(e){} } b = byRef(p[0]); }
-    const map = { CONFIRMED: 'confirmed', PENDING: 'pending', EXPIRED: 'expired', FAILED: 'failed', CANCELLED: 'cancelled', PAID_NO_ROOM: 'paid_review' };
-    sendPublic(req, res, 200, { status: map[b.status] || 'pending', ref: b.ref, checkIn: b.check_in, checkOut: b.check_out, roomType: b.room_type, total: b.status === 'CONFIRMED' ? b.total : undefined });
+    const map = { CONFIRMED: 'confirmed', PENDING: 'pending', EXPIRED: 'expired', FAILED: 'failed', CANCELLED: 'cancelled', NO_SHOW: 'cancelled', PAID_NO_ROOM: 'paid_review' };
+    sendPublic(req, res, 200, { status: map[b.status] || 'pending', ref: b.ref, checkIn: b.check_in, checkOut: b.check_out, roomType: b.room_type, payMethod: atHotel(b) ? 'hotel' : 'online', total: b.status === 'CONFIRMED' ? b.total : undefined });
   });
   // Printable confirmation (voucher): needs the secret token from the guest's return link or email.
   route('GET', /^\/api\/guest\/booking\/bookings\/(NB-[A-Z0-9]{8})\/voucher$/, async (req, res, p) => {
@@ -636,11 +680,11 @@ function register({ route, authenticate, sendJSON, readBody }){
     const GA = require('./guest-accounts');
     if(Date.now() >= GA.freeCancelUntil(b.check_in)) return sendPublic(req, res, 409, { error: 'cancel_window_passed' });
     const r = db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=?, cancelled_by_guest=1, refund_due=? WHERE id=? AND status='CONFIRMED'`)
-      .run(Date.now(), 'Guest (manage link)', String(body.reason || 'Cancelled by the guest (free cancellation)').replace(/[<>]/g, '').trim().slice(0, 200) || 'Cancelled by the guest', b.total, b.id);
+      .run(Date.now(), 'Guest (manage link)', String(body.reason || 'Cancelled by the guest (free cancellation)').replace(/[<>]/g, '').trim().slice(0, 200) || 'Cancelled by the guest', atHotel(b) ? 0 : b.total, b.id);
     if(!r.changes) return sendPublic(req, res, 409, { error: 'not_active' });
-    AUDIT.logAudit('website', 'booking.guest_cancel', 'booking', b.id, `${b.ref} refund due ${sar(b.total)} SAR (manage link)`);
+    AUDIT.logAudit('website', 'booking.guest_cancel', 'booking', b.id, `${b.ref} ${atHotel(b) ? 'pay at hotel, nothing to refund' : 'refund due ' + sar(b.total) + ' SAR'} (manage link)`);
     const nb = getBooking(b.id);
-    try{ await notifyStaff(nb, `Guest cancelled ${b.ref} · refund ${sar(b.total)} SAR due`); }catch(e){}
+    try{ await notifyStaff(nb, `Guest cancelled ${b.ref} · ${atHotel(b) ? 'pay at hotel, no refund' : 'refund ' + sar(b.total) + ' SAR due'}`); }catch(e){}
     try{ await staffEmail(nb, 'guest_cancel'); }catch(e){}
     try{ await GA.bookingCancelledMail(nb); }catch(e){}
     sendPublic(req, res, 200, voucherObj(nb));
@@ -694,6 +738,7 @@ function register({ route, authenticate, sendJSON, readBody }){
   });
 
   /* ===== staff (Booking Manager page) ===== */
+  const TO_VERIFY = `pay_method='HOTEL' AND status='CONFIRMED' AND verified_at IS NULL AND check_out >= date('now','+3 hours')`; // hotel time
   route('GET', /^\/api\/booking\/admin$/, async (req, res) => {
     const u = me(req, res, 'booking.view'); if(!u) return;
     const now = Date.now(), today = todayYmd();
@@ -711,6 +756,7 @@ function register({ route, authenticate, sendJSON, readBody }){
       arrivalsToday: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='CONFIRMED' AND check_in=?`).get(today).n,
       notInPms: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='CONFIRMED' AND pms_entered_at IS NULL`).get().n,
       needsReview: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE status='PAID_NO_ROOM' OR refund_due > 0`).get().n,
+      toVerify: db.prepare(`SELECT COUNT(*) n FROM bk_bookings WHERE ${TO_VERIFY}`).get().n,
     };
     sendJSON(res, 200, {
       user: { name: u.name, role: u.role }, can: { act: PERMS.can(u, 'booking.act'), rates: PERMS.can(u, 'booking.rates'), offers: PERMS.can(u, 'booking.offers') },
@@ -719,16 +765,16 @@ function register({ route, authenticate, sendJSON, readBody }){
       closures: db.prepare('SELECT * FROM bk_closures WHERE to_date >= ? ORDER BY from_date').all(today),
       offers: db.prepare('SELECT * FROM bk_offers ORDER BY active DESC, id DESC').all().map(o => Object.assign(o, { room_types: safeJson(o.room_types, null) })),
       coupons: db.prepare('SELECT * FROM bk_coupons ORDER BY active DESC, id DESC').all().map(c => Object.assign(c, { room_types: safeJson(c.room_types, null), uses: couponUses(c, now) })),
-      kpis: { confirmedToday: k.confirmedToday.n, confirmedTodayText: sar(k.confirmedToday.s), arrivalsToday: k.arrivalsToday, notInPms: k.notInPms, needsReview: k.needsReview },
+      kpis: { confirmedToday: k.confirmedToday.n, confirmedTodayText: sar(k.confirmedToday.s), arrivalsToday: k.arrivalsToday, notInPms: k.notInPms, needsReview: k.needsReview, toVerify: k.toVerify },
     });
   });
   route('GET', /^\/api\/booking\/admin\/bookings$/, async (req, res) => {
     const u = me(req, res, 'booking.view'); if(!u) return;
     const f = new URL(req.url, 'http://x').searchParams.get('filter') || 'UPCOMING';
     const today = todayYmd();
-    const where = { UPCOMING: `status IN ('CONFIRMED','PAID_NO_ROOM') AND check_out >= '${today}'`, TODO: `(status='CONFIRMED' AND pms_entered_at IS NULL) OR status='PAID_NO_ROOM' OR refund_due > 0`,
-      PENDING: `status='PENDING'`, ALL: '1=1', CANCELLED: `status IN ('CANCELLED','EXPIRED','FAILED')` }[f] || '1=1';
-    const order = f === 'UPCOMING' ? 'check_in, id' : 'id DESC';
+    const where = { UPCOMING: `status IN ('CONFIRMED','PAID_NO_ROOM') AND check_out >= '${today}'`, TODO: `(status='CONFIRMED' AND pms_entered_at IS NULL) OR status='PAID_NO_ROOM' OR refund_due > 0 OR (${TO_VERIFY})`, HOTEL: `pay_method='HOTEL' AND status='CONFIRMED' AND check_out >= '${today}'`,
+      PENDING: `status='PENDING'`, ALL: '1=1', CANCELLED: `status IN ('CANCELLED','NO_SHOW','EXPIRED','FAILED')` }[f] || '1=1';
+    const order = f === 'UPCOMING' || f === 'HOTEL' ? 'check_in, id' : 'id DESC';
     sendJSON(res, 200, { bookings: db.prepare(`SELECT * FROM bk_bookings WHERE ${where} ORDER BY ${order} LIMIT 300`).all().map(bookingObj) });
   });
   route('POST', /^\/api\/booking\/admin\/bookings\/(\d+)\/pms$/, async (req, res, p) => {
@@ -748,7 +794,27 @@ function register({ route, authenticate, sendJSON, readBody }){
     db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=? WHERE id=?`).run(Date.now(), u.name, reason, b.id);
     AUDIT.logAudit(u.id, 'booking.cancel', 'booking', b.id, `${b.ref} · ${reason}`);
     try{ await staffEmail(getBooking(b.id), 'staff_cancel'); }catch(e){}
-    sendJSON(res, 200, { booking: bookingObj(getBooking(b.id)), note: 'The room is free again. Any refund is done in Payments (Refund), by someone allowed to refund.' });
+    sendJSON(res, 200, { booking: bookingObj(getBooking(b.id)), note: atHotel(b) ? 'The room is free again. Nothing was paid online, so there is no refund.' : 'The room is free again. Any refund is done in Payments (Refund), by someone allowed to refund.' });
+  });
+  // Pay at hotel: reception called the guest and the booking is real.
+  route('POST', /^\/api\/booking\/admin\/bookings\/(\d+)\/verified$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.act'); if(!u) return;
+    const b = getBooking(Number(p[0])); if(!b) return sendJSON(res, 404, { error: 'Not found.' });
+    const r = db.prepare(`UPDATE bk_bookings SET verified_at=?, verified_by=? WHERE id=? AND pay_method='HOTEL' AND status='CONFIRMED' AND verified_at IS NULL`).run(Date.now(), u.name, b.id);
+    if(!r.changes) return sendJSON(res, 409, { error: 'Only a confirmed pay-at-hotel booking that is not verified yet can be marked as verified.' });
+    AUDIT.logAudit(u.id, 'booking.verified', 'booking', b.id, b.ref);
+    sendJSON(res, 200, { booking: bookingObj(getBooking(b.id)) });
+  });
+  // Pay at hotel: the guest did not arrive. The remaining nights can be sold again.
+  route('POST', /^\/api\/booking\/admin\/bookings\/(\d+)\/no-show$/, async (req, res, p) => {
+    const u = me(req, res, 'booking.act'); if(!u) return;
+    const b = getBooking(Number(p[0])); if(!b) return sendJSON(res, 404, { error: 'Not found.' });
+    if(!atHotel(b) || b.status !== 'CONFIRMED') return sendJSON(res, 409, { error: 'Only a confirmed pay-at-hotel booking can be marked as a no-show.' });
+    if(!canNoShow(b)) return sendJSON(res, 409, { error: 'A no-show can be marked from 3:00 PM on the arrival day.' });
+    const r = db.prepare(`UPDATE bk_bookings SET status='NO_SHOW', no_show_at=?, no_show_by=? WHERE id=? AND status='CONFIRMED'`).run(Date.now(), u.name, b.id);
+    if(!r.changes) return sendJSON(res, 409, { error: 'This booking is not active.' });
+    AUDIT.logAudit(u.id, 'booking.no_show', 'booking', b.id, b.ref);
+    sendJSON(res, 200, { booking: bookingObj(getBooking(b.id)) });
   });
 
   route('POST', /^\/api\/booking\/admin\/bookings\/(\d+)\/refunded$/, async (req, res, p) => {
@@ -773,6 +839,11 @@ function register({ route, authenticate, sendJSON, readBody }){
       }
       set.open = b.open === true ? '1' : '0';
     }
+    if(b.payAtHotel !== undefined){
+      const he = b.hotelPolicyEn !== undefined ? String(b.hotelPolicyEn) : setting('hotel_policy_en'), ha = b.hotelPolicyAr !== undefined ? String(b.hotelPolicyAr) : setting('hotel_policy_ar');
+      if(b.payAtHotel === true && (!he.trim() || !ha.trim())) return sendJSON(res, 409, { error: 'Enter the pay-at-hotel policy in English and Arabic first.' });
+      set.pay_at_hotel = b.payAtHotel === true ? '1' : '0';
+    }
     if(Array.isArray(b.weekendDays)) set.weekend_days = JSON.stringify([...new Set(b.weekendDays.map(Number).filter(n => n >= 0 && n <= 6))].sort());
     if(b.pricesIncludeVat !== undefined) set.prices_include_vat = b.pricesIncludeVat ? '1' : '0';
     if(b.notifyEmails !== undefined){ const l = notifyList(Array.isArray(b.notifyEmails) ? b.notifyEmails.join(',') : b.notifyEmails); set.notify_emails = l.join(','); }
@@ -783,12 +854,12 @@ function register({ route, authenticate, sendJSON, readBody }){
       const n = Number(b[k]); if(!Number.isFinite(n) || n < lo || n > hi) return sendJSON(res, 400, { error: `${k} must be between ${lo} and ${hi}.` });
       set[key] = String(n);
     }
-    for(const [k, key, max] of [['extraFeeLabelEn', 'extra_fee_label_en', 60], ['extraFeeLabelAr', 'extra_fee_label_ar', 60], ['policyEn', 'policy_en', 3000], ['policyAr', 'policy_ar', 3000]]){
+    for(const [k, key, max] of [['extraFeeLabelEn', 'extra_fee_label_en', 60], ['extraFeeLabelAr', 'extra_fee_label_ar', 60], ['policyEn', 'policy_en', 3000], ['policyAr', 'policy_ar', 3000], ['hotelPolicyEn', 'hotel_policy_en', 2000], ['hotelPolicyAr', 'hotel_policy_ar', 2000]]){
       if(b[k] !== undefined) set[key] = String(b[k]).replace(/[<>]/g, '').trim().slice(0, max);
     }
     const up = db.prepare('INSERT INTO bk_settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
     for(const [k, v] of Object.entries(set)) up.run(k, v);
-    AUDIT.logAudit(u.id, 'booking.settings', 'booking_settings', 'settings', Object.entries(set).map(([k, v]) => k + '=' + (k.startsWith('policy') ? '(text)' : v)).join(', ').slice(0, 480));
+    AUDIT.logAudit(u.id, 'booking.settings', 'booking_settings', 'settings', Object.entries(set).map(([k, v]) => k + '=' + (k.includes('policy') ? '(text)' : v)).join(', ').slice(0, 480));
     sendJSON(res, 200, { settings: settingsObj() });
   });
   route('PUT', /^\/api\/booking\/admin\/types\/([a-z]+)$/, async (req, res, p) => {

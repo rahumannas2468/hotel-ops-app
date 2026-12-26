@@ -148,6 +148,11 @@ SPEC_ENV['mgmt-reviews.spec.js'] = { GOOGLE_CLIENT_ID: 'ci-client', GOOGLE_CLIEN
 SPECS.push('mgmt-social.spec.js');
 SPECS.push('plans.spec.js');   // Plans calendar (2026-12): Owner / Admin shared calendar at /plans
 SPEC_ENV['mgmt-social.spec.js'] = { META_ACCESS_TOKEN: 'ci-meta-token', META_IG_USER_ID: 'ig1', META_PAGE_ID: 'pg1', META_API_BASE: 'http://127.0.0.1:18764/v21.0', META_ALLOW_LOCAL_TEST: '1' };
+// Online Booking, pay at hotel (2026-12): fake Lite on 127.0.0.1:18768; emails go to a file, never to Resend.
+SPECS.push('booking-pay-at-hotel.spec.js');
+rmIfExists('/tmp/hotel_ci_fake_mail.jsonl');
+SPEC_ENV['booking-pay-at-hotel.spec.js'] = { TRUST_PROXY: '1', BOOKING_ALLOWED_ORIGINS: 'https://site.test.local', LITE_API_KEY: 'sk_sandbox_ci_dummy', LITE_API_BASE: 'http://127.0.0.1:18768/api/v1', LITE_ALLOW_LOCAL_TEST: '1', PAY_POLL_MS: '600000',
+  RESEND_API_KEY: 'ci-dummy', REPORT_EMAIL_FROM: 'ci@example.test', FAKE_RESEND_FILE: '/tmp/hotel_ci_fake_mail.jsonl', NODE_OPTIONS: '--require ' + JSON.stringify(path.join(__dirname, 'helpers', 'fake-resend.cjs')) };
 
 (async () => {
   let allPassed = true;
