@@ -74,12 +74,12 @@ const SITE = 'https://site.test.local';
     const v = (await call('GET', `${P}/bookings/${r1.ref}/voucher?t=${vt}`)).data;
     log('Voucher: not paid online, amount due, pay-at-hotel policy', v.paidOnline === false && v.payMethod === 'hotel' && v.amountDue === 29700 && /Pay at hotel/.test(v.policy.en));
 
-    // ---- inventory + abuse limit
+    // ---- inventory
     const b2 = await book(), b3 = await book();
     log('The room is held: third booking of 2 rooms is sold out', b2.status === 201 && b3.status === 409 && b3.data.error === 'sold_out');
     const same = { phone: '0559999999', email: 'same@example.test' };
     const s = []; for (let i = 0; i < 3; i++) s.push(await book({ roomType: 'double', guest: same }));
-    log('One guest can hold 2 unpaid bookings, not 3', s[0].status === 201 && s[1].status === 201 && s[2].data.error === 'pay_at_hotel_limit');
+    log('No limit on bookings per guest', s.every(x => x.status === 201), JSON.stringify(s.map(x => x.data)));
     log('A made-up payment method is refused', (await book({ payMethod: 'free' })).data.error === 'pay_method_invalid');
 
     // ---- online booking unchanged
@@ -88,7 +88,7 @@ const SITE = 'https://site.test.local';
 
     // ---- staff
     const act = (ref, what, tok, body) => call('POST', `${A}/bookings/${row(ref).id}/${what}`, body || {}, tok);
-    log('To verify is counted; the filter lists them', (await call('GET', A, null, RECEP)).data.kpis.toVerify === 5 && (await call('GET', A + '/bookings?filter=HOTEL', null, RECEP)).data.bookings.length === 5);
+    log('To verify is counted; the filter lists them', (await call('GET', A, null, RECEP)).data.kpis.toVerify === 6 && (await call('GET', A + '/bookings?filter=HOTEL', null, RECEP)).data.bookings.length === 6);
     log('Housekeeping cannot act (403)', (await act(r1.ref, 'verified', HK)).status === 403 && (await act(r1.ref, 'no-show', HK)).status === 403);
     const vf = await act(r1.ref, 'verified', RECEP);
     log('Reception marks the guest verified, once', vf.status === 200 && !!vf.data.booking.verifiedAt && (await act(r1.ref, 'verified', RECEP)).status === 409);
@@ -100,6 +100,13 @@ const SITE = 'https://site.test.local';
     log('Guest cancels free of charge: no refund due, room free again', gc.status === 200 && row(r1.ref).status === 'CANCELLED' && !row(r1.ref).refund_due && (await book()).status === 201);
     await waitFor(() => mails().some(x => x.to[0] === r1.email && /cancelled/i.test(x.subject)));
     log('Cancellation email does not promise a refund', mails().some(x => x.to[0] === r1.email && /nothing to refund/.test(x.html)) && !mails().some(x => x.to[0] === r1.email && /We will refund/.test(x.html)));
+
+    // ---- inside 24 hours: pay at hotel is still free to cancel, a paid online booking is not
+    const near = Date.now() < Date.parse(ymd(0) + 'T14:59:50+03:00') ? 0 : 1; // next check-in time, always less than 24 hours away
+    for (const ref of [s[0].data.ref, on.data.ref]) db.prepare("UPDATE bk_bookings SET check_in=?, check_out=?, status='CONFIRMED' WHERE ref=?").run(ymd(near), ymd(near + 1), ref);
+    const cx = ref => call('POST', `${P}/bookings/${ref}/cancel`, { t: row(ref).voucher_token });
+    const late = await cx(s[0].data.ref), lateOn = await cx(on.data.ref);
+    log('Less than 24 hours before check-in: pay at hotel cancels free, online is refused', late.status === 200 && !row(s[0].data.ref).refund_due && lateOn.data.error === 'cancel_window_passed', JSON.stringify([late.status, lateOn.data]));
 
     // ---- no-show (arrival moved to yesterday)
     db.prepare('UPDATE bk_bookings SET check_in=?, check_out=? WHERE ref=?').run(ymd(-1), ymd(1), b2.data.ref);

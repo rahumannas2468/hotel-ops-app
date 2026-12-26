@@ -171,7 +171,8 @@ async function verifyGoogle(idToken){
 /* ---------- bookings of a guest ---------- */
 const atHotel = b => b.pay_method === 'HOTEL'; // pays at reception: nothing was charged online
 const FREE_CANCEL_HOURS = 24, CHECKIN_HOUR = 15; // policy: free cancellation until 24 h before check-in (3:00 PM Saudi time)
-function freeCancelUntil(checkIn){ return Date.parse(checkIn + 'T' + String(CHECKIN_HOUR).padStart(2, '0') + ':00:00+03:00') - FREE_CANCEL_HOURS * 3600000; }
+// Pay at hotel has no cancellation charge: free until check-in time itself.
+function freeCancelUntil(checkIn, payMethod){ return Date.parse(checkIn + 'T' + String(CHECKIN_HOUR).padStart(2, '0') + ':00:00+03:00') - (payMethod === 'HOTEL' ? 0 : FREE_CANCEL_HOURS * 3600000); }
 function refundLine(b, ar){
   if(atHotel(b)) return ar ? 'لم يتم خصم أي مبلغ عبر الإنترنت، لذا لا يوجد مبلغ للاسترداد.' : 'Nothing was charged online, so there is nothing to refund.';
   return ar ? 'سيتم استرداد المبلغ ' + (b.total / 100).toFixed(2) + ' ريال إلى البطاقة المستخدمة في الدفع.' : 'We will refund ' + (b.total / 100).toFixed(2) + ' SAR to the card you paid with.';
@@ -183,7 +184,7 @@ function guestBookings(g){
 function roomName(code, lang){ const t = db.prepare('SELECT * FROM bk_room_types WHERE code=?').get(code); return t ? (lang === 'ar' ? t.name_ar : t.name_en) : code; }
 function myBookingObj(b, lang){
   const today = new Date(now() + 3 * 3600000).toISOString().slice(0, 10);
-  const until = freeCancelUntil(b.check_in);
+  const until = freeCancelUntil(b.check_in, b.pay_method);
   return { ref: b.ref, roomType: b.room_type, roomName: roomName(b.room_type, lang), checkIn: b.check_in, checkOut: b.check_out, nights: b.nights, adults: b.adults,
     total: b.total, discount: b.discount, status: b.status === 'CONFIRMED' ? (b.check_out <= today ? 'completed' : 'upcoming') : b.status === 'CANCELLED' || b.status === 'NO_SHOW' ? 'cancelled' : 'review',
     canCancel: b.status === 'CONFIRMED' && now() < until, freeCancelUntil: until, guestName: b.first_name + ' ' + b.last_name, createdAt: b.created_at,
@@ -326,7 +327,7 @@ function register({ route, sendJSON, readBody, authenticate, notifyStaff }){
     const g = guestFromReq(req); if(!g) return send(req, res, 401, { error: 'signed_out' });
     const b = guestBookings(g).find(x => x.ref === p[0]); if(!b) return send(req, res, 404, { error: 'not_found' });
     if(b.status !== 'CONFIRMED') return send(req, res, 409, { error: 'not_active' });
-    if(now() >= freeCancelUntil(b.check_in)) return send(req, res, 409, { error: 'cancel_window_passed' });
+    if(now() >= freeCancelUntil(b.check_in, b.pay_method)) return send(req, res, 409, { error: 'cancel_window_passed' });
     const r = db.prepare(`UPDATE bk_bookings SET status='CANCELLED', cancelled_at=?, cancelled_by=?, cancel_reason=?, cancelled_by_guest=1, refund_due=? WHERE id=? AND status='CONFIRMED'`)
       .run(now(), 'Guest (website)', 'Cancelled by the guest (free cancellation)', atHotel(b) ? 0 : b.total, b.id);
     if(!r.changes) return send(req, res, 409, { error: 'not_active' });
@@ -403,7 +404,7 @@ function voucherMail(b, v){
 async function bookingConfirmedMail(b, v){
   if(!b || !b.email) return;
   if(v && v.guest){ const ar = b.lang === 'ar'; return mail(b.email, (b.ref === 'TEST-ONLY' ? '[TEST] ' : '') + (ar ? 'تأكيد حجزك · فندق ناس ' + b.ref : 'Booking confirmed · NAS Hotel ' + b.ref), voucherMail(b, v)); }
-  const ar = b.lang === 'ar', until = new Date(freeCancelUntil(b.check_in) + 3 * 3600000);
+  const ar = b.lang === 'ar', until = new Date(freeCancelUntil(b.check_in, b.pay_method) + 3 * 3600000);
   const untilTxt = until.toISOString().slice(0, 10) + ' ' + until.toISOString().slice(11, 16);
   await mail(b.email, ar ? 'تأكيد حجزك · فندق ناس ' + b.ref : 'Booking confirmed · NAS Hotel ' + b.ref, mailHtml(b.lang, ar ? 'تم تأكيد حجزك' : 'Your booking is confirmed', [
     (ar ? 'رقم الحجز: ' : 'Booking reference: ') + '<b dir="ltr">' + escH(b.ref) + '</b>',

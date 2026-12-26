@@ -372,7 +372,7 @@ function vSettings(){
     + (can ? '<button class="btn" style="margin-top:10px" onclick="saveSettings()">Save settings</button>' : '') + '</div>';
   h += '<div class="cd"><h2>Pay at hotel (reception)</h2><div class="switch">Offer “Pay at hotel” on the website: ' + (st.payAtHotel ? '<span class="pill p-CONFIRMED">ON</span>' : '<span class="pill p-EXPIRED">OFF</span>')
     + (can ? ' <button class="btn sm ' + (st.payAtHotel ? 'red' : '') + '" onclick="setHotelPay(' + !st.payAtHotel + ')">' + (st.payAtHotel ? 'Switch off' : 'Switch on') + '</button>' : '') + '</div>'
-    + '<div class="note">Same price and offers as online. The booking is confirmed at once without payment and holds the room. Reception calls the guest to verify. One guest can hold at most 2 such bookings at a time.</div>'
+    + '<div class="note">Same price and offers as online. The booking is confirmed at once without payment and holds the room. Reception calls the guest to verify. No cancellation or no-show charge.</div>'
     + '<div class="sub" style="margin-top:10px">This text is added to the policy above while the option is on.</div><div class="form"><label class="half">English<textarea id="sHpEn"' + dis + '>' + esc(st.hotelPolicyEn) + '</textarea></label><label class="half">Arabic<textarea id="sHpAr" dir="rtl"' + dis + '>' + esc(st.hotelPolicyAr) + '</textarea></label></div>'
     + (can ? '<button class="btn" style="margin-top:10px" onclick="saveSettings()">Save settings</button>' : '') + '</div>';
   h += '<div class="cd"><h2>Website connection</h2><div class="meta">Websites allowed to use the booking API (Railway variable BOOKING_ALLOWED_ORIGINS): ' + (D.allowedOrigins.length ? D.allowedOrigins.map(esc).join(', ') : '<b>none yet</b>') + '</div></div>';
