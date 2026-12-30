@@ -31,7 +31,7 @@ const CONFIG = require('./config');
 const NOTIFY = require('./notify');
 const AUDIT = require('./audit');
 const WA = require('./whatsapp-sender');
-const { T, t, WELCOME, LANG_BUTTONS, MENU_WORDS } = require('./whatsapp-i18n');
+const { T, t, WELCOME, LANG_BUTTONS, MENU_WORDS, detectLang, langWord } = require('./whatsapp-i18n');
 
 const SYSTEM_ACTOR = 'whatsapp';
 const WINDOW_MS = 24 * 3600 * 1000;      // Meta customer-service window
@@ -218,8 +218,11 @@ const SETTINGS_DEFAULTS = {
   // guest keeps talking to staff in the WhatsApp Business phone app as before;
   // their messages are still shown in Conversations.
   pilot_mode: '1', pilot_numbers: '',
+  // Auto language (2026-10): 1 = reply in the language the guest writes in (Arabic / English),
+  // asking only when it cannot be told; 0 = always ask with the two language buttons first.
+  auto_language: '1',
 };
-const SETTINGS_LIMITS = { service_enabled:[0,1], duplicate_window_min:[1,120], verification_expiry_hours:[1,72], max_held_requests:[1,5], max_room_attempts:[1,10], rate_limit_per_min:[5,120], phone_reply_pause_min:[0,240], chat_retention_days:[30,1095], pilot_mode:[0,1] };
+const SETTINGS_LIMITS = { service_enabled:[0,1], duplicate_window_min:[1,120], verification_expiry_hours:[1,72], max_held_requests:[1,5], max_room_attempts:[1,10], rate_limit_per_min:[5,120], phone_reply_pause_min:[0,240], chat_retention_days:[30,1095], pilot_mode:[0,1], auto_language:[0,1] };
 
 (function seed(){
   if(!db.prepare('SELECT COUNT(*) n FROM wa_catalog').get().n){
@@ -296,10 +299,13 @@ function checkoutAtFromDate(dateStr){
 }
 
 // ---------------------------------------------------------------- outbound helpers
-function sendMenu(c){
+function sendMenu(c, opts = {}){
   const lang = L(c);
   const row = (id, k) => ({ id, title: t(lang, k), description: t(lang, k + '_d') });
-  return WA.list(c.phone, t(lang, 'menu_body'), t(lang, 'menu_button'), [{
+  // Auto language: greet on first contact, and always say how to switch language.
+  const body = (opts.welcome ? t(lang, 'welcome_short') + '\n' : '') + t(lang, 'menu_body')
+    + (setting('auto_language') === '1' ? '\n\n' + t(lang, 'lang_hint') : '');
+  return WA.list(c.phone, body, t(lang, 'menu_button'), [{
     title: t(lang, 'menu_section'),
     rows: [row('menu_hk', 'm_hk'), row('menu_mt', 'm_mt'), row('menu_cf', 'm_cf'), row('menu_rc', 'm_rc'),
       row('menu_hist', 'm_hist'), row('menu_info', 'm_info'), row('menu_lang', 'm_lang')],
@@ -509,6 +515,17 @@ async function handleMessage(m, profile = {}){
     const link = await activeLink(phone, { notify:false });
     q.insMsg.run(phone, link ? link.room : null, link ? link.id : null, 'in', chatBodyOf(m).slice(0, 1000), null, clock.now());
     return 'handoff';
+  }
+  // Auto language (2026-10): follow the language the guest writes in. Only free
+  // text decides — button taps, photos, digits ("305") and emoji never change it.
+  // A message that is mixed, letter-less or Arabizi leaves the language as it is
+  // (or, on first contact, shows the two language buttons as before).
+  if(setting('auto_language') === '1' && input.kind === 'text' && input.text){
+    const asked = langWord(input.text);
+    if(asked){ update(phone, { lang: asked, state:'idle', state_data:'{}' }); await sendMenu(q.contact.get(phone)); return 'lang_switched'; }
+    const seen = detectLang(input.text);
+    if(!c.lang && seen){ update(phone, { lang: seen, state:'idle', state_data:'{}' }); await sendMenu(q.contact.get(phone), { welcome:true }); return 'menu'; }
+    if(c.lang && seen && seen !== c.lang){ update(phone, { lang: seen }); c = q.contact.get(phone); }
   }
   if(!c.lang){ update(phone, { state:'choose_lang' }); await sendWelcome(c); return 'welcome'; }
   const lang = L(c);

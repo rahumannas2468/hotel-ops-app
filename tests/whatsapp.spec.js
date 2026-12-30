@@ -74,13 +74,42 @@ async function start(phone, lang = 'en'){ await text(phone, 'Hi'); await tap(pho
     const G = '966500000010';
     await text(G, 'Hi');
     const welcome = out(G)[0];
-    log('"Hi" → bilingual welcome with Arabic / English buttons',
-      welcome.interactive && JSON.stringify(welcome.interactive.action.buttons.map(b => b.reply.id)) === '["lang_ar","lang_en"]');
+    log('Auto language: English "Hi" → English welcome + menu straight away (no language buttons)',
+      welcome.interactive && welcome.interactive.type === 'list' && /^Welcome to NAS Hotel/.test(bodyOf(welcome)) && welcome.interactive.action.button !== 'الخدمات');
     await tap(G, 'lang_en');
     log('Language → 7-item menu (Housekeeping … Hotel information, Language)',
       JSON.stringify(out(G)[0].interactive.action.sections[0].rows.map(r => r.id)) === '["menu_hk","menu_mt","menu_cf","menu_rc","menu_hist","menu_info","menu_lang"]');
-    await text('966500000011', 'مرحبا'); await tap('966500000011', 'lang_ar');
-    log('Arabic guest gets the Arabic menu', out('966500000011')[0].interactive.action.button === 'الخدمات');
+    await text('966500000011', 'مرحبا');
+    log('Auto language: Arabic "مرحبا" → Arabic menu directly', out('966500000011')[0].interactive.action.button === 'الخدمات' && /^أهلاً بك في فندق ناس/.test(last('966500000011')));
+    await text('966500000012', 'السلام عليكم');
+    log('Auto language: "السلام عليكم" → Arabic menu', out('966500000012')[0].interactive.action.button === 'الخدمات');
+    for (const [ph, msg] of [['966500000013', '👋'], ['966500000014', '305'], ['966500000015', 'salam'], ['966500000016', 'Hi مرحبا']]) {
+      await text(ph, msg);
+      const w = out(ph)[0];
+      log(`Auto language: unclear first message "${msg}" → bilingual Arabic / English buttons`,
+        w.interactive && w.interactive.action.buttons && JSON.stringify(w.interactive.action.buttons.map(b => b.reply.id)) === '["lang_ar","lang_en"]');
+    }
+    const L = '966500000017';
+    await text(L, 'Hello');
+    await text(L, 'مرحبا');
+    log('Option B: guest switches to Arabic text → reply follows in Arabic', out(L)[0].interactive.action.button === 'الخدمات');
+    await text(L, 'menu');
+    log('Neutral word "menu" keeps the current language (Arabic)', out(L)[0].interactive.action.button === 'الخدمات');
+    await text(L, 'Hello');
+    log('Option B: back to English text → English again', out(L)[0].interactive.action.button !== 'الخدمات' && db.prepare('SELECT lang FROM wa_contacts WHERE phone=?').get(L).lang === 'en');
+    await text(L, 'عربي');
+    log('Typing «عربي» switches to Arabic', db.prepare('SELECT lang FROM wa_contacts WHERE phone=?').get(L).lang === 'ar' && out(L)[0].interactive.action.button === 'الخدمات');
+    await tap(L, 'menu_info'); await text(L, '😊');
+    log('Button taps / emoji never change the language', db.prepare('SELECT lang FROM wa_contacts WHERE phone=?').get(L).lang === 'ar');
+    await text(L, 'English');
+    log('Typing "English" switches back to English', db.prepare('SELECT lang FROM wa_contacts WHERE phone=?').get(L).lang === 'en');
+    log('Menu shows the switch hint', /العربية؟ اكتب «عربي»/.test(last(L)));
+    await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { auto_language:0 });
+    await text('966500000018', 'Hi');
+    const old = out('966500000018')[0];
+    log('auto_language = 0 → old behaviour (bilingual buttons first)',
+      old.interactive && old.interactive.action.buttons && JSON.stringify(old.interactive.action.buttons.map(b => b.reply.id)) === '["lang_ar","lang_en"]');
+    await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { auto_language:1 });
 
     // ======================================================= open to everyone
     await tap(G, 'menu_info');
@@ -288,7 +317,7 @@ async function start(phone, lang = 'en'){ await text(phone, 'Hi'); await tap(pho
 
     // ======================================================= simulator screen (mock)
     const sim = await apiAs(pageSaudi, 'POST', '/api/whatsapp/sim/send', { phone:'966500000099', kind:'text', text:'hi' });
-    log('Simulator goes through the same signed webhook path', sim.ok && out('966500000099')[0].interactive.type === 'button');
+    log('Simulator goes through the same signed webhook path', sim.ok && out('966500000099')[0].interactive.type === 'list');
 
     // ======================================================= conversations (every message in Hotel Ops)
     const signedPost = (field, value) => post({ object:'whatsapp_business_account', entry:[{ id:'WABA', changes:[{ field, value }] }] });
@@ -383,7 +412,7 @@ async function start(phone, lang = 'en'){ await text(phone, 'Hi'); await tap(pho
     const rcPilot = await apiAs(pageSaudi, 'PUT', '/api/whatsapp/admin/settings', { pilot_numbers:'966599999999' });
     log('Reception cannot change pilot numbers', !rcPilot.ok && rcPilot.status === 403);
     await text(PR1, 'Hi');
-    log('Pilot number gets the bot welcome', outCount(PR1) === 1 && out(PR1)[0].interactive.type === 'button');
+    log('Pilot number gets the bot welcome', outCount(PR1) === 1 && out(PR1)[0].interactive.type === 'list');
     await apiAs(pageOwner, 'PUT', '/api/whatsapp/admin/settings', { pilot_numbers:'', pilot_mode:0 });
     await text('966522223333', 'Hi');
     log('Pilot off: every number gets the bot', outCount('966522223333') === 1);

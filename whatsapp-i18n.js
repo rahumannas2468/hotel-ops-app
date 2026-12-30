@@ -5,6 +5,9 @@
 
 const T = {
   en: {
+    // Auto language (2026-10): first-contact greeting + how to switch language
+    welcome_short: 'Welcome to NAS Hotel 👋',
+    lang_hint: 'العربية؟ اكتب «عربي»',
     menu_body: 'How can we help you today?',
     menu_button: 'Services',
     menu_section: 'NAS Hotel services',
@@ -60,6 +63,8 @@ const T = {
     rc_item: 'Message to Reception',
   },
   ar: {
+    welcome_short: 'أهلاً بك في فندق ناس 👋',
+    lang_hint: 'English? Type "English"',
     menu_body: 'كيف يمكننا خدمتك اليوم؟',
     menu_button: 'الخدمات',
     menu_section: 'خدمات فندق ناس',
@@ -119,6 +124,10 @@ const T = {
 // Sent before we know the language, so it is bilingual.
 const WELCOME = 'أهلاً بك في فندق ناس 👋\nيرجى اختيار اللغة.\n\nWelcome to NAS Hotel 👋\nPlease choose your language.';
 const LANG_BUTTONS = [{ id: 'lang_ar', title: 'العربية' }, { id: 'lang_en', title: 'English' }];
+// Auto language (2026-10). Typed on their own, these switch the conversation language.
+const LANG_WORDS = { en: ['english', 'eng', 'انجليزي', 'إنجليزي', 'الانجليزية', 'الإنجليزية'], ar: ['arabic', 'عربي', 'العربية', 'عربية', 'arabi'] };
+// Arabic written in Latin letters ("Arabizi"): not treated as English — the guest is asked instead.
+const ARABIZI = /\b(salam|salaam|slm|assalam\w*|as-?salam\w*|marhaba\w*|mar7aba|ahlan|ahla|hala|shukran|shokran|habibi|inshallah|yalla)\b/i;
 const MENU_WORDS = ['menu', 'hi', 'hello', 'hey', 'start', 'help', 'القائمة', 'قائمة', 'مرحبا', 'مرحباً', 'السلام عليكم', 'هلا', 'ابدأ'];
 
 function t(lang, key, vars = {}) {
@@ -126,4 +135,23 @@ function t(lang, key, vars = {}) {
   return s.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ''));
 }
 
-module.exports = { T, t, WELCOME, LANG_BUTTONS, MENU_WORDS };
+// 'ar' if the text has Arabic letters and no Latin letters, 'en' for the reverse,
+// null when it is mixed, has no letters (emoji, digits) or looks like Arabizi.
+// Words Arabic-speaking guests also type in Latin letters — they never decide the language.
+const NEUTRAL = ['menu', 'ok', 'okay', 'k', 'yes', 'no'];
+function detectLang(text) {
+  const s = String(text || '');
+  const ar = (s.match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+  const en = (s.match(/[A-Za-z]/g) || []).length;
+  if (ar > 0 && en === 0) return 'ar';
+  if (en > 0 && ar === 0) return (ARABIZI.test(s) || NEUTRAL.includes(s.trim().toLowerCase().replace(/[.!?]+$/g, ''))) ? null : 'en';
+  return null;
+}
+function langWord(text) {
+  const w = String(text || '').trim().toLowerCase().replace(/[.!؟?،,]+$/g, '');
+  if (LANG_WORDS.en.includes(w)) return 'en';
+  if (LANG_WORDS.ar.includes(w)) return 'ar';
+  return null;
+}
+
+module.exports = { T, t, WELCOME, LANG_BUTTONS, MENU_WORDS, detectLang, langWord };
